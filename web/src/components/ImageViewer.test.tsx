@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { engine } from '../engine';
 import { ImageGroup, ViewableImage } from './ImageViewer';
 import { BlobImage } from './BlobImage';
+import { clearBlobCache } from '../lib/blobCache';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -52,6 +53,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => { root.unmount(); });
   el.remove();
+  clearBlobCache();
   vi.restoreAllMocks();
 });
 
@@ -125,6 +127,22 @@ describe('ImageViewer', () => {
     expect(viewerImg()).toBe('blob:two');
     await key('Escape');
     expect(viewer()).toBeNull();
+  });
+
+  it('BlobImage reuses cached bytes when shown again (no second blobs.get, no loading flash)', async () => {
+    const rpc = vi.spyOn(engine, 'rpc').mockResolvedValue({ mediaType: 'image/png', bytes: new Uint8Array([1, 2, 3]) } as never);
+    const orig = { createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL };
+    const revoke = vi.fn();
+    Object.assign(URL, { createObjectURL: vi.fn().mockReturnValue('blob:cached'), revokeObjectURL: revoke });
+    onTestFinished(() => { Object.assign(URL, orig); });
+    await act(async () => { root.render(<BlobImage workerId="w1" hash="hc" mediaType="image/png" />); });
+    await flush();
+    expect(thumbs().map((i) => i.getAttribute('src'))).toEqual(['blob:cached']);
+    await act(async () => { root.render(<div />); }); // closed (e.g. transcript dialog dismissed)
+    expect(revoke).not.toHaveBeenCalled();
+    await act(async () => { root.render(<BlobImage workerId="w1" hash="hc" mediaType="image/png" />); });
+    expect(thumbs().map((i) => i.getAttribute('src'))).toEqual(['blob:cached']); // straight from cache, first render
+    expect(rpc).toHaveBeenCalledTimes(1);
   });
 
   describe('zoom & pan', () => {

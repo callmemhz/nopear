@@ -1,24 +1,26 @@
 import { useEffect, useState } from 'react';
-import { engine } from '../engine';
-import { previewableType } from './blobPolicy';
+import { acquireBlobImage, peekBlobImage } from '../lib/blobCache';
 import { ViewableImage } from './ImageViewer';
 
 // Images are E2E: fetch bytes via the encrypted blobs.get RPC and show them as an object URL.
+// Cached per (worker, hash) in memory, so reopening a session / task transcript doesn't pull them again.
 export function BlobImage({ workerId, hash, mediaType }: { workerId: string; hash: string; mediaType: string }) {
-  const [url, setUrl] = useState<string | null>(null);
+  const cached = peekBlobImage(workerId, hash, mediaType);
+  const [url, setUrl] = useState<string | null>(cached ?? null);
   const [err, setErr] = useState(false);
-  const [unsupported, setUnsupported] = useState(false);
+  const [unsupported, setUnsupported] = useState(cached === null);
   useEffect(() => {
     let alive = true;
-    let made: string | null = null;
-    engine.rpc(workerId, 'blobs.get', { hash }).then((r) => {
+    const now = peekBlobImage(workerId, hash, mediaType);
+    setUrl(now ?? null);
+    setUnsupported(now === null);
+    setErr(false);
+    const { promise, release } = acquireBlobImage(workerId, hash, mediaType);
+    promise.then((u) => {
       if (!alive) return;
-      const type = previewableType(r.mediaType, mediaType);
-      if (!type) { setUnsupported(true); return; } // never render or link non-image bytes
-      made = URL.createObjectURL(new Blob([r.bytes as BlobPart], { type }));
-      setUrl(made);
+      if (u) { setUrl(u); setUnsupported(false); } else setUnsupported(true); // never render or link non-image bytes
     }, () => alive && setErr(true));
-    return () => { alive = false; if (made) URL.revokeObjectURL(made); };
+    return () => { alive = false; release(); };
   }, [workerId, hash, mediaType]);
   if (unsupported) return <div className="muted rounded border border-dashed p-3 text-xs panel">附件（不支持预览）</div>;
   if (err) return <div className="muted rounded border border-dashed p-3 text-xs panel">图片加载失败</div>;
