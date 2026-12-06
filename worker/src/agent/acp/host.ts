@@ -2,8 +2,8 @@
 // Keeps one ACP stdio process per active session with idle disposal + cross-process session/load resume,
 // maps ACP tool permissions to nopear's standard Prompt protocol, and supports mid-session agent switching.
 import { existsSync, mkdirSync } from 'node:fs';
-import { appendFile, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { appendFile, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { basename, extname, isAbsolute, join, resolve } from 'node:path';
 import { randomId } from '@nopear/core/crypto';
 import {
   AGENT_RUNTIMES, PAGE_DEFAULT, PAGE_MAX, SNAPSHOT_PAGE, TOOL_PROGRESS_MAX_CHARS, VISION_MEDIA_TYPES,
@@ -97,6 +97,72 @@ interface AcpLive {
   chain: Promise<void>;
   idleWaiters: Array<() => void>;
   disposed: boolean;
+}
+
+const IMAGE_EXT_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+};
+const MAX_INLINE_IMAGE_BYTES = 20 * 1024 * 1024;
+const MD_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
+
+/**
+ * Resolve markdown image references (`![alt](/abs/path.png)` or `![alt](file:///abs/path.png)`)
+ * written by CLI agents on the worker machine into nopear `image` blocks stored in BlobStore.
+ */
+async function materializeLocalMarkdownImages(
+  blocks: Block[],
+  cwd: string,
+  blobs: BlobStore,
+): Promise<Block[]> {
+  const out: Block[] = [];
+  const seenPaths = new Set<string>();
+  const extraImages: Block[] = [];
+
+  for (const b of blocks) {
+    if (b.type !== 'text' || !b.text.includes('![')) {
+      out.push(b);
+      continue;
+    }
+    let replaced = b.text;
+    const matches = [...b.text.matchAll(MD_IMAGE_RE)];
+    for (const m of matches) {
+      const full = m[0];
+      let rawTarget = m[2] ?? '';
+      if (/^https?:\/\//i.test(rawTarget) || rawTarget.startsWith('data:')) continue;
+      if (rawTarget.startsWith('file://')) {
+        try {
+          rawTarget = decodeURIComponent(rawTarget.slice('file://'.length));
+        } catch {
+          rawTarget = rawTarget.slice('file://'.length);
+        }
+      }
+      const ext = extname(rawTarget).toLowerCase();
+      const mime = IMAGE_EXT_MIME[ext];
+      if (!mime) continue;
+      const abs = isAbsolute(rawTarget) ? rawTarget : resolve(cwd, rawTarget);
+      if (!existsSync(abs)) continue;
+      try {
+        const st = await stat(abs);
+        if (!st.isFile() || st.size <= 0 || st.size > MAX_INLINE_IMAGE_BYTES) continue;
+        if (!seenPaths.has(abs)) {
+          seenPaths.add(abs);
+          const buf = await readFile(abs);
+          const hash = await blobs.put(buf, mime);
+          extraImages.push({ type: 'image', mediaType: mime, blob: hash });
+        }
+        replaced = replaced.replace(full, '').trim();
+      } catch {
+        // Leave original text if unreadable
+      }
+    }
+    if (replaced) out.push({ type: 'text', text: replaced });
+  }
+
+  return extraImages.length > 0 ? [...out, ...extraImages] : blocks;
 }
 
 /** Save attachments to `<cwd>/.nopear-uploads` for CLI access and return UI blocks + annotated prompt. */
@@ -714,8 +780,11 @@ export class AcpSessionHost {
     const lm = live.liveMsg;
     if (!lm) return;
     live.liveMsg = null;
+    const cloned = structuredClone(lm);
+    const blocks = await materializeLocalMarkdownImages(cloned.blocks, live.meta.cwd, this.deps.blobs);
     const finalMsg: Message = {
-      ...structuredClone(lm),
+      ...cloned,
+      blocks,
       id: `a_${randomId(8)}`,
       ts: nowIso(),
       status,
