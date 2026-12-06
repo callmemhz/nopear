@@ -171,11 +171,28 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
           </div>
         )}
         <Composer workerId={workerId} sessionId={sessionId} running={running} disabled={offline}
+          header={session && (
+            <>
+              <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-ink/80" title={`执行机器：${machine?.label || workerId}`}>
+                <span className={`inline-block h-1.5 w-1.5 rounded-full ${offline ? 'bg-zinc-400' : 'bg-emerald-500'}`} />
+                <span>{machine?.label || workerId}</span>
+              </span>
+              {session.cwd && (
+                <>
+                  <span className="text-faint">·</span>
+                  <span className="min-w-0 truncate font-mono text-[11px] text-faint" title={session.cwd}>{session.cwd}</span>
+                </>
+              )}
+            </>
+          )}
           toolbar={session && (
             <ModelPicker compact workerId={workerId} runtime={session.runtime ?? 'pi'} model={session.model} thinking={session.thinking}
+              approvalMode={session.approvalMode ?? 'yolo'}
               disabled={running}
               onRuntimeChange={(runtime, defaultModel) =>
                 engine.updateSession(workerId, sessionId, { runtime, ...(defaultModel ? { model: defaultModel } : {}) }).catch(reportError)}
+              onApprovalChange={(approvalMode) =>
+                engine.updateSession(workerId, sessionId, { approvalMode }).catch(reportError)}
               onChange={(v) => engine.updateSession(workerId, sessionId, v).catch(reportError)} />
           )} />
       </div>

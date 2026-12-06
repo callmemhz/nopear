@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import type { AgentRuntime, Attachment, ThinkingLevel } from '@nopear/protocol';
+import type { AgentRuntime, ApprovalMode, Attachment, ThinkingLevel } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { ModelPicker } from './ModelPicker';
 import { AttachmentPicker, AttachmentChips } from './Composer';
@@ -26,6 +26,7 @@ export function NewSessionDialog({ onClose, initial }: { onClose: () => void; in
   const [title, setTitle] = useState('');
   const [model, setModel] = useState('');
   const [thinking, setThinking] = useState<ThinkingLevel>('medium');
+  const [approvalMode, setApprovalMode] = useState<ApprovalMode>('yolo');
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [busy, setBusy] = useState(false);
@@ -62,7 +63,10 @@ export function NewSessionDialog({ onClose, initial }: { onClose: () => void; in
     setBusy(true); setErr(null);
     try {
       const args: Parameters<typeof engine.createSession>[1] = { text, thinking };
-      if (runtime !== 'pi') args.runtime = runtime;
+      if (runtime !== 'pi') {
+        args.runtime = runtime;
+        args.approvalMode = approvalMode;
+      }
       if (cwd.trim()) args.cwd = cwd.trim();
       if (title.trim()) args.title = title.trim();
       if (projectId) args.projectId = projectId;
@@ -113,7 +117,15 @@ export function NewSessionDialog({ onClose, initial }: { onClose: () => void; in
                 </select>
               )}
               <div className="min-w-0 flex-1">
-                <ModelPicker workerId={workerId} runtime={runtime} model={model} thinking={thinking} onChange={(v) => { setModel(v.model); setThinking(v.thinking); }} />
+                <ModelPicker
+                  workerId={workerId}
+                  runtime={runtime}
+                  model={model}
+                  thinking={thinking}
+                  approvalMode={approvalMode}
+                  onApprovalChange={setApprovalMode}
+                  onChange={(v) => { setModel(v.model); setThinking(v.thinking); }}
+                />
               </div>
             </div>
             <textarea

@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState } from 'react';
-import { THINKING_LEVELS, type AgentRuntime, type ModelInfo, type ThinkingLevel } from '@nopear/protocol';
+import { THINKING_LEVELS, type AgentRuntime, type ApprovalMode, type ModelInfo, type ThinkingLevel } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { reportError } from '../routes/root';
 
@@ -11,6 +11,31 @@ const RUNTIME_THINKING_LEVELS: Record<AgentRuntime, readonly ThinkingLevel[]> = 
   agy: ['low', 'medium', 'high', 'xhigh'],
   codex: ['low', 'medium', 'high', 'xhigh'],
   grok: ['low', 'medium', 'high', 'xhigh'],
+};
+
+const RUNTIME_APPROVAL_OPTIONS: Partial<Record<AgentRuntime, ReadonlyArray<{ id: ApprovalMode; label: string }>>> = {
+  agy: [
+    { id: 'yolo', label: 'Turbo' },
+    { id: 'autoEdits', label: '自动改文件' },
+    { id: 'ask', label: '每次确认' },
+    { id: 'plan', label: 'Plan' },
+  ],
+  claude: [
+    { id: 'yolo', label: 'Bypass' },
+    { id: 'autoEdits', label: 'Auto Edits' },
+    { id: 'ask', label: '每次确认' },
+    { id: 'plan', label: 'Plan' },
+  ],
+  codex: [
+    { id: 'yolo', label: 'Full Access' },
+    { id: 'autoEdits', label: 'Agent' },
+    { id: 'ask', label: '工作区' },
+    { id: 'plan', label: '只读' },
+  ],
+  grok: [
+    { id: 'yolo', label: 'Always Approve' },
+    { id: 'ask', label: '每次确认' },
+  ],
 };
 
 const PROVIDER_GROUP_LABEL: Record<string, string> = {
@@ -37,10 +62,11 @@ function groupModels(models: readonly ModelInfo[]): Array<{ group: string | null
   }));
 }
 
-export function ModelPicker({ workerId, runtime = 'pi', model, thinking, onChange, onRuntimeChange, disabled, compact }: {
-  workerId: string; runtime?: AgentRuntime; model: string; thinking: ThinkingLevel;
+export function ModelPicker({ workerId, runtime = 'pi', model, thinking, approvalMode = 'yolo', onChange, onRuntimeChange, onApprovalChange, disabled, compact }: {
+  workerId: string; runtime?: AgentRuntime; model: string; thinking: ThinkingLevel; approvalMode?: ApprovalMode;
   onChange: (v: { model: string; thinking: ThinkingLevel }) => void;
   onRuntimeChange?: (runtime: AgentRuntime, defaultModel?: string) => void;
+  onApprovalChange?: (mode: ApprovalMode) => void;
   disabled?: boolean;
   compact?: boolean;
 }) {
@@ -49,6 +75,8 @@ export function ModelPicker({ workerId, runtime = 'pi', model, thinking, onChang
   const models = rtInfo ? rtInfo.models : (runtime === 'pi' ? (info?.models ?? []) : []);
   const thinkingLevels = RUNTIME_THINKING_LEVELS[runtime] ?? THINKING_LEVELS;
   const effectiveThinking = thinkingLevels.includes(thinking) ? thinking : (thinkingLevels.includes('high') ? 'high' : thinkingLevels[0]!);
+  const approvalOptions = onApprovalChange ? RUNTIME_APPROVAL_OPTIONS[runtime] : undefined;
+  const effectiveApproval = approvalOptions?.some((o) => o.id === approvalMode) ? approvalMode : (approvalOptions?.[0]?.id ?? 'yolo');
   const [syncing, setSyncing] = useState(false);
   const grouped = useMemo(() => (runtime === 'pi' ? groupModels(models) : [{ group: null, items: models }]), [models, runtime]);
   const cliRuntimes = onRuntimeChange && runtime !== 'pi'
@@ -123,6 +151,17 @@ export function ModelPicker({ workerId, runtime = 'pi', model, thinking, onChang
       <select className={cls} value={effectiveThinking} disabled={disabled} onChange={(e) => onChange({ model, thinking: e.target.value as ThinkingLevel })} title="思考强度">
         {thinkingLevels.map((t) => <option key={t} value={t}>思考 · {THINKING_LABEL[t]}</option>)}
       </select>
+      {approvalOptions && (
+        <select
+          className={cls}
+          value={effectiveApproval}
+          disabled={disabled}
+          onChange={(e) => onApprovalChange?.(e.target.value as ApprovalMode)}
+          title="执行权限模式"
+        >
+          {approvalOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+        </select>
+      )}
     </div>
   );
 }

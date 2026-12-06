@@ -211,9 +211,10 @@ describe('AcpSessionHost end-to-end with fake ACP servers', () => {
         notify: () => {},
       });
 
-      // 1. Create session on agy
+      // 1. Create session on agy (explicit ask mode so we verify interactive tool approval)
       const created = await host.create({
         runtime: 'agy',
+        approvalMode: 'ask',
         text: 'hello agy',
         clientMsgId: 'c1',
       });

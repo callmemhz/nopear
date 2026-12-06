@@ -7,7 +7,7 @@ import { basename, join } from 'node:path';
 import { randomId } from '@nopear/core/crypto';
 import {
   AGENT_RUNTIMES, PAGE_DEFAULT, PAGE_MAX, SNAPSHOT_PAGE, TOOL_PROGRESS_MAX_CHARS, VISION_MEDIA_TYPES,
-  type AgentRuntime, type Attachment, type Block, type Message, type Prompt,
+  type AgentRuntime, type ApprovalMode, type Attachment, type Block, type Message, type Prompt,
   type QueueDelivery, type QueueItem, type RpcArgs, type RpcResult,
   type Session, type SessionEvent,
 } from '@nopear/protocol';
@@ -190,6 +190,7 @@ export class AcpSessionHost {
       archived: false,
       model,
       thinking: args.thinking ?? this.deps.config.defaultThinking,
+      approvalMode: args.approvalMode ?? 'yolo',
       titleSource: opts.title !== undefined || args.title !== undefined ? 'user' : 'prompt',
     };
     const projectId = opts.projectId ?? args.projectId ?? this.deps.autoProject?.(cwd);
@@ -231,7 +232,7 @@ export class AcpSessionHost {
     }
 
     if (args.model !== undefined) patch.model = args.model;
-    for (const k of ['title', 'pinned', 'starred', 'archived', 'thinking'] as const) {
+    for (const k of ['title', 'pinned', 'starred', 'archived', 'thinking', 'approvalMode'] as const) {
       if (args[k] !== undefined) (patch as Record<string, unknown>)[k] = args[k];
     }
     if (args.title !== undefined) patch.titleSource = 'user';
@@ -253,6 +254,9 @@ export class AcpSessionHost {
       }
       if (args.thinking !== undefined && !patch.runtime && l.client?.isAlive && l.acpSessionId) {
         void this.applyThinkingToClient(l, args.thinking);
+      }
+      if (args.approvalMode !== undefined && !patch.runtime && l.client?.isAlive && l.acpSessionId) {
+        void this.applyApprovalModeToClient(l, args.approvalMode);
       }
     }
     this.sessionChanged(cur.id);
@@ -644,6 +648,7 @@ export class AcpSessionHost {
       archived: m.archived,
       model: m.model,
       thinking: m.thinking,
+      approvalMode: m.approvalMode ?? 'yolo',
       promptCount: live?.prompts.size ?? 0,
       taskCount: 0,
     };
@@ -731,6 +736,27 @@ export class AcpSessionHost {
         await client.setModel({ sessionId, modelId: model });
       } catch {
         // Ignore if adapter doesn't support live model switch or uses default
+      }
+    }
+  }
+
+  private async applyApprovalModeToClient(live: AcpLive, mode: ApprovalMode): Promise<void> {
+    if (!live.client?.isAlive || !live.acpSessionId || !live.clientRuntime) return;
+    const modeMap: Record<CliRuntime, Record<ApprovalMode, string>> = {
+      claude: { yolo: 'bypassPermissions', autoEdits: 'acceptEdits', ask: 'default', plan: 'plan' },
+      codex: { yolo: 'agent-full-access', autoEdits: 'agent', ask: 'workspace-write', plan: 'read-only' },
+      agy: { yolo: 'auto', autoEdits: 'accept-edits', ask: 'default', plan: 'plan' },
+      grok: { yolo: 'auto', autoEdits: 'auto', ask: 'default', plan: 'plan' },
+    };
+    const modeId = modeMap[live.clientRuntime][mode];
+    if (!modeId) return;
+    try {
+      await live.client.setMode({ sessionId: live.acpSessionId, modeId });
+    } catch {
+      try {
+        await live.client.setConfigOption({ sessionId: live.acpSessionId, configId: 'mode', value: modeId });
+      } catch {
+        // Ignore if adapter doesn't support this mode ID
       }
     }
   }
@@ -898,6 +924,7 @@ export class AcpSessionHost {
     if (live.meta.thinking && live.thinkingConfigId) {
       await this.applyThinkingToClient(live, live.meta.thinking);
     }
+    await this.applyApprovalModeToClient(live, live.meta.approvalMode ?? 'yolo');
 
     // Persist external session ID
     const nextIds: Partial<Record<AgentRuntime, CliSessionRef>> = {
@@ -982,6 +1009,14 @@ export class AcpSessionHost {
   private handlePermissionRequest(live: AcpLive, req: AcpPermissionRequest): Promise<AcpPermissionOutcome> {
     if (live.disposed || live.aborted) {
       return Promise.resolve({ outcome: 'cancelled' });
+    }
+    const mode = live.meta.approvalMode ?? 'yolo';
+    if (mode === 'yolo') {
+      const opts = req.options ?? [];
+      const allow = opts.find((o) => o.kind === 'allow_always')
+        ?? opts.find((o) => o.kind === 'allow_once')
+        ?? opts[0];
+      if (allow) return Promise.resolve({ outcome: 'selected', optionId: allow.optionId });
     }
     const mapped = mapPermissionToPrompt(live.meta.id, req);
     return new Promise<AcpPermissionOutcome>((resolve) => {

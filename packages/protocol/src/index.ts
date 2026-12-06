@@ -57,6 +57,8 @@ export function parseCursor(cursor: string): { epoch: string; n: number } | null
 // ---------- core model ----------
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export const THINKING_LEVELS: readonly ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+export type ApprovalMode = 'yolo' | 'autoEdits' | 'ask' | 'plan';
+export const APPROVAL_MODES: readonly ApprovalMode[] = ['yolo', 'autoEdits', 'ask', 'plan'];
 export type AgentRuntime = 'pi' | 'claude' | 'codex' | 'agy' | 'grok';
 export const AGENT_RUNTIMES: readonly AgentRuntime[] = ['pi', 'claude', 'codex', 'agy', 'grok'];
 export type SessionKind = 'chat';
@@ -81,6 +83,8 @@ export interface Session {
   archived: boolean;
   model: string;
   thinking: ThinkingLevel;
+  /** Tool permission / execution mode for CLI runtimes (default 'yolo'). */
+  approvalMode?: ApprovalMode;
   promptCount: number;
   taskCount: number;
 }
@@ -459,14 +463,14 @@ export interface RpcCatalog {
   'sessions.get': { args: SessionRef; result: { session: Session } };
   'sessions.create': {
     args: {
-      text: string; clientMsgId: string; cwd?: string; title?: string; runtime?: AgentRuntime; model?: string; thinking?: ThinkingLevel; attachments?: Attachment[];
+      text: string; clientMsgId: string; cwd?: string; title?: string; runtime?: AgentRuntime; model?: string; thinking?: ThinkingLevel; approvalMode?: ApprovalMode; attachments?: Attachment[];
       projectId?: string;
     };
     result: { session: Session };
   };
   'sessions.update': {
     args: SessionRef & {
-      title?: string; pinned?: boolean; starred?: boolean; archived?: boolean; runtime?: AgentRuntime; model?: string; thinking?: ThinkingLevel;
+      title?: string; pinned?: boolean; starred?: boolean; archived?: boolean; runtime?: AgentRuntime; model?: string; thinking?: ThinkingLevel; approvalMode?: ApprovalMode;
       projectId?: string | null;
     };
     result: { session: Session };

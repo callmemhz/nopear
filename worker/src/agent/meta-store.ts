@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, sep } from 'node:path';
-import type { AgentRuntime, SessionKind, ThinkingLevel } from '@nopear/protocol';
+import type { AgentRuntime, ApprovalMode, SessionKind, ThinkingLevel } from '@nopear/protocol';
 import type { TitleSource } from './titles';
 
 export interface CliSessionRef {
@@ -18,7 +18,7 @@ export interface SessionMeta {
   cliSessionIds?: Partial<Record<AgentRuntime, CliSessionRef>>;
   projectId?: string; title: string; cwd: string; sessionFile: string;
   createdAt: string; lastActivityAt: string; preview: string; pinned: boolean; starred: boolean; archived: boolean;
-  model: string; thinking: ThinkingLevel; leafId?: string | null;
+  model: string; thinking: ThinkingLevel; approvalMode?: ApprovalMode; leafId?: string | null;
   /** Who set the title (see titles.ts); absent on sessions created before titles were tracked = 'prompt'. */
   titleSource?: TitleSource;
 }

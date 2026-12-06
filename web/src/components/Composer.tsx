@@ -66,8 +66,8 @@ export function AttachmentChips({ items, onRemove }: { items: Attachment[]; onRe
 
 /** Bottom input card: queued messages (QueueList), auto-growing textarea, attachments (📎 / paste / drop), `toolbar`
  *  (model pickers), send / stop. While running: Enter / ➤ = 发送（排队）, ⌘/Ctrl+Enter / 「插队发送」 = steer. */
-export function Composer({ workerId, sessionId, running, disabled, toolbar }: {
-  workerId: string; sessionId: string; running: boolean; disabled?: boolean; toolbar?: ReactNode;
+export function Composer({ workerId, sessionId, running, disabled, header, toolbar }: {
+  workerId: string; sessionId: string; running: boolean; disabled?: boolean; header?: ReactNode; toolbar?: ReactNode;
 }) {
   const key = sessionKey(workerId, sessionId);
   const draft = useEngine((s) => s.drafts[key] ?? '');
@@ -115,6 +115,11 @@ export function Composer({ workerId, sessionId, running, disabled, toolbar }: {
       <QueueList workerId={workerId} sessionId={sessionId} />
       <div data-testid="attach-drop" data-dragging={attach.dragging} {...attach.dropProps}
         className={`mx-auto max-w-[720px] rounded-2xl border border-line bg-elev shadow-[0_2px_12px_rgba(31,30,29,0.05)] transition-colors focus-within:border-line-strong ${attach.dragging ? 'ring-2 ring-accent/40' : ''}`}>
+        {header && (
+          <div className="flex items-center gap-2 rounded-t-2xl border-b border-line/60 bg-hover/40 px-3.5 py-1.5 text-[11.5px] text-subtle">
+            {header}
+          </div>
+        )}
         {attachments.length > 0 && <div className="px-3 pt-3"><AttachmentChips items={attachments} onRemove={(i) => setAttachments((prev) => prev.filter((_, j) => j !== i))} /></div>}
         <textarea
           ref={ta}
