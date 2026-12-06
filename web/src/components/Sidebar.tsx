@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { engine, useEngine } from '../engine';
-import { NO_PROJECT, SessionList, type SessionFilter } from './SessionList';
+import { NO_PROJECT, SessionList, type SessionDensity, type SessionFilter } from './SessionList';
 import { Popover } from './Popover';
 import { Icon } from './Icons';
 import { useResizable } from '../lib/useResizable';
@@ -9,9 +9,21 @@ import { clearAllUnread, requestNotificationPermission, useNotificationSettings,
 import { pickProjectTarget } from '@nopear/core';
 
 const FILTER_LABEL: Record<SessionFilter, string> = { all: '全部', starred: '星标', archived: '归档' };
+const DENSITY_LABEL: Record<SessionDensity, string> = { compact: '精简', detailed: '详细' };
+const DENSITY_KEY = 'nopear.sessionDensity';
 
-function FilterMenu({ filter, setFilter, project, setProject }: {
-  filter: SessionFilter; setFilter: (f: SessionFilter) => void; project: string; setProject: (p: string) => void;
+function loadDensity(): SessionDensity {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(DENSITY_KEY) === 'detailed' ? 'detailed' : 'compact';
+  } catch {
+    return 'compact';
+  }
+}
+
+function FilterMenu({ filter, setFilter, project, setProject, density, setDensity }: {
+  filter: SessionFilter; setFilter: (f: SessionFilter) => void;
+  project: string; setProject: (p: string) => void;
+  density: SessionDensity; setDensity: (d: SessionDensity) => void;
 }) {
   const [open, setOpen] = useState(false);
   const projects = useEngine((s) => s.projects);
@@ -20,17 +32,29 @@ function FilterMenu({ filter, setFilter, project, setProject }: {
   return (
     <Popover open={open} onClose={() => setOpen(false)} className="right-0 w-56 space-y-2"
       trigger={
-        <button className={`btn-icon relative h-8 w-8 ${active ? 'bg-active text-ink' : ''}`} title="筛选会话" aria-label="筛选会话" aria-expanded={open}
+        <button className={`btn-icon relative h-8 w-8 ${active ? 'bg-active text-ink' : ''}`} title="筛选与视图" aria-label="筛选会话" aria-expanded={open}
           onClick={() => setOpen(!open)}>
           <Icon name="filter" size={15} />
           {active && <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-accent" />}
         </button>
       }>
-      <div className="flex gap-1 rounded-lg bg-side p-0.5" role="group" aria-label="会话状态">
-        {(Object.keys(FILTER_LABEL) as SessionFilter[]).map((f) => (
-          <button key={f} aria-pressed={filter === f} onClick={() => setFilter(f)}
-            className={`flex-1 rounded-md px-2 py-1 text-xs ${filter === f ? 'bg-elev text-ink shadow-sm' : 'text-subtle hover:text-ink'}`}>{FILTER_LABEL[f]}</button>
-        ))}
+      <div className="space-y-1">
+        <div className="px-0.5 text-[11px] text-subtle">视图</div>
+        <div className="flex gap-1 rounded-lg bg-side p-0.5" role="group" aria-label="列表视图">
+          {(Object.keys(DENSITY_LABEL) as SessionDensity[]).map((d) => (
+            <button key={d} aria-pressed={density === d} onClick={() => setDensity(d)}
+              className={`flex-1 rounded-md px-2 py-1 text-xs ${density === d ? 'bg-elev text-ink shadow-sm' : 'text-subtle hover:text-ink'}`}>{DENSITY_LABEL[d]}</button>
+          ))}
+        </div>
+      </div>
+      <div className="space-y-1">
+        <div className="px-0.5 text-[11px] text-subtle">筛选</div>
+        <div className="flex gap-1 rounded-lg bg-side p-0.5" role="group" aria-label="会话状态">
+          {(Object.keys(FILTER_LABEL) as SessionFilter[]).map((f) => (
+            <button key={f} aria-pressed={filter === f} onClick={() => setFilter(f)}
+              className={`flex-1 rounded-md px-2 py-1 text-xs ${filter === f ? 'bg-elev text-ink shadow-sm' : 'text-subtle hover:text-ink'}`}>{FILTER_LABEL[f]}</button>
+          ))}
+        </div>
       </div>
       <select className="input h-8 py-0 text-xs" title="按项目筛选" value={project} onChange={(e) => setProject(e.target.value)}>
         <option value="">全部项目</option>
@@ -79,6 +103,11 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
   const [filter, setFilter] = useState<SessionFilter>('all');
   const [project, setProject] = useState('');
   const [query, setQuery] = useState('');
+  const [density, setDensityState] = useState<SessionDensity>(loadDensity);
+  const setDensity = (d: SessionDensity) => {
+    setDensityState(d);
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem(DENSITY_KEY, d); } catch { /* ignore */ }
+  };
   const unreadCount = useUnreadCount();
   const { permission } = useNotificationSettings();
   const navigate = useNavigate();
@@ -131,7 +160,7 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
           <input className="input h-9 md:h-8 bg-transparent py-0 pl-8 text-[14px] md:text-[13px]" type="search" placeholder="搜索会话" aria-label="搜索会话"
             value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setQuery(''); }} />
         </label>
-        <FilterMenu filter={filter} setFilter={setFilter} project={project} setProject={setProject} />
+        <FilterMenu filter={filter} setFilter={setFilter} project={project} setProject={setProject} density={density} setDensity={setDensity} />
       </div>
       {unreadCount > 0 && (
         <div data-testid="unread-bar" className="mx-2 mt-1 flex items-center gap-2 rounded-lg bg-accent-soft px-2.5 py-1.5 text-[11.5px]">
@@ -151,7 +180,7 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
         <div className="px-4 pt-1 text-[11px] text-subtle">只看{FILTER_LABEL[filter]}</div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        <SessionList filter={filter} project={project} query={query} onNewInProject={newInProject} onSelect={onNavigate} />
+        <SessionList filter={filter} project={project} query={query} density={density} onNewInProject={newInProject} onSelect={onNavigate} />
       </div>
       <Account onNavigate={onNavigate} />
     </aside>

@@ -5,7 +5,7 @@ import {
   memoryKey, sessionKey,
   type AccessRequest, type AccountSettings, type AdminMachine, type AdminOverview, type AdminUser, type AutoCompactSettings, type AllowlistEntry, type AllowlistRole, type ApiTokenInfo, type Attachment, type Card, type CardPatch, type InstallCodeResult, type Machine,
   type MachineEvent, type MemoryDoc, type MemoryScope, type Message, type Project, type RpcArgs, type RpcOp, type RpcResult, type SaasEvent,
-  type Session, type SessionEvent, type SessionIndexEntry, type TaskTranscriptRef, type User, type WatchArgs, type WorkerInfo,
+  type Session, type SessionEvent, type SessionIndexEntry, type TaskTranscriptRef, type User, type WatchArgs, type WorkerInfo, type WorkerUsageResult,
   SSE_PING_MS, SSE_STALL_MS,
 } from '@nopear/protocol';
 import { b64url, fromB64url, generateClientKey, publicKeyOf, randomId, type KeyPair } from './crypto';
@@ -67,6 +67,7 @@ export interface NoPearEngine {
   fork(workerId: string, sessionId: string, messageId?: string): Promise<Session>;
   updateSession(workerId: string, sessionId: string, patch: Omit<RpcArgs<'sessions.update'>, 'sessionId'>): Promise<void>;
   syncOpenRouterModels(workerId: string): Promise<{ count: number }>;
+  getWorkerUsage(workerId: string, refresh?: boolean): Promise<WorkerUsageResult>;
   answerPrompt(workerId: string, sessionId: string, promptId: string, answers: Record<string, string>, note?: string): Promise<void>;
   stopTask(workerId: string, sessionId: string, taskId: string): Promise<void>;
   /** Read-only conversation of a background run / workflow step (`BackgroundTask.transcript`, `TaskStep.transcript`). */
@@ -79,7 +80,7 @@ export interface NoPearEngine {
   removeMachine(workerId: string): Promise<void>;
   setDraft(workerId: string, sessionId: string, text: string): void;
   createProject(input: { name: string; description?: string; paths?: Record<string, string> }): Promise<Project>;
-  updateProject(id: string, patch: { name?: string; description?: string; paths?: Record<string, string> }): Promise<Project>;
+  updateProject(id: string, patch: { name?: string; description?: string; paths?: Record<string, string>; archived?: boolean }): Promise<Project>;
   deleteProject(id: string): Promise<void>;
   createCard(input: { title: string; body?: string; projectId?: string | null }): Promise<Card>;
   updateCard(id: string, patch: CardPatch): Promise<Card>;
@@ -1078,6 +1079,9 @@ export function createNoPearEngine(opts: {
       const info = await rpc(workerId, 'worker.info', {});
       set((st) => ({ workerInfo: { ...st.workerInfo, [workerId]: info } }));
       return { count: res.count };
+    },
+    getWorkerUsage(workerId, refresh = false) {
+      return rpc(workerId, 'usage.get', refresh ? { refresh: true } : {});
     },
     async answerPrompt(workerId, sessionId, promptId, answers, note) {
       await rpc(workerId, 'prompts.answer', note !== undefined ? { sessionId, promptId, answers, note } : { sessionId, promptId, answers });

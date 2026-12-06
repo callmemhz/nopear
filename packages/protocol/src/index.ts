@@ -231,6 +231,8 @@ export interface Project {
   name: string;
   description: string;
   paths: Record<string, string>;   // workerId → 该机器上的绝对路径（可空对象；workerId 必须属于本账号）
+  /** Archived projects are collapsed into the sidebar's archived section until restored. */
+  archived?: boolean;
   createdAt: string; updatedAt: string;
 }
 export type CardState = 'inbox' | 'queued' | 'running' | 'review' | 'done';
@@ -452,6 +454,31 @@ export function validateToolArgs(name: string, args: unknown): string | null {
 export type ErrorCode = 'bad_request' | 'unauthorized' | 'not_found' | 'conflict' | 'too_large' | 'internal';
 export interface RpcError { code: ErrorCode; message: string }
 
+// ---------- Quota / Usage ----------
+export interface QuotaItem {
+  group: string;
+  label: string;
+  /** Remaining quota percentage (0–100). */
+  remainingPct: number;
+  /** Human-readable reset time if applicable (omitted when 100% full / not started). */
+  resetsAt?: string;
+}
+
+export interface RuntimeQuota {
+  runtime: 'agy' | 'claude';
+  name: string;
+  status: 'ok' | 'unavailable' | 'error';
+  billingMode?: 'subscription' | 'api';
+  items: QuotaItem[];
+  note?: string;
+  checkedAt: string;
+}
+
+export interface WorkerUsageResult {
+  runtimes: RuntimeQuota[];
+  checkedAt: string;
+}
+
 // ---------- RPC catalog ----------
 export type Empty = Record<string, never>;
 interface SessionRef { sessionId: string }
@@ -505,6 +532,7 @@ export interface RpcCatalog {
   'memory.get': { args: Empty; result: { files: MemoryFile[] } };
   'memory.put': { args: { scope: MemoryScope; content: string }; result: { file: MemoryFile } };
   'models.syncOpenRouter': { args: Empty; result: { count: number; models: ModelInfo[] } };
+  'usage.get': { args: { refresh?: boolean }; result: WorkerUsageResult };
 }
 export type RpcOp = keyof RpcCatalog;
 export type RpcArgs<O extends RpcOp> = RpcCatalog[O]['args'];

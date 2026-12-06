@@ -6,6 +6,7 @@ import { engine, useEngine } from '../engine';
 import { Icon, type IconName } from '../components/Icons';
 import { PageContainer, PageHeader } from '../components/PageHeader';
 import { QuickAdd } from '../components/QuickAdd';
+import { UsagePanel } from '../components/UsagePanel';
 import { relativeTime } from '../lib/format';
 import { requestNotificationPermission, setBrowserNotifyEnabled, useNotificationSettings } from '../lib/notifications';
 import { useAdminOverview } from './admin';
@@ -308,6 +309,7 @@ export function SettingsPage() {
       <PageHeader mobileOnly title="设置" />
       <PageContainer className="space-y-6 md:space-y-8">
         <h1 className="hidden text-xl font-semibold tracking-tight md:block">设置</h1>
+        <UsagePanel />
         <WorkspaceSection />
         <BrowserNotifications />
         <E2eToggle />

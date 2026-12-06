@@ -5,11 +5,12 @@ import { sessionKey } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { relativeTime } from '../lib/format';
 import { useUnreadMap, type UnreadEntry } from '../lib/notifications';
-import { filterSessions, groupSessions, loadCollapsed, saveCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, sessionPlaceLabel, UNGROUPED, type SessionActivity, type SessionFilter } from '@nopear/core';
+import { filterSessions, groupSessions, loadCollapsed, saveCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, UNGROUPED, type SessionActivity, type SessionFilter } from '@nopear/core';
 import { reportError } from '../routes/root';
 import { Icon } from './Icons';
 
 export type { SessionFilter } from '@nopear/core';
+export type SessionDensity = 'compact' | 'detailed';
 /** Project filter values: '' = any project, NO_PROJECT = untagged sessions, else a project id. */
 export const NO_PROJECT = UNGROUPED;
 const COLLAPSED_KEY = 'nopear.sidebarCollapsed';
@@ -51,20 +52,19 @@ export function useCollapsedGroups() {
 
 const actionBtn = 'grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-active hover:text-ink';
 
-function Row({ s, multi, showPlace, unread, onSelect }: {
-  s: Session; multi: boolean; showPlace: boolean; unread?: UnreadEntry; onSelect?: () => void;
+function Row({ s, density, unread, onSelect }: {
+  s: Session; density: SessionDensity; unread?: UnreadEntry; onSelect?: () => void;
 }) {
   const params = useParams({ strict: false }) as { sessionId?: string; workerId?: string };
   const label = useEngine((st) => st.machines[s.workerId]?.label ?? s.workerId);
-  const projects = useEngine((st) => st.projects);
-  const homeDir = useEngine((st) => st.workerInfo[s.workerId]?.defaultCwd);
-  const place = sessionPlaceLabel(s, projects, homeDir);
   const active = params.sessionId === s.id && (params.workerId === undefined || params.workerId === s.workerId);
   const toggle = (patch: { pinned?: boolean; starred?: boolean; archived?: boolean }) => (e: React.MouseEvent) => {
     e.preventDefault(); e.stopPropagation();
     engine.updateSession(s.workerId, s.id, patch).catch(reportError);
   };
-  const tip = [s.title || '未命名会话', [multi ? label : '', s.preview].filter(Boolean).join(' · ')].filter(Boolean).join('\n');
+  const tip = [s.title || '未命名会话', [label, s.preview].filter(Boolean).join(' · ')].filter(Boolean).join('\n');
+  const previewText = s.preview?.replace(/\s+/g, ' ').trim();
+  const detailed = density === 'detailed';
   return (
     <Link
       to="/s/$workerId/$sessionId"
@@ -73,42 +73,52 @@ function Row({ s, multi, showPlace, unread, onSelect }: {
       title={tip}
       aria-current={active ? 'page' : undefined}
       data-unread={unread ? unread.kind : undefined}
-      className={`group/row relative flex h-10 md:h-8 items-center gap-2 rounded-lg px-2 text-[14px] md:text-[13.5px] transition-colors ${active ? 'bg-active text-ink' : unread ? 'text-ink hover:bg-hover' : 'text-ink/85 hover:bg-hover'}`}
+      data-density={density}
+      className={`group/row relative flex flex-col justify-center rounded-lg px-2 text-[14px] md:text-[13.5px] transition-colors ${
+        detailed ? 'py-1.5' : 'h-10 md:h-8'
+      } ${active ? 'bg-active text-ink' : unread ? 'text-ink hover:bg-hover' : 'text-ink/85 hover:bg-hover'}`}
     >
-      <StatusDot status={s.status} taskCount={s.taskCount} />
-      {s.runtime && s.runtime !== 'pi' && (
-        <span className="shrink-0 rounded bg-active px-1 py-0.5 text-[10px] font-medium uppercase text-subtle" title={`引擎: ${s.runtime}`}>
-          {s.runtime === 'claude' ? 'CC' : s.runtime === 'codex' ? 'CX' : s.runtime === 'agy' ? 'AGY' : 'GK'}
+      <div className="flex w-full items-center gap-2">
+        <StatusDot status={s.status} taskCount={s.taskCount} />
+        {s.runtime && s.runtime !== 'pi' && (
+          <span className="shrink-0 rounded bg-active px-1 py-0.5 text-[10px] font-medium uppercase text-subtle" title={`引擎: ${s.runtime}`}>
+            {s.runtime === 'claude' ? 'CC' : s.runtime === 'codex' ? 'CX' : s.runtime === 'agy' ? 'AGY' : 'GK'}
+          </span>
+        )}
+        <span className={`min-w-0 flex-1 truncate ${unread ? 'font-semibold' : ''}`}>{s.title || '未命名会话'}</span>
+        {s.promptCount > 0 && <span className="chip bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">待答 {s.promptCount}</span>}
+        {unread && (
+          <span
+            className="h-2 w-2 shrink-0 rounded-full bg-accent group-focus-within/row:hidden group-hover/row:hidden"
+            title={unread.kind === 'session.error' ? '任务出错（未读）' : unread.kind === 'prompt' ? '需要确认（未读）' : '任务已完成（未读）'}
+            aria-label="未读"
+          />
+        )}
+        {s.starred && <Icon name="star" size={12} className="fill-amber-400 text-amber-400 group-hover/row:hidden" />}
+        <span className="shrink-0 text-[11px] text-faint group-focus-within/row:hidden group-hover/row:hidden">{relativeTime(s.lastActivityAt)}</span>
+        <span className="hidden shrink-0 items-center group-focus-within/row:flex group-hover/row:flex">
+          <button title={s.pinned ? '取消置顶' : '置顶'} aria-label={s.pinned ? '取消置顶' : '置顶'} className={actionBtn} onClick={toggle({ pinned: !s.pinned })}>
+            <Icon name="pin" size={13} className={s.pinned ? 'fill-current' : ''} />
+          </button>
+          <button title={s.starred ? '取消星标' : '星标'} aria-label={s.starred ? '取消星标' : '星标'} className={actionBtn} onClick={toggle({ starred: !s.starred })}>
+            <Icon name="star" size={13} className={s.starred ? 'fill-amber-400 text-amber-400' : ''} />
+          </button>
+          <button title={s.archived ? '取消归档' : '归档'} aria-label={s.archived ? '取消归档' : '归档'} className={actionBtn} onClick={toggle({ archived: !s.archived })}>
+            <Icon name={s.archived ? 'unarchive' : 'archive'} size={13} />
+          </button>
         </span>
+      </div>
+      {detailed && (
+        <div data-testid="session-detail-line" className="mt-0.5 flex items-center gap-1 pl-4 text-[11.5px] text-faint">
+          <span className="shrink-0 font-medium text-subtle" title="机器">{label}</span>
+          {previewText && (
+            <>
+              <span className="shrink-0">·</span>
+              <span className="min-w-0 flex-1 truncate">{previewText}</span>
+            </>
+          )}
+        </div>
       )}
-      <span className={`min-w-0 flex-1 truncate ${unread ? 'font-semibold' : ''}`}>{s.title || '未命名会话'}</span>
-      {place && (showPlace || place.kind === 'dir') && (
-        place.kind === 'project'
-          ? <span className="chip max-w-24 truncate" title="项目">{place.text}</span>
-          : <span className="max-w-20 truncate text-[11px] text-faint" title={place.title}>{place.text}</span>
-      )}
-      {multi && <span className="max-w-16 shrink-0 truncate text-[11px] text-faint" title="机器">{label}</span>}
-      {s.promptCount > 0 && <span className="chip bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">待答 {s.promptCount}</span>}
-      {unread && (
-        <span
-          className="h-2 w-2 shrink-0 rounded-full bg-accent group-focus-within/row:hidden group-hover/row:hidden"
-          title={unread.kind === 'session.error' ? '任务出错（未读）' : unread.kind === 'prompt' ? '需要确认（未读）' : '任务已完成（未读）'}
-          aria-label="未读"
-        />
-      )}
-      {s.starred && <Icon name="star" size={12} className="fill-amber-400 text-amber-400 group-hover/row:hidden" />}
-      <span className="shrink-0 text-[11px] text-faint group-focus-within/row:hidden group-hover/row:hidden">{relativeTime(s.lastActivityAt)}</span>
-      <span className="hidden shrink-0 items-center group-focus-within/row:flex group-hover/row:flex">
-        <button title={s.pinned ? '取消置顶' : '置顶'} aria-label={s.pinned ? '取消置顶' : '置顶'} className={actionBtn} onClick={toggle({ pinned: !s.pinned })}>
-          <Icon name="pin" size={13} className={s.pinned ? 'fill-current' : ''} />
-        </button>
-        <button title={s.starred ? '取消星标' : '星标'} aria-label={s.starred ? '取消星标' : '星标'} className={actionBtn} onClick={toggle({ starred: !s.starred })}>
-          <Icon name="star" size={13} className={s.starred ? 'fill-amber-400 text-amber-400' : ''} />
-        </button>
-        <button title={s.archived ? '取消归档' : '归档'} aria-label={s.archived ? '取消归档' : '归档'} className={actionBtn} onClick={toggle({ archived: !s.archived })}>
-          <Icon name={s.archived ? 'unarchive' : 'archive'} size={13} />
-        </button>
-      </span>
     </Link>
   );
 }
@@ -147,12 +157,12 @@ function SectionHeader({ name, count, unreadCount = 0, collapsed, onToggle, onNe
 }
 
 /** Sidebar sessions: 「置顶」, then one collapsible group per project (most recent first), 「未分类」 last. */
-export function SessionList({ filter, project = '', query = '', onNewInProject, onSelect }: {
-  filter: SessionFilter; project?: string; query?: string; onNewInProject?: (projectId: string, recentWorkers: string[]) => void; onSelect?: () => void;
+export function SessionList({ filter, project = '', query = '', density = 'compact', onNewInProject, onSelect }: {
+  filter: SessionFilter; project?: string; query?: string; density?: SessionDensity;
+  onNewInProject?: (projectId: string, recentWorkers: string[]) => void; onSelect?: () => void;
 }) {
   const sessions = useEngine((s) => s.sessions);
   const projects = useEngine((s) => s.projects);
-  const multi = useEngine((s) => Object.keys(s.machines).length > 1);
   const unread = useUnreadMap();
   const { collapsed, toggle } = useCollapsedGroups();
   const [limits, setLimits] = useState<Record<string, number>>({});
@@ -168,7 +178,7 @@ export function SessionList({ filter, project = '', query = '', onNewInProject, 
       {pinned.length > 0 && (
         <section>
           <SectionHeader name="置顶" />
-          {pinned.map((s) => <Row key={s.workerId + s.id} s={s} multi={multi} showPlace unread={unread[sessionKey(s.workerId, s.id)]} onSelect={onSelect} />)}
+          {pinned.map((s) => <Row key={s.workerId + s.id} s={s} density={density} unread={unread[sessionKey(s.workerId, s.id)]} onSelect={onSelect} />)}
         </section>
       )}
       {groups.map((g) => {
@@ -184,7 +194,7 @@ export function SessionList({ filter, project = '', query = '', onNewInProject, 
             <SectionHeader name={g.name} count={g.sessions.length} unreadCount={shut ? groupUnread : 0} collapsed={shut} onToggle={() => toggle(g.id)} onNew={onNew} />
             {!shut && (
               <>
-                {visible.map((s) => <Row key={s.workerId + s.id} s={s} multi={multi} showPlace={false} unread={unread[sessionKey(s.workerId, s.id)]} onSelect={onSelect} />)}
+                {visible.map((s) => <Row key={s.workerId + s.id} s={s} density={density} unread={unread[sessionKey(s.workerId, s.id)]} onSelect={onSelect} />)}
                 {remaining > 0 && (
                   <button
                     type="button"

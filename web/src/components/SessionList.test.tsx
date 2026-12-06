@@ -5,10 +5,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import type { Session } from '@nopear/protocol';
 import { engine } from '../engine';
-import { SessionList } from './SessionList';
+import { SessionList, type SessionDensity } from './SessionList';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-window.scrollTo = () => {}; // jsdom lacks it; the router's scroll restoration calls it
+window.scrollTo = () => {};
 
 const T = '2026-10-11T00:00:00Z';
 const sess = (id: string, title: string, over: Partial<Session>): Session => ({
@@ -19,41 +19,56 @@ const sess = (id: string, title: string, over: Partial<Session>): Session => ({
 let el: HTMLDivElement;
 let root: Root;
 
-beforeEach(async () => {
-  engine.store.setState({
-    projects: { p_1: { id: 'p_1', name: 'Proj One', description: '', paths: {}, createdAt: T, updatedAt: T } },
-    sessions: { w1: {
-      a: sess('a', 'Tagged', { projectId: 'p_1', cwd: '/src/one' }),
-      b: sess('b', 'Untagged', { cwd: '/src/other-dir/' }),
-      c: sess('c', 'Home', { cwd: '/Users/me' }),
-      d: sess('d', 'Pinned tagged', { projectId: 'p_1', cwd: '/src/one', pinned: true }),
-    } },
-  });
-  const rootRoute = createRootRoute({ component: () => <SessionList filter="all" /> });
+async function mount(density: SessionDensity) {
+  const rootRoute = createRootRoute({ component: () => <SessionList filter="all" density={density} /> });
   const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: ['/'] }) });
   el = document.createElement('div');
   document.body.appendChild(el);
   root = createRoot(el);
   await act(async () => { root.render(<RouterProvider router={router} />); });
   await act(async () => { await router.load(); });
+}
+
+beforeEach(() => {
+  engine.store.setState({
+    machines: {
+      w1: { workerId: 'w1', label: 'Mac Studio', workerPub: '', online: true, lastSeenAt: null, version: '3.2.0' },
+      w2: { workerId: 'w2', label: 'FiberState Dev', workerPub: '', online: true, lastSeenAt: null, version: '3.2.0' },
+    },
+    projects: { p_1: { id: 'p_1', name: 'Proj One', description: '', paths: {}, createdAt: T, updatedAt: T } },
+    sessions: {
+      w1: {
+        a: sess('a', 'Tagged', { projectId: 'p_1', runtime: 'claude', preview: '已完成移动端优化和单元测试' }),
+        b: sess('b', 'Untagged', { runtime: 'agy', preview: '正在排查构建问题' }),
+      },
+    },
+  });
 });
+
 afterEach(async () => {
-  await act(async () => { root.unmount(); });
-  el.remove();
-  engine.store.setState({ projects: {}, sessions: {} });
+  if (root) await act(async () => { root.unmount(); });
+  if (el) el.remove();
+  engine.store.setState({ projects: {}, sessions: {}, machines: {} });
 });
 
 const row = (title: string) => Array.from(el.querySelectorAll('a')).find((a) => a.textContent?.includes(title))!;
 
-describe('SessionList place label', () => {
-  it('tagged rows sit under their project group (chip only in 置顶); untagged show the cwd basename (full path on hover); nothing for home', () => {
-    const groupOf = (title: string) => row(title).closest('[data-testid="session-group"]')?.getAttribute('data-group');
-    expect(groupOf('Tagged')).toBe('p_1');
-    expect(row('Tagged').querySelector('[title="项目"]')).toBeNull();
-    expect(row('Pinned tagged').querySelector('[title="项目"]')?.textContent).toBe('Proj One');
-    expect(groupOf('Untagged')).toBe('__none__');
-    const dir = row('Untagged').querySelector('[title="/src/other-dir/"]');
-    expect(dir?.textContent).toBe('other-dir');
-    expect(row('Home').querySelector('[title="项目"], [title^="/"]')).toBeNull();
+describe('SessionList compact vs detailed views', () => {
+  it('compact view shows only agent badge, title and time without machine label or second line', async () => {
+    await mount('compact');
+    const r = row('Tagged');
+    expect(r.textContent).toContain('CC');
+    expect(r.textContent).toContain('Tagged');
+    expect(r.textContent).not.toContain('Mac Studio');
+    expect(r.querySelector('[data-testid="session-detail-line"]')).toBeNull();
+  });
+
+  it('detailed view renders machine label and truncated preview on the second line', async () => {
+    await mount('detailed');
+    const r = row('Tagged');
+    const detail = r.querySelector('[data-testid="session-detail-line"]')!;
+    expect(detail).not.toBeNull();
+    expect(detail.textContent).toContain('Mac Studio');
+    expect(detail.textContent).toContain('已完成移动端优化和单元测试');
   });
 });

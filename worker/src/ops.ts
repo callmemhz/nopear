@@ -9,6 +9,7 @@ import type { SessionHost } from './agent/host';
 import type { BlobStore } from './agent/blobs';
 import { listDir, listDirs, readFileForDownload } from './files';
 import { readMemory, writeMemory } from './memory';
+import { getWorkerUsage } from './agent/usage';
 
 export interface OpsDeps {
   config: WorkerConfig;
@@ -64,6 +65,7 @@ export function createOps(deps: OpsDeps): { ops: OpHandlers; watches: WatchHandl
       return { file: await writeMemory(config, a.scope, a.content) };
     },
     'models.syncOpenRouter': async () => host.syncOpenRouterModels(),
+    'usage.get': async (a) => getWorkerUsage(config.defaultCwd, a?.refresh === true),
   };
 
   const watches: WatchHandlers = {
