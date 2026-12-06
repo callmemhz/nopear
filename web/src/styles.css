@@ -73,8 +73,12 @@
 
 :root { color-scheme: light; }
 :root.dark { color-scheme: dark; }
-html, body, #root { height: 100%; }
+html, body, #root { height: 100%; height: 100dvh; }
+html { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
 body { @apply bg-app text-ink antialiased; font-family: var(--font-sans); font-size: 14px; }
+
+/* Eliminate 300ms double-tap zoom delay on interactive controls. */
+button, a, select, input, textarea, [role="button"] { touch-action: manipulation; }
 
 /* Keyboard focus ring for interactive elements (mouse clicks don't show it). */
 :where(button, a, select, summary, [role="button"], [tabindex]):focus-visible {
@@ -85,7 +89,11 @@ body { @apply bg-app text-ink antialiased; font-family: var(--font-sans); font-s
 
 /* Quiet scrollbars. */
 * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
 
+@utility safe-top { padding-top: env(safe-area-inset-top); }
+@utility safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
 @utility surface { @apply bg-side; }
 @utility panel { @apply border-line; }
 @utility muted { @apply text-subtle; }
@@ -93,24 +101,24 @@ body { @apply bg-app text-ink antialiased; font-family: var(--font-sans); font-s
 @utility btn-primary { @apply btn bg-ink text-app hover:opacity-85; }
 @utility btn-ghost { @apply btn text-subtle hover:bg-hover hover:text-ink; }
 @utility btn-danger { @apply btn text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40; }
-@utility btn-icon { @apply inline-grid h-8 w-8 shrink-0 place-items-center rounded-lg text-subtle transition-colors hover:bg-hover hover:text-ink disabled:opacity-50 disabled:pointer-events-none; }
-@utility input { @apply w-full rounded-lg border border-line bg-elev px-2.5 py-1.5 text-sm text-ink outline-none placeholder:text-faint focus:border-line-strong focus:ring-2 focus:ring-accent-soft; }
+@utility btn-icon { @apply inline-grid h-9 w-9 md:h-8 md:w-8 shrink-0 place-items-center rounded-lg text-subtle transition-colors hover:bg-hover hover:text-ink disabled:opacity-50 disabled:pointer-events-none; }
+@utility input { @apply w-full rounded-lg border border-line bg-elev px-2.5 py-1.5 text-base md:text-sm text-ink outline-none placeholder:text-faint focus:border-line-strong focus:ring-2 focus:ring-accent-soft; }
 @utility chip { @apply inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium bg-active text-subtle; }
 @utility card { @apply rounded-xl border border-line bg-elev; }
 
-@utility prose-chat { @apply text-[15px] leading-7; }
+@utility prose-chat { @apply text-[15px] leading-7 break-words; }
 .prose-chat p { @apply my-2.5; }
-.prose-chat a { @apply text-accent underline underline-offset-2; }
+.prose-chat a { @apply text-accent underline underline-offset-2 break-all; }
 .prose-chat ul { @apply my-2.5 list-disc pl-5; }
 .prose-chat ol { @apply my-2.5 list-decimal pl-5; }
 .prose-chat li { @apply my-1; }
 .prose-chat h1, .prose-chat h2, .prose-chat h3 { @apply mt-5 mb-2 font-semibold; }
 .prose-chat h1 { @apply text-lg; } .prose-chat h2 { @apply text-base; }
-.prose-chat code { @apply rounded-md bg-code px-1 py-0.5 font-mono text-[13px] text-ink; }
-.prose-chat pre { @apply my-3 overflow-x-auto rounded-xl border border-line bg-code p-3.5 text-[13px] leading-6; }
-.prose-chat pre code { @apply bg-transparent p-0; }
+.prose-chat code { @apply rounded-md bg-code px-1 py-0.5 font-mono text-[13px] text-ink break-words; }
+.prose-chat pre { @apply my-3 max-w-full overflow-x-auto rounded-xl border border-line bg-code p-3 md:p-3.5 text-[13px] leading-6; }
+.prose-chat pre code { @apply bg-transparent p-0 break-normal; }
 .prose-chat blockquote { @apply my-2.5 border-l-2 border-line-strong pl-3 text-subtle; }
-.prose-chat table { @apply my-3 w-full border-collapse text-sm; }
+.prose-chat table { @apply my-3 block max-w-full overflow-x-auto border-collapse text-sm; }
 .prose-chat th, .prose-chat td { @apply border border-line px-2 py-1 text-left; }
 .prose-chat > :first-child { @apply mt-0; }
 .prose-chat > :last-child { @apply mb-0; }

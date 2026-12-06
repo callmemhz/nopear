@@ -36,7 +36,7 @@ export function MessageList({ workerId, sessionId, timeline, actions }: {
 
   return (
     <div ref={box} onScroll={onScroll} className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-[720px] px-6 pb-6 pt-4">
+      <div className="mx-auto max-w-[720px] px-3.5 pb-4 pt-3 md:px-6 md:pb-6 md:pt-4">
         {timeline.hasMore && timeline.messages.length > 0 && (
           <div className="flex justify-center pb-2">
             <button className="btn-ghost text-xs" disabled={loading} onClick={() => void earlier()}>{loading ? '加载中…' : '加载更早的消息'}</button>

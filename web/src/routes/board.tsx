@@ -4,6 +4,7 @@ import { canDropOn, dropPatch, groupBoard, type BoardColumns, type MachineConn }
 import type { Card, CardMoveState, CardState, Machine, Project } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { NO_PROJECT } from '../components/SessionList';
+import { PageHeader } from '../components/PageHeader';
 import { reportError } from './root';
 
 

@@ -111,19 +111,19 @@ export function Composer({ workerId, sessionId, running, disabled, header, toolb
   const mod = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
 
   return (
-    <div className="px-4 pb-4 pt-1">
+    <div className="px-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-1 md:px-4 md:pb-4">
       <QueueList workerId={workerId} sessionId={sessionId} />
       <div data-testid="attach-drop" data-dragging={attach.dragging} {...attach.dropProps}
         className={`mx-auto max-w-[720px] rounded-2xl border border-line bg-elev shadow-[0_2px_12px_rgba(31,30,29,0.05)] transition-colors focus-within:border-line-strong ${attach.dragging ? 'ring-2 ring-accent/40' : ''}`}>
         {header && (
-          <div className="flex items-center gap-2 rounded-t-2xl border-b border-line/60 bg-hover/40 px-3.5 py-1.5 text-[11.5px] text-subtle">
+          <div className="flex items-center gap-2 rounded-t-2xl border-b border-line/60 bg-hover/40 px-3 py-1.5 text-[11.5px] text-subtle md:px-3.5">
             {header}
           </div>
         )}
         {attachments.length > 0 && <div className="px-3 pt-3"><AttachmentChips items={attachments} onRemove={(i) => setAttachments((prev) => prev.filter((_, j) => j !== i))} /></div>}
         <textarea
           ref={ta}
-          className="block max-h-[40vh] min-h-[48px] w-full resize-none bg-transparent px-4 pt-3 text-[15px] leading-6 text-ink outline-none placeholder:text-faint"
+          className="block max-h-[36dvh] md:max-h-[40vh] min-h-[44px] md:min-h-[48px] w-full resize-none bg-transparent px-3.5 pt-2.5 md:px-4 md:pt-3 text-[16px] md:text-[15px] leading-6 text-ink outline-none placeholder:text-faint"
           rows={1}
           value={draft}
           disabled={disabled}
@@ -137,28 +137,31 @@ export function Composer({ workerId, sessionId, running, disabled, header, toolb
             send(running && (e.metaKey || e.ctrlKey));
           }}
         />
-        <div className="flex items-center gap-1 px-2 pb-2 pt-1">
-          <AttachmentPicker compact busy={attach.busy} onFiles={attach.addFiles} />
-          {toolbar}
-          <div className="flex-1" />
-          {running && canSend && (
-            <button type="button" className="rounded-full px-2.5 py-1 text-[12.5px] text-subtle transition-colors hover:bg-hover hover:text-ink"
-              aria-label="插队发送" title={`插队：当前工具调用结束后立即送达，而不是等本轮结束（${mod}+Enter）`} onClick={() => send(true)}>
-              插队发送
-            </button>
-          )}
-          {running && (
-            <button className="grid h-8 w-8 place-items-center rounded-full bg-ink text-app transition-opacity hover:opacity-85" title="中断" aria-label="中断"
-              onClick={() => engine.interrupt(workerId, sessionId).catch(reportError)}>
-              <Icon name="stop" size={14} className="fill-current" />
-            </button>
-          )}
-          {(!running || canSend) && (
-            <button className="grid h-8 w-8 place-items-center rounded-full bg-accent text-white transition-opacity hover:opacity-90 disabled:opacity-40"
-              disabled={!canSend} onClick={() => send()} title={running ? '发送（排队）：本轮结束后送达（Enter）' : sendLabel} aria-label={sendLabel}>
-              <Icon name="arrowUp" size={16} />
-            </button>
-          )}
+        <div className="flex items-end gap-1.5 px-2 pb-2 pt-1">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+            <AttachmentPicker compact busy={attach.busy} onFiles={attach.addFiles} />
+            {toolbar}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {running && canSend && (
+              <button type="button" className="rounded-full px-2.5 py-1.5 text-[12.5px] text-subtle transition-colors hover:bg-hover hover:text-ink"
+                aria-label="插队发送" title={`插队：当前工具调用结束后立即送达，而不是等本轮结束（${mod}+Enter）`} onClick={() => send(true)}>
+                插队发送
+              </button>
+            )}
+            {running && (
+              <button className="grid h-9 w-9 md:h-8 md:w-8 place-items-center rounded-full bg-ink text-app transition-opacity hover:opacity-85" title="中断" aria-label="中断"
+                onClick={() => engine.interrupt(workerId, sessionId).catch(reportError)}>
+                <Icon name="stop" size={14} className="fill-current" />
+              </button>
+            )}
+            {(!running || canSend) && (
+              <button className="grid h-9 w-9 md:h-8 md:w-8 place-items-center rounded-full bg-accent text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                disabled={!canSend} onClick={() => send()} title={running ? '发送（排队）：本轮结束后送达（Enter）' : sendLabel} aria-label={sendLabel}>
+                <Icon name="arrowUp" size={16} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

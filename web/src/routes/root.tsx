@@ -1,8 +1,10 @@
 import { useEffect } from 'react';
-import { Outlet, useNavigate } from '@tanstack/react-router';
+import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { engine, useEngine } from '../engine';
 import { Sidebar } from '../components/Sidebar';
 import { OfflineBanner } from '../components/OfflineBanner';
+import { Drawer, MobileNavProvider, useMobileNav } from '../components/Drawer';
+import { useIsMobile } from '../lib/useMediaQuery';
 
 export function RootLayout() {
   const error = useEngine((s) => s.error);
@@ -10,12 +12,35 @@ export function RootLayout() {
     <>
       <Outlet />
       {error && (
-        <div className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 shadow-lg dark:border-red-900 dark:bg-red-950 dark:text-red-300">
-          <span>{error}</span>
-          <button className="text-xs underline" onClick={() => engine.store.setState({ error: null })}>关闭</button>
+        <div className="fixed bottom-4 left-1/2 z-[70] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 shadow-lg dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+          <span className="min-w-0 break-words">{error}</span>
+          <button className="shrink-0 text-xs underline" onClick={() => engine.store.setState({ error: null })}>关闭</button>
         </div>
       )}
     </>
+  );
+}
+
+function AppShell() {
+  const isMobile = useIsMobile();
+  const { open, close } = useMobileNav();
+  const pathname = useLocation({ select: (l) => l.pathname });
+  useEffect(() => { close(); }, [pathname, close]);
+  useEffect(() => { if (!isMobile) close(); }, [isMobile, close]);
+
+  return (
+    <div className="flex h-full overflow-hidden">
+      {!isMobile && <Sidebar />}
+      {isMobile && (
+        <Drawer open={open} onClose={close} side="left" label="导航菜单">
+          <Sidebar mobile onNavigate={close} />
+        </Drawer>
+      )}
+      <main className="flex min-w-0 flex-1 flex-col bg-app">
+        <OfflineBanner />
+        <div className="min-h-0 flex-1"><Outlet /></div>
+      </main>
+    </div>
   );
 }
 
@@ -28,13 +53,9 @@ export function AppLayout() {
     if (!token) void navigate({ to: '/login', search: { redirect: location.pathname + location.search } });
   }, [token, navigate]);
   return (
-    <div className="flex h-full overflow-hidden">
-      <Sidebar />
-      <main className="flex min-w-0 flex-1 flex-col bg-app">
-        <OfflineBanner />
-        <div className="min-h-0 flex-1"><Outlet /></div>
-      </main>
-    </div>
+    <MobileNavProvider>
+      <AppShell />
+    </MobileNavProvider>
   );
 }
 

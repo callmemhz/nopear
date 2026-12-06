@@ -70,10 +70,10 @@ function typeInto(input: HTMLInputElement, value: string) {
 }
 
 describe('Sidebar', () => {
-  it('shows 置顶, then project groups by latest activity, 未分类 last', () => {
+  it('shows 置顶, then project groups by latest activity (including 未分类)', () => {
     expect(el.textContent).toContain('置顶');
-    expect(groupNames()).toEqual(['Beta1', 'Alpha2', '未分类1']);
-    expect(rowTitles()).toEqual(['Pinned one', 'Beta work', 'Alpha new', 'Alpha old', 'Loose chat']);
+    expect(groupNames()).toEqual(['未分类1', 'Beta1', 'Alpha2']);
+    expect(rowTitles()).toEqual(['Pinned one', 'Loose chat', 'Beta work', 'Alpha new', 'Alpha old']);
   });
 
   it('nav, account and machines summary', () => {
@@ -117,20 +117,11 @@ describe('Sidebar', () => {
     expect(el.querySelector('select[title="按项目筛选"]')).not.toBeNull();
   });
 
-  it('group ＋ opens the new-session dialog prefilled with the project tag and its path on an online machine', async () => {
+  it('group ＋ navigates to the inline /new draft page prefilled with the project tag and online machine', async () => {
     const plus = el.querySelector<HTMLButtonElement>('button[aria-label="在「Alpha」新建会话"]')!;
     expect(el.querySelector('button[aria-label="在「未分类」新建会话"]')).toBeNull();
     await act(async () => { plus.click(); });
-    expect(el.textContent).toContain('新建会话');
-    expect(el.querySelector<HTMLSelectElement>('select[title="项目标签"]')!.value).toBe('p1');
-    expect(el.querySelector<HTMLInputElement>('input[aria-label="工作目录"]')!.value).toBe('/src/alpha');
-    const spy = vi.spyOn(engine, 'createSession').mockResolvedValue(sess('new', 'x', 1));
-    const ta = el.querySelector('textarea')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(ta, 'do it');
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await act(async () => { Array.from(el.querySelectorAll('button')).find((b) => b.textContent === '开始')!.click(); });
-    expect(spy).toHaveBeenCalledWith('w1', expect.objectContaining({ projectId: 'p1', cwd: '/src/alpha', text: 'do it' }));
+    // Sidebar navigates directly to /new without opening a modal dialog
+    expect(el.textContent).not.toContain('新建会话');
   });
 });

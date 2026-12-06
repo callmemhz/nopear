@@ -23,7 +23,7 @@ function UserBubble({ item, workerId }: { item: ViewItem; workerId: string }) {
   const [expanded, setExpanded] = useState(false);
   const collapsed = long && !expanded;
   return (
-    <div className={`max-w-[85%] rounded-2xl bg-bubble px-4 py-2.5 text-[15px] leading-7 ${p?.status === 'failed' ? 'ring-1 ring-red-400' : ''} ${p?.status === 'sending' ? 'opacity-70' : ''}`}>
+    <div className={`max-w-[90%] md:max-w-[85%] rounded-2xl bg-bubble px-3.5 py-2 md:px-4 md:py-2.5 text-[15px] leading-7 ${p?.status === 'failed' ? 'ring-1 ring-red-400' : ''} ${p?.status === 'sending' ? 'opacity-70' : ''}`}>
       <div data-testid="user-text" data-collapsed={collapsed}
         className={`whitespace-pre-wrap break-words ${collapsed ? 'max-h-[21rem] overflow-hidden [mask-image:linear-gradient(to_bottom,black_75%,transparent)]' : ''}`}>
         <ImageGroup>
@@ -85,7 +85,7 @@ export const MessageItem = memo(function MessageItem({ item, workerId, actions }
             </>
           )}
           {confirmed && (
-            <span className="muted flex gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+            <span className="muted flex gap-0.5 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0">
               <button className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-hover hover:text-ink" title="撤回到这条消息之前，并把它放回输入框" onClick={() => actions.onRewind?.(m.id)}>
                 <Icon name="undo" size={13} />撤回
               </button>

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { FileListing } from '@nopear/protocol';
 import { joinDir, parentDir, pathCrumbs, recentCwds } from '@nopear/core';
 import { engine, useEngine } from '../engine';
+import { ResponsiveModal } from './ResponsiveModal';
 
 export function DirPicker({ workerId, initialPath, onSelect, onClose }: {
   workerId: string; initialPath?: string; onSelect: (path: string) => void; onClose: () => void;

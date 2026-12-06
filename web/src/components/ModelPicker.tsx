@@ -84,7 +84,7 @@ export function ModelPicker({ workerId, runtime = 'pi', model, thinking, approva
     : [];
   // compact = borderless ghost selects for the composer toolbar
   const cls = compact
-    ? 'h-7 max-w-44 cursor-pointer truncate rounded-md bg-transparent px-1.5 text-[12.5px] text-subtle outline-none hover:bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50'
+    ? 'h-8 md:h-7 max-w-[132px] sm:max-w-44 cursor-pointer truncate rounded-md bg-transparent px-1.5 text-[12.5px] text-subtle outline-none hover:bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50'
     : 'input';
 
   const syncOpenRouter = async () => {
@@ -100,7 +100,7 @@ export function ModelPicker({ workerId, runtime = 'pi', model, thinking, approva
   };
 
   return (
-    <div className={`flex items-center ${compact ? 'gap-0.5' : 'gap-2'}`}>
+    <div className={`flex min-w-0 flex-wrap items-center ${compact ? 'gap-0.5' : 'gap-2'}`}>
       {cliRuntimes.length > 0 && (
         <select
           className={cls}

@@ -4,6 +4,7 @@ import { RootLayout, AppLayout } from './routes/root';
 import { LoginPage } from './routes/login';
 import { AuthCallbackPage } from './routes/auth-callback';
 import { HomePage } from './routes/home';
+import { NewSessionPage } from './routes/new-session';
 import { SessionPage } from './routes/session';
 import { MachinesPage } from './routes/machines';
 import { ClaimPage } from './routes/claim';
@@ -39,6 +40,15 @@ const appRoute = createRoute({
 });
 
 const homeRoute = createRoute({ getParentRoute: () => appRoute, path: '/', component: HomePage });
+const newSessionRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/new',
+  validateSearch: (s: Record<string, unknown>) => ({
+    workerId: typeof s.workerId === 'string' ? s.workerId : undefined,
+    projectId: typeof s.projectId === 'string' ? s.projectId : undefined,
+  }),
+  component: NewSessionPage,
+});
 const sessionRoute = createRoute({ getParentRoute: () => appRoute, path: '/s/$workerId/$sessionId', component: SessionPage });
 const machinesRoute = createRoute({ getParentRoute: () => appRoute, path: '/machines', component: MachinesPage });
 const claimRoute = createRoute({
@@ -59,7 +69,7 @@ const routeTree = rootRoute.addChildren([
   loginRoute,
   authCallbackRoute,
   appRoute.addChildren([
-    homeRoute, sessionRoute, machinesRoute, claimRoute, memoryRoute, globalMemoryRoute, projectsRoute, projectRoute, boardRoute, settingsRoute, adminRoute,
+    homeRoute, newSessionRoute, sessionRoute, machinesRoute, claimRoute, memoryRoute, globalMemoryRoute, projectsRoute, projectRoute, boardRoute, settingsRoute, adminRoute,
   ]),
 ]);
 

@@ -55,15 +55,15 @@ export function TranscriptDialog({ workerId, sessionId, transcript, title, onClo
   return createPortal(
     <div role="dialog" aria-modal="true" aria-label={`后台任务过程：${title}`} data-testid="task-transcript"
       className="fixed inset-0 z-[80] flex justify-end bg-black/40" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="surface flex h-full w-full max-w-3xl flex-col shadow-2xl">
-        <div className="panel flex items-center gap-2 border-b px-4 py-2.5">
+      <div className="surface safe-top safe-bottom flex h-full w-full max-w-3xl flex-col shadow-2xl">
+        <div className="panel flex items-center gap-2 border-b px-3 py-2.5 md:px-4">
           <span className="min-w-0 truncate text-[14px] font-medium" title={title}>{title}</span>
           {load.status === 'ready' && load.state && <span className="chip shrink-0 text-[11px]">{TASK_STATE_LABEL[load.state]}{live ? ' · 自动刷新' : ''}</span>}
-          <button aria-label="关闭" title="关闭 (Esc)" onClick={onClose} className="btn-icon ml-auto h-7 w-7">✕</button>
+          <button aria-label="关闭" title="关闭 (Esc)" onClick={onClose} className="btn-icon ml-auto h-8 w-8 md:h-7 md:w-7">✕</button>
         </div>
         <div ref={box} className="min-h-0 flex-1 overflow-y-auto"
           onScroll={() => { const el = box.current; if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
-          <div className="mx-auto max-w-[720px] px-6 pb-6 pt-4">
+          <div className="mx-auto max-w-[720px] px-3.5 pb-6 pt-3 md:px-6 md:pt-4">
             {load.status === 'loading' && <div className="muted py-16 text-center text-sm">加载中…</div>}
             {load.status === 'error' && <div className="py-16 text-center text-sm text-red-600 dark:text-red-400">读取失败：{load.error}</div>}
             {load.status === 'ready' && load.hasMore && <div className="muted pb-3 text-center text-xs">只显示最近 {load.messages.length} 条</div>}

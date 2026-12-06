@@ -12,6 +12,8 @@ import { ModelPicker } from '../components/ModelPicker';
 import { StatusDot } from '../components/SessionList';
 import { Icon, type IconName } from '../components/Icons';
 import { Popover } from '../components/Popover';
+import { MobileMenuButton } from '../components/Drawer';
+import { useIsCompact } from '../lib/useMediaQuery';
 import { reportError } from './root';
 
 const EMPTY = emptyTimeline();
@@ -91,6 +93,7 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
   const conn = useEngine((s) => s.machineConn[workerId]);
   const session = timeline.session ?? listed;
   const navigate = useNavigate();
+  const isCompact = useIsCompact();
   const [panel, setPanel] = useState<SidePanelTab | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
 
@@ -98,7 +101,9 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
     engine.openSession(workerId, sessionId);
     return () => engine.closeSession(workerId, sessionId);
   }, [workerId, sessionId]);
-  useEffect(() => { if ((session?.taskCount ?? 0) > 0) setPanel((p) => p ?? 'tasks'); }, [session?.taskCount]);
+  useEffect(() => {
+    if (!isCompact && (session?.taskCount ?? 0) > 0) setPanel((p) => p ?? 'tasks');
+  }, [session?.taskCount, isCompact]);
 
   const offline = !machine?.online || conn === 'offline';
   const running = session?.status === 'running';
@@ -130,34 +135,24 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
   return (
     <div className="flex h-full">
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="panel flex h-12 shrink-0 items-center gap-2.5 border-b px-4">
+        <header className="panel safe-top flex min-h-12 shrink-0 items-center gap-1.5 border-b px-2.5 md:gap-2.5 md:px-4">
+          <MobileMenuButton />
           {session && <StatusDot status={session.status} taskCount={taskCount} />}
           {renaming !== null ? (
-            <input className="input h-8 max-w-sm py-0 text-[14px] font-medium" autoFocus aria-label="会话标题" value={renaming} onChange={(e) => setRenaming(e.target.value)}
+            <input className="input h-8 min-w-0 flex-1 max-w-sm py-0 text-[16px] md:text-[14px] font-medium" autoFocus aria-label="会话标题" value={renaming} onChange={(e) => setRenaming(e.target.value)}
               onBlur={rename} onKeyDown={(e) => { if (e.key === 'Enter') rename(); if (e.key === 'Escape') setRenaming(null); }} />
           ) : (
-            <button className="min-w-0 truncate rounded-md px-1 py-0.5 text-[14px] font-medium hover:bg-hover" title="点击改名" onClick={() => setRenaming(session?.title ?? '')}>
+            <button className="min-w-0 truncate rounded-md px-1 py-0.5 text-left text-[14px] font-medium hover:bg-hover" title="点击改名" onClick={() => setRenaming(session?.title ?? '')}>
               {session?.title || '未命名会话'}
             </button>
           )}
-          {session?.runtime && session.runtime !== 'pi' && (
-            <span className="chip shrink-0 text-[11px]" title={`引擎: ${session.runtime}`}>
-              {session.runtime === 'claude' ? 'Claude Code' : 'Gemini CLI'}
-            </span>
-          )}
-          {session && <ProjectTag workerId={workerId} sessionId={sessionId} projectId={session.projectId ?? null} />}
-          <span className="inline-flex min-w-0 shrink items-center gap-1 truncate text-[12px] text-subtle" title={session?.cwd ? `${machine?.label ?? workerId} · ${session.cwd}` : machine?.label ?? workerId}>
-            <Icon name="monitor" size={13} />
-            <span className="truncate">{machine?.label ?? workerId}</span>
-            {offline && <span className="text-amber-600 dark:text-amber-400">· 离线</span>}
-          </span>
           <div className="flex-1" />
           <button className={`btn-icon ${panel === 'files' ? 'bg-active text-ink' : ''}`} title="文件" aria-label="文件" aria-pressed={panel === 'files'} onClick={() => togglePanel('files')}>
             <Icon name="folder" size={17} />
           </button>
           <button className={`btn-icon relative ${panel === 'tasks' ? 'bg-active text-ink' : ''}`} title="后台任务" aria-label="后台任务" aria-pressed={panel === 'tasks'} onClick={() => togglePanel('tasks')}>
             <Icon name="tasks" size={17} />
-            {taskCount > 0 && <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">{taskCount}</span>}
+            {taskCount > 0 && <span className="absolute right-0.5 top-0.5 md:-right-0.5 md:-top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">{taskCount}</span>}
           </button>
           <MoreMenu session={session} workerId={workerId} onFork={() => actions.onFork()} />
         </header>
@@ -166,7 +161,7 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
         </div>
         <BtwPanel workerId={workerId} sessionId={sessionId} items={timeline.btw ?? []} />
         {timeline.prompts.length > 0 && (
-          <div className="max-h-[50%] overflow-y-auto px-4">
+          <div className="max-h-[50%] overflow-y-auto px-2.5 md:px-4">
             {timeline.prompts.map((p) => <AskCard key={p.id} workerId={workerId} prompt={p} />)}
           </div>
         )}
@@ -175,12 +170,15 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
             <>
               <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-ink/80" title={`执行机器：${machine?.label || workerId}`}>
                 <span className={`inline-block h-1.5 w-1.5 rounded-full ${offline ? 'bg-zinc-400' : 'bg-emerald-500'}`} />
-                <span>{machine?.label || workerId}</span>
+                <span className="max-w-28 truncate md:max-w-none">{machine?.label || workerId}</span>
+                {offline && <span className="text-amber-600 dark:text-amber-400">· 离线</span>}
               </span>
+              <span className="text-faint">·</span>
+              <ProjectTag workerId={workerId} sessionId={sessionId} projectId={session.projectId ?? null} />
               {session.cwd && (
                 <>
-                  <span className="text-faint">·</span>
-                  <span className="min-w-0 truncate font-mono text-[11px] text-faint" title={session.cwd}>{session.cwd}</span>
+                  <span className="hidden text-faint sm:inline">·</span>
+                  <span className="hidden min-w-0 truncate font-mono text-[11px] text-faint sm:inline" title={session.cwd}>{session.cwd}</span>
                 </>
               )}
             </>

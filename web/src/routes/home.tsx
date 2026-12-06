@@ -1,14 +1,11 @@
-import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useEngine } from '../engine';
 import { useSessionList, StatusDot } from '../components/SessionList';
-import { NewSessionDialog } from '../components/NewSessionDialog';
 import { relativeTime } from '../lib/format';
 
 export function HomePage() {
   const { pinned, rest } = useSessionList('all');
   const machines = useEngine((s) => s.machines);
-  const [creating, setCreating] = useState(false);
   const all = [...pinned, ...rest];
   const noMachines = Object.keys(machines).length === 0;
   return (
@@ -25,7 +22,7 @@ export function HomePage() {
         ) : all.length === 0 ? (
           <div className="card mt-8 p-8 text-center">
             <div className="text-sm font-medium">还没有会话</div>
-            <button className="btn-primary mt-4" onClick={() => setCreating(true)}>＋ 新建会话</button>
+            <Link to="/new" search={{ workerId: undefined, projectId: undefined }} className="btn-primary mt-4 inline-flex">＋ 新建会话</Link>
           </div>
         ) : (
           <div className="mt-6 grid gap-2 sm:grid-cols-2">
@@ -43,7 +40,6 @@ export function HomePage() {
           </div>
         )}
       </div>
-      {creating && <NewSessionDialog onClose={() => setCreating(false)} />}
     </div>
   );
 }

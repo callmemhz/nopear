@@ -30,6 +30,8 @@ const P = {
   monitor: 'M3 4h18v12H3zM8 20h8M12 16v4',
   undo: 'M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
   shield: 'M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6ZM9 12l2 2 4-4',
+  menu: 'M4 6h16M4 12h16M4 18h16',
+  arrowRight: 'M5 12h14M13 6l6 6-6 6',
 } as const;
 export type IconName = keyof typeof P;
 

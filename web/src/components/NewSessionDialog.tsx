@@ -5,6 +5,7 @@ import { engine, useEngine } from '../engine';
 import { ModelPicker } from './ModelPicker';
 import { AttachmentPicker, AttachmentChips } from './Composer';
 import { CwdField } from './DirPicker';
+import { ResponsiveModal } from './ResponsiveModal';
 import { usePasteAttachments } from '../lib/usePasteAttachments';
 
 /** `initial`: prefill from a sidebar project group (its project tag, and a machine that has a path for it). */

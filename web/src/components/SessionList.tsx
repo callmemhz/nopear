@@ -49,7 +49,7 @@ export function useCollapsedGroups() {
 
 const actionBtn = 'grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-active hover:text-ink';
 
-function Row({ s, multi, showPlace }: { s: Session; multi: boolean; showPlace: boolean }) {
+function Row({ s, multi, showPlace, onSelect }: { s: Session; multi: boolean; showPlace: boolean; onSelect?: () => void }) {
   const params = useParams({ strict: false }) as { sessionId?: string; workerId?: string };
   const label = useEngine((st) => st.machines[s.workerId]?.label ?? s.workerId);
   const projects = useEngine((st) => st.projects);
@@ -65,9 +65,10 @@ function Row({ s, multi, showPlace }: { s: Session; multi: boolean; showPlace: b
     <Link
       to="/s/$workerId/$sessionId"
       params={{ workerId: s.workerId, sessionId: s.id }}
+      onClick={onSelect}
       title={tip}
       aria-current={active ? 'page' : undefined}
-      className={`group/row relative flex h-8 items-center gap-2 rounded-lg px-2 text-[13.5px] transition-colors ${active ? 'bg-active text-ink' : 'text-ink/85 hover:bg-hover'}`}
+      className={`group/row relative flex h-10 md:h-8 items-center gap-2 rounded-lg px-2 text-[14px] md:text-[13.5px] transition-colors ${active ? 'bg-active text-ink' : 'text-ink/85 hover:bg-hover'}`}
     >
       <StatusDot status={s.status} taskCount={s.taskCount} />
       {s.runtime && s.runtime !== 'pi' && (
@@ -119,7 +120,7 @@ function SectionHeader({ name, count, collapsed, onToggle, onNew }: {
         <div className="flex min-w-0 flex-1 items-center gap-1 text-[12px] font-medium text-subtle">{label}</div>
       )}
       {onNew && (
-        <button className="grid h-6 w-6 place-items-center rounded-md text-subtle opacity-0 hover:bg-hover hover:text-ink focus:opacity-100 group-hover/hdr:opacity-100"
+        <button className="grid h-7 w-7 md:h-6 md:w-6 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink focus:opacity-100 group-hover/hdr:opacity-100 [@media(hover:hover)]:opacity-0"
           title={`在「${name}」新建会话`} aria-label={`在「${name}」新建会话`} onClick={onNew}>
           <Icon name="plus" size={14} />
         </button>
@@ -129,8 +130,8 @@ function SectionHeader({ name, count, collapsed, onToggle, onNew }: {
 }
 
 /** Sidebar sessions: 「置顶」, then one collapsible group per project (most recent first), 「未分类」 last. */
-export function SessionList({ filter, project = '', query = '', onNewInProject }: {
-  filter: SessionFilter; project?: string; query?: string; onNewInProject?: (projectId: string, recentWorkers: string[]) => void;
+export function SessionList({ filter, project = '', query = '', onNewInProject, onSelect }: {
+  filter: SessionFilter; project?: string; query?: string; onNewInProject?: (projectId: string, recentWorkers: string[]) => void; onSelect?: () => void;
 }) {
   const sessions = useEngine((s) => s.sessions);
   const projects = useEngine((s) => s.projects);
@@ -149,7 +150,7 @@ export function SessionList({ filter, project = '', query = '', onNewInProject }
       {pinned.length > 0 && (
         <section>
           <SectionHeader name="置顶" />
-          {pinned.map((s) => <Row key={s.workerId + s.id} s={s} multi={multi} showPlace />)}
+          {pinned.map((s) => <Row key={s.workerId + s.id} s={s} multi={multi} showPlace onSelect={onSelect} />)}
         </section>
       )}
       {groups.map((g) => {
@@ -164,11 +165,11 @@ export function SessionList({ filter, project = '', query = '', onNewInProject }
             <SectionHeader name={g.name} count={g.sessions.length} collapsed={shut} onToggle={() => toggle(g.id)} onNew={onNew} />
             {!shut && (
               <>
-                {visible.map((s) => <Row key={s.workerId + s.id} s={s} multi={multi} showPlace={false} />)}
+                {visible.map((s) => <Row key={s.workerId + s.id} s={s} multi={multi} showPlace={false} onSelect={onSelect} />)}
                 {remaining > 0 && (
                   <button
                     type="button"
-                    className="flex h-7 w-full items-center gap-1 rounded-lg px-2 text-[12px] text-faint hover:bg-hover hover:text-ink"
+                    className="flex h-8 md:h-7 w-full items-center gap-1 rounded-lg px-2 text-[12px] text-faint hover:bg-hover hover:text-ink"
                     onClick={() => setLimits((prev) => ({ ...prev, [g.id]: (prev[g.id] ?? GROUP_PAGE_SIZE) + GROUP_PAGE_STEP }))}
                   >
                     显示更多（还有 {remaining} 条）
