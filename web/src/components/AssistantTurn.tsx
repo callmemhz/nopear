@@ -75,11 +75,12 @@ export function AssistantTurn({ segments, workerId, live, onResume }: {
   return (
     <div className="space-y-3 py-3">
       <ImageGroup>
-        {segments.map((seg) => {
+        {segments.map((seg, idx) => {
+          const segLive = live && idx === segments.length - 1;
           switch (seg.kind) {
             case 'text': return <Markdown key={seg.key} text={seg.text} />;
             case 'thinking': return <ThinkingCard key={seg.key} text={seg.text} streaming={seg.streaming} />;
-            case 'tools': return <ToolGroup key={seg.key} entries={seg.entries} workerId={workerId} live={live} />;
+            case 'tools': return <ToolGroup key={seg.key} entries={seg.entries} workerId={workerId} live={segLive} />;
             case 'image': return <ImageSeg key={seg.key} block={seg.block} workerId={workerId} />;
             case 'file': return <FileCard key={seg.key} block={seg.block} workerId={workerId} />;
             case 'error': return (
