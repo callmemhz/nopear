@@ -62,6 +62,7 @@ export interface NoPearEngine {
   /** Edit a queued message's text and/or switch followUp ↔ steer; the worker's queue event updates the view. */
   updateQueued(workerId: string, sessionId: string, id: string, patch: { text?: string; delivery?: 'followUp' | 'steer' }): Promise<void>;
   interrupt(workerId: string, sessionId: string): Promise<void>;
+  resumeSession(workerId: string, sessionId: string): Promise<void>;
   rewind(workerId: string, sessionId: string, messageId: string): Promise<string>;
   fork(workerId: string, sessionId: string, messageId?: string): Promise<Session>;
   updateSession(workerId: string, sessionId: string, patch: Omit<RpcArgs<'sessions.update'>, 'sessionId'>): Promise<void>;
@@ -1058,6 +1059,7 @@ export function createNoPearEngine(opts: {
       await rpc(workerId, 'messages.queue.update', args);
     },
     async interrupt(workerId, sessionId) { await rpc(workerId, 'sessions.interrupt', { sessionId }); },
+    async resumeSession(workerId, sessionId) { await rpc(workerId, 'sessions.resume', { sessionId }); },
     async rewind(workerId, sessionId, messageId) {
       const { undoneText } = await rpc(workerId, 'sessions.rewind', { sessionId, messageId });
       return undoneText;

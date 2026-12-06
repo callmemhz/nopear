@@ -45,7 +45,13 @@ export function MessageList({ workerId, sessionId, timeline, actions }: {
         {items.length === 0 && <div className="muted py-16 text-center text-sm">{timeline.cursor ? '还没有消息' : '同步中…'}</div>}
         {turns.map((t, i) => t.kind === 'message'
           ? <MessageItem key={t.key} item={t.item} workerId={workerId} actions={actions} />
-          : <AssistantTurn key={t.key} segments={t.segments} workerId={workerId} live={live && i === turns.length - 1} />)}
+          : <AssistantTurn
+              key={t.key}
+              segments={t.segments}
+              workerId={workerId}
+              live={live && i === turns.length - 1}
+              onResume={!live && i === turns.length - 1 ? () => engine.resumeSession(workerId, sessionId).catch(reportError) : undefined}
+            />)}
       </div>
     </div>
   );

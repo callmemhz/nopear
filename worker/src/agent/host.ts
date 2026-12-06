@@ -657,6 +657,11 @@ export class SessionHost {
     if (!live.disposed && !live.session.isStreaming && live.running) this.finishRun(live);
   }
 
+  async resume(id: string): Promise<void> {
+    if (this.cli.isCliSession(this.metaOf(id))) return this.cli.resume(id);
+    await this.send({ sessionId: id, text: '请从上次中断处继续完成。', clientMsgId: `resume_${Date.now().toString(36)}` });
+  }
+
   async rewind(id: string, messageId: string): Promise<string> {
     if (this.cli.isCliSession(this.metaOf(id))) throw new OpError('bad_request', '当前仅 Pi 会话支持撤回');
     const live = await this.ensureLive(id);

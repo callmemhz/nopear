@@ -50,6 +50,8 @@ interface QueuedCliSend {
   delivery: QueueDelivery;
   attachments: number;
   createdAt: string;
+  /** When true (sessions.resume), continues the ACP session without persisting a synthetic user bubble. */
+  silentUser?: boolean;
 }
 
 interface PendingPromptEntry {
@@ -366,6 +368,23 @@ export class AcpSessionHost {
       }, 10_000);
       timer.unref?.();
     }
+  }
+
+  /** Seamlessly continue an interrupted/errored CLI session without adding a synthetic user message bubble. */
+  async resume(id: string): Promise<void> {
+    const live = await this.ensureLive(id);
+    if (live.running) throw new OpError('conflict', 'session is already running');
+    const item: QueuedCliSend = {
+      id: `resume_${randomId(8)}`,
+      text: '',
+      promptText: 'The previous turn was interrupted before completing. Continue seamlessly from where you left off without repeating completed work.',
+      blocks: [],
+      delivery: 'followUp',
+      attachments: 0,
+      createdAt: nowIso(),
+      silentUser: true,
+    };
+    void this.startTurn(live, item);
   }
 
   async page(args: RpcArgs<'messages.page'>): Promise<RpcResult<'messages.page'>> {
@@ -1005,16 +1024,18 @@ export class AcpSessionHost {
     // Snapshot prior messages BEFORE persisting this turn's user message (for cross-agent handoff)
     const priorMessages = [...live.messages];
 
-    const userMsg: Message = {
-      id: `u_${randomId(8)}`,
-      sessionId: live.meta.id,
-      role: 'user',
-      blocks: item.blocks,
-      ts: nowIso(),
-      status: 'complete',
-      clientMsgId: item.id,
-    };
-    await this.persistMessage(live, userMsg);
+    if (!item.silentUser) {
+      const userMsg: Message = {
+        id: `u_${randomId(8)}`,
+        sessionId: live.meta.id,
+        role: 'user',
+        blocks: item.blocks,
+        ts: nowIso(),
+        status: 'complete',
+        clientMsgId: item.id,
+      };
+      await this.persistMessage(live, userMsg);
+    }
 
     const runtime = live.meta.runtime as CliRuntime;
     try {

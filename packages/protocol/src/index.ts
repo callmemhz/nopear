@@ -472,6 +472,7 @@ export interface RpcCatalog {
     result: { session: Session };
   };
   'sessions.interrupt': { args: SessionRef; result: Empty };
+  'sessions.resume': { args: SessionRef; result: Empty };
   'sessions.rewind': { args: SessionRef & { messageId: string }; result: { undoneText: string } };
   'sessions.fork': { args: SessionRef & { messageId?: string }; result: { session: Session } };
   'messages.page': { args: SessionRef & { before?: string; limit?: number }; result: { messages: Message[]; hasMore: boolean } };

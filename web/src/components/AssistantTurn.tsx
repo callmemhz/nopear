@@ -63,7 +63,15 @@ const ImageSeg = memo(function ImageSeg({ block, workerId }: { block: ImageBlock
 });
 
 /** One assistant turn: plain markdown text, thinking one-liners, grouped tool calls, images, sent files, errors. */
-export function AssistantTurn({ segments, workerId, live }: { segments: Segment[]; workerId: string; live: boolean }) {
+export function AssistantTurn({ segments, workerId, live, onResume }: {
+  segments: Segment[]; workerId: string; live: boolean; onResume?: () => Promise<void> | void;
+}) {
+  const [resuming, setResuming] = useState(false);
+  const resume = async () => {
+    if (!onResume || resuming) return;
+    setResuming(true);
+    try { await onResume(); } finally { setResuming(false); }
+  };
   return (
     <div className="space-y-3 py-3">
       <ImageGroup>
@@ -74,7 +82,21 @@ export function AssistantTurn({ segments, workerId, live }: { segments: Segment[
             case 'tools': return <ToolGroup key={seg.key} entries={seg.entries} workerId={workerId} live={live} />;
             case 'image': return <ImageSeg key={seg.key} block={seg.block} workerId={workerId} />;
             case 'file': return <FileCard key={seg.key} block={seg.block} workerId={workerId} />;
-            case 'error': return <div key={seg.key} className="rounded-lg bg-red-50 px-3 py-2 text-[13px] text-red-600 dark:bg-red-950/40 dark:text-red-400">⚠ {seg.text}</div>;
+            case 'error': return (
+              <div key={seg.key} className="flex items-center justify-between gap-3 rounded-lg bg-red-50 px-3 py-2 text-[13px] text-red-600 dark:bg-red-950/40 dark:text-red-400">
+                <span className="min-w-0 break-words">⚠ {seg.text}</span>
+                {onResume && (
+                  <button
+                    type="button"
+                    disabled={resuming}
+                    className="shrink-0 rounded-md bg-red-600 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                    onClick={() => void resume()}
+                  >
+                    {resuming ? '继续中…' : '继续'}
+                  </button>
+                )}
+              </div>
+            );
             case 'typing': return <div key={seg.key} className="flex items-center gap-2 text-subtle"><Spinner className="text-accent" /><span className="text-[14px]">正在回复…</span></div>;
           }
         })}

@@ -29,6 +29,7 @@ export function createOps(deps: OpsDeps): { ops: OpHandlers; watches: WatchHandl
     'sessions.create': async (a) => ({ session: await host.create(a) }),
     'sessions.update': async (a) => ({ session: await host.update(a) }),
     'sessions.interrupt': async (a) => { await host.interrupt(a.sessionId); return {}; },
+    'sessions.resume': async (a) => { await host.resume(a.sessionId); return {}; },
     'sessions.rewind': async (a) => ({ undoneText: await host.rewind(a.sessionId, a.messageId) }),
     'sessions.fork': async (a) => ({ session: await host.fork(a.sessionId, a.messageId) }),
 
