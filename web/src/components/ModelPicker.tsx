@@ -5,6 +5,14 @@ import { reportError } from '../routes/root';
 
 const THINKING_LABEL: Record<ThinkingLevel, string> = { off: '关闭', minimal: '极少', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最大' };
 
+const RUNTIME_THINKING_LEVELS: Record<AgentRuntime, readonly ThinkingLevel[]> = {
+  pi: THINKING_LEVELS,
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  agy: ['low', 'medium', 'high', 'xhigh'],
+  codex: ['low', 'medium', 'high', 'xhigh'],
+  grok: ['low', 'medium', 'high', 'xhigh'],
+};
+
 const PROVIDER_GROUP_LABEL: Record<string, string> = {
   'openrouter-free': 'OpenRouter Free',
 };
@@ -39,7 +47,8 @@ export function ModelPicker({ workerId, runtime = 'pi', model, thinking, onChang
   const info = useEngine((s) => s.workerInfo[workerId]);
   const rtInfo = info?.runtimes?.find((r) => r.id === runtime);
   const models = rtInfo ? rtInfo.models : (runtime === 'pi' ? (info?.models ?? []) : []);
-  const showThinking = runtime === 'pi';
+  const thinkingLevels = RUNTIME_THINKING_LEVELS[runtime] ?? THINKING_LEVELS;
+  const effectiveThinking = thinkingLevels.includes(thinking) ? thinking : (thinkingLevels.includes('high') ? 'high' : thinkingLevels[0]!);
   const [syncing, setSyncing] = useState(false);
   const grouped = useMemo(() => (runtime === 'pi' ? groupModels(models) : [{ group: null, items: models }]), [models, runtime]);
   const cliRuntimes = onRuntimeChange && runtime !== 'pi'
@@ -111,11 +120,9 @@ export function ModelPicker({ workerId, runtime = 'pi', model, thinking, onChang
           <span className={syncing ? 'inline-block animate-spin' : ''}>↻</span>
         </button>
       )}
-      {showThinking && (
-        <select className={cls} value={thinking} disabled={disabled} onChange={(e) => onChange({ model, thinking: e.target.value as ThinkingLevel })} title="思考强度">
-          {THINKING_LEVELS.map((t) => <option key={t} value={t}>思考 · {THINKING_LABEL[t]}</option>)}
-        </select>
-      )}
+      <select className={cls} value={effectiveThinking} disabled={disabled} onChange={(e) => onChange({ model, thinking: e.target.value as ThinkingLevel })} title="思考强度">
+        {thinkingLevels.map((t) => <option key={t} value={t}>思考 · {THINKING_LABEL[t]}</option>)}
+      </select>
     </div>
   );
 }

@@ -20,7 +20,7 @@ import type { CliSessionRef, MetaStore, SessionMeta } from '../meta-store';
 import { newEpoch, SyncLog, type Uncursored } from '../synclog';
 import { AcpClient, type AcpContentBlock, type AcpMcpServerSpec, type AcpPermissionOutcome, type AcpPermissionRequest } from './client';
 import {
-  buildAcpLaunchSpec, defaultModelForCli, formatHandoffContext, isCliRuntime, resolveCliBin,
+  buildAcpLaunchSpec, defaultModelForCli, formatHandoffContext, isCliRuntime, recordDiscoveredModels, resolveCliBin,
   type AcpLaunchSpec, type CliRuntime,
 } from './flavors';
 import { createAcpToolTracker, handleAcpUpdate, mapPermissionToPrompt, type AcpToolTracker } from './mapping';
@@ -75,6 +75,8 @@ interface AcpLive {
   launchSpec: AcpLaunchSpec | null;
   supportsSteering: boolean;
   supportsLoadSession: boolean;
+  thinkingConfigId: string | null;
+  thinkingAllowed: string[];
   idleTimer: ReturnType<typeof setTimeout> | null;
 
   // Active turn state
@@ -243,9 +245,12 @@ export class AcpSessionHost {
     const updated = this.metaOf(cur.id);
     if (l) {
       l.meta = updated;
-      // Live in-session model switch if client is already running for the same runtime
+      // Live in-session model / thinking switch if client is already running for the same runtime
       if (args.model !== undefined && !patch.runtime && l.client?.isAlive && l.acpSessionId) {
         void this.applyModelToClient(l.client, l.acpSessionId, args.model);
+      }
+      if (args.thinking !== undefined && !patch.runtime && l.client?.isAlive && l.acpSessionId) {
+        void this.applyThinkingToClient(l, args.thinking);
       }
     }
     this.sessionChanged(cur.id);
@@ -512,6 +517,8 @@ export class AcpSessionHost {
       launchSpec: null,
       supportsSteering: false,
       supportsLoadSession: false,
+      thinkingConfigId: null,
+      thinkingAllowed: [],
       idleTimer: null,
       running: false,
       replayingLoad: false,
@@ -560,6 +567,8 @@ export class AcpSessionHost {
     live.launchSpec = null;
     live.supportsSteering = false;
     live.supportsLoadSession = false;
+    live.thinkingConfigId = null;
+    live.thinkingAllowed = [];
     if (client) await client.close().catch(() => {});
   }
 
@@ -707,6 +716,23 @@ export class AcpSessionHost {
     }
   }
 
+  private async applyThinkingToClient(live: AcpLive, thinking: string): Promise<void> {
+    if (!live.client?.isAlive || !live.acpSessionId || !live.thinkingConfigId) return;
+    const allowed = live.thinkingAllowed;
+    let value = thinking;
+    if (allowed.length > 0 && !allowed.includes(value)) {
+      if (value === 'off' || value === 'minimal') value = allowed.includes('low') ? 'low' : allowed[0]!;
+      else if (value === 'max') value = allowed.includes('xhigh') ? 'xhigh' : allowed.includes('high') ? 'high' : allowed[allowed.length - 1]!;
+      else if (value === 'xhigh') value = allowed.includes('high') ? 'high' : allowed[allowed.length - 1]!;
+      else value = allowed[0]!;
+    }
+    try {
+      await live.client.setConfigOption({ sessionId: live.acpSessionId, configId: live.thinkingConfigId, value });
+    } catch {
+      // Ignore if adapter rejects this thinking level for the current model
+    }
+  }
+
   private async mcpServersFor(sessionId: string): Promise<AcpMcpServerSpec[]> {
     if (!this.deps.callTool) return [];
     if (!this.mcpBridge) {
@@ -780,12 +806,13 @@ export class AcpSessionHost {
 
     let acpSessionId: string;
     let resumed = false;
+    let sessionResp: Awaited<ReturnType<AcpClient['newSession']>> | null = null;
 
     if (savedRef?.id && supportsLoad) {
       try {
         live.replayingLoad = true;
         try {
-          await client.loadSession({ sessionId: savedRef.id, cwd: live.meta.cwd, mcpServers });
+          sessionResp = await client.loadSession({ sessionId: savedRef.id, cwd: live.meta.cwd, mcpServers });
         } finally {
           live.replayingLoad = false;
         }
@@ -799,6 +826,7 @@ export class AcpSessionHost {
           mcpServers,
           _meta: spec.sessionMeta?.(init),
         });
+        sessionResp = created;
         acpSessionId = created.sessionId;
       }
     } else {
@@ -807,8 +835,28 @@ export class AcpSessionHost {
         mcpServers,
         _meta: spec.sessionMeta?.(init),
       });
+      sessionResp = created;
       acpSessionId = created.sessionId;
     }
+
+    const modelOpt = sessionResp?.configOptions?.find((c) => c.id === 'model');
+    if (modelOpt?.options?.length) {
+      recordDiscoveredModels(
+        runtime,
+        modelOpt.options.map((o) => ({ id: o.value, name: o.name || o.value, reasoning: true })),
+      );
+    } else if (sessionResp?.models?.availableModels?.length) {
+      recordDiscoveredModels(
+        runtime,
+        sessionResp.models.availableModels.map((m) => ({ id: m.modelId, name: m.name || m.modelId, reasoning: true })),
+      );
+    }
+
+    const thinkingOpt = sessionResp?.configOptions?.find(
+      (c) => c.id === 'thought_level' || c.id === 'effort' || c.id === 'reasoning_effort',
+    );
+    live.thinkingConfigId = thinkingOpt?.id ?? null;
+    live.thinkingAllowed = (thinkingOpt?.options ?? []).map((o) => o.value).filter(Boolean);
 
     if (live.meta.model) {
       await this.applyModelToClient(client, acpSessionId, live.meta.model);
@@ -827,6 +875,10 @@ export class AcpSessionHost {
     live.launchSpec = spec;
     live.supportsSteering = supportsSteering;
     live.supportsLoadSession = supportsLoad;
+
+    if (live.meta.thinking && live.thinkingConfigId) {
+      await this.applyThinkingToClient(live, live.meta.thinking);
+    }
 
     // Persist external session ID
     const nextIds: Partial<Record<AgentRuntime, CliSessionRef>> = {

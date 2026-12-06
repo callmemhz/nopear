@@ -12,28 +12,41 @@ export type CliRuntime = Exclude<AgentRuntime, 'pi'>;
 export const CLI_RUNTIMES: readonly CliRuntime[] = ['claude', 'codex', 'agy', 'grok'];
 
 export const CLAUDE_MODELS: readonly ModelInfo[] = [
-  { id: 'default', name: 'Claude Default', reasoning: true },
-  { id: 'opus', name: 'Claude Opus 5.5', reasoning: true },
-  { id: 'sonnet', name: 'Claude Sonnet 5.5', reasoning: true },
-  { id: 'haiku', name: 'Claude Haiku 5.5', reasoning: true },
-  { id: 'opusplan', name: 'Claude OpusPlan', reasoning: true },
+  { id: 'default', name: 'Default (Opus 5)', reasoning: true },
+  { id: 'claude-fable-5-2[1m]', name: 'Fable 5.2', reasoning: true },
+  { id: 'claude-fable-5-1[1m]', name: 'Fable 5.1', reasoning: true },
+  { id: 'opus', name: 'Opus 5', reasoning: true },
+  { id: 'sonnet', name: 'Sonnet 5', reasoning: true },
+  { id: 'haiku', name: 'Haiku 4.5', reasoning: true },
 ];
 
 export const CODEX_MODELS: readonly ModelInfo[] = [
-  { id: 'gpt-6-luna', name: 'GPT-6 Luna (ChatGPT)', reasoning: true },
-  { id: 'gpt-5.4', name: 'GPT-5.4', reasoning: true },
+  { id: 'gpt-6-astra', name: 'GPT-6 Astra', reasoning: true },
+  { id: 'gpt-6-luna', name: 'GPT-6 Luna', reasoning: true },
+  { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna', reasoning: true },
 ];
 
 export const AGY_MODELS: readonly ModelInfo[] = [
   { id: 'gemini-4-neon', name: 'Gemini 4 Neon', reasoning: true },
-  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', reasoning: true },
-  { id: 'gemini-4-argon', name: 'Gemini 4 Argon', reasoning: true },
   { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', reasoning: true },
+  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', reasoning: true },
+  { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', reasoning: true },
+  { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', reasoning: true },
+  { id: 'gemini-pro-orchestrator-argon', name: 'Orchestrator (Argon)', reasoning: true },
+  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', reasoning: true },
+  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', reasoning: true },
 ];
 
 export const GROK_MODELS: readonly ModelInfo[] = [
   { id: 'default', name: 'Grok Default', reasoning: true },
 ];
+
+/** Runtime-discovered model lists from live ACP `session/new` responses (overrides static fallbacks). */
+const discoveredModels = new Map<CliRuntime, ModelInfo[]>();
+
+export function recordDiscoveredModels(runtime: CliRuntime, models: ModelInfo[]): void {
+  if (models.length > 0) discoveredModels.set(runtime, models);
+}
 
 function parseModelList(raw: string | undefined, fallback: readonly ModelInfo[]): ModelInfo[] {
   if (!raw?.trim()) return [...fallback];
@@ -86,10 +99,10 @@ export function detectCliRuntimes(cfg: WorkerConfig): RuntimeInfo[] {
   const agyBin = resolveCliBin(cfg.agyBin ?? 'agy');
   const grokBin = resolveCliBin(cfg.grokBin ?? 'grok');
 
-  const claudeModels = parseModelList(cfg.claudeModels, CLAUDE_MODELS);
-  const codexModels = parseModelList(cfg.codexModels, CODEX_MODELS);
-  const agyModels = parseModelList(cfg.agyModels, AGY_MODELS);
-  const grokModels = parseModelList(cfg.grokModels, GROK_MODELS);
+  const claudeModels = parseModelList(cfg.claudeModels, discoveredModels.get('claude') ?? CLAUDE_MODELS);
+  const codexModels = parseModelList(cfg.codexModels, discoveredModels.get('codex') ?? CODEX_MODELS);
+  const agyModels = parseModelList(cfg.agyModels, discoveredModels.get('agy') ?? AGY_MODELS);
+  const grokModels = parseModelList(cfg.grokModels, discoveredModels.get('grok') ?? GROK_MODELS);
 
   return [
     { id: 'claude', name: 'Claude Code', available: Boolean(claudeBin && claudeAdapter), defaultModel: claudeModels[0]!.id, models: claudeModels },
