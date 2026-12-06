@@ -11,6 +11,8 @@ export type { SessionFilter } from '@nopear/core';
 /** Project filter values: '' = any project, NO_PROJECT = untagged sessions, else a project id. */
 export const NO_PROJECT = UNGROUPED;
 const COLLAPSED_KEY = 'nopear.sidebarCollapsed';
+const GROUP_PAGE_SIZE = 10;
+const GROUP_PAGE_STEP = 20;
 
 const DOT: Record<SessionActivity, string> = {
   running: 'bg-emerald-500 animate-pulse',
@@ -134,6 +136,7 @@ export function SessionList({ filter, project = '', query = '', onNewInProject }
   const projects = useEngine((s) => s.projects);
   const multi = useEngine((s) => Object.keys(s.machines).length > 1);
   const { collapsed, toggle } = useCollapsedGroups();
+  const [limits, setLimits] = useState<Record<string, number>>({});
   const { pinned, groups } = useMemo(
     () => groupSessions(Object.values(sessions).flatMap((m) => Object.values(m)), projects, { filter, project, query }),
     [sessions, projects, filter, project, query]);
@@ -153,10 +156,26 @@ export function SessionList({ filter, project = '', query = '', onNewInProject }
         const shut = !searching && collapsed.has(g.id);
         const onNew = onNewInProject && g.id !== UNGROUPED
           ? () => onNewInProject(g.id, [...new Set(g.sessions.map((s) => s.workerId))]) : undefined;
+        const limit = searching ? g.sessions.length : (limits[g.id] ?? GROUP_PAGE_SIZE);
+        const visible = g.sessions.slice(0, limit);
+        const remaining = g.sessions.length - visible.length;
         return (
           <section key={g.id} data-testid="session-group" data-group={g.id}>
             <SectionHeader name={g.name} count={g.sessions.length} collapsed={shut} onToggle={() => toggle(g.id)} onNew={onNew} />
-            {!shut && g.sessions.map((s) => <Row key={s.workerId + s.id} s={s} multi={multi} showPlace={false} />)}
+            {!shut && (
+              <>
+                {visible.map((s) => <Row key={s.workerId + s.id} s={s} multi={multi} showPlace={false} />)}
+                {remaining > 0 && (
+                  <button
+                    type="button"
+                    className="flex h-7 w-full items-center gap-1 rounded-lg px-2 text-[12px] text-faint hover:bg-hover hover:text-ink"
+                    onClick={() => setLimits((prev) => ({ ...prev, [g.id]: (prev[g.id] ?? GROUP_PAGE_SIZE) + GROUP_PAGE_STEP }))}
+                  >
+                    显示更多（还有 {remaining} 条）
+                  </button>
+                )}
+              </>
+            )}
           </section>
         );
       })}
