@@ -13,46 +13,17 @@ export const IMAGE_MAX_SIDE = 1568;
 export const WEBP_QUALITY = 82;
 const DEFAULTS = { maxSide: IMAGE_MAX_SIDE };
 
-interface PhotonImageLike { get_width(): number; get_height(): number; get_bytes_webp(q?: number): Uint8Array; free(): void }
-type PhotonImageCtor = { new_from_byteslice(b: Uint8Array): PhotonImageLike };
-type Photon = {
-  PhotonImage: PhotonImageCtor;
-  resize(img: PhotonImageLike, w: number, h: number, filter: unknown): PhotonImageLike;
-  SamplingFilter: { Lanczos3: unknown };
-};
-let photonPromise: Promise<Photon | null> | null = null;
+type Sharp = typeof import('sharp');
+let sharpPromise: Promise<Sharp | null> | null = null;
 /**
- * photon-node's CJS entry reads its `.wasm` sibling through `fs.readFileSync(__dirname + …)`, which breaks when the
- * module is hoisted/bundled; retry the same read from the package directory. Loaded once per process and `null` when
- * the backend is unavailable — callers then pass images through untouched.
+ * sharp (libvips) is the encoder. Photon was used before, but its `get_bytes_webp` only writes *lossless* WebP and
+ * ignores quality — a 1568×896 screenshot came out at ~2.1 MB instead of ~280 KB, and a few of them pushed requests
+ * past the provider's byte limit. Loaded once per process and `null` when the native binary is unavailable — callers
+ * then pass images through untouched.
  */
-async function loadPhotonSafely(): Promise<Photon | null> {
-  const fs = await import('node:fs');
-  const { createRequire } = await import('node:module');
-  const req = createRequire(import.meta.url);
-  const orig = fs.default.readFileSync.bind(fs.default);
-  const restore = () => { (fs.default as { readFileSync: unknown }).readFileSync = orig; };
-  let pkgDir = '';
-  try { pkgDir = req.resolve('@silvia-odwyer/photon-node/package.json').replace(/[\\/]package\.json$/, ''); } catch { /* not installed */ }
-  const patched = ((...args: Parameters<typeof orig>) => {
-    try { return orig(...args); } catch (err) {
-      const name = typeof args[0] === 'string' ? args[0] : '';
-      if (!pkgDir || !name.endsWith('photon_rs_bg.wasm')) throw err;
-      return orig(`${pkgDir}/photon_rs_bg.wasm`);
-    }
-  }) as typeof orig;
-  try {
-    (fs.default as { readFileSync: unknown }).readFileSync = patched;
-    return (await import('@silvia-odwyer/photon-node')) as unknown as Photon;
-  } catch {
-    return null;
-  } finally {
-    restore();
-  }
-}
-function photon(): Promise<Photon | null> {
-  if (!photonPromise) photonPromise = loadPhotonSafely();
-  return photonPromise;
+function sharp(): Promise<Sharp | null> {
+  if (!sharpPromise) sharpPromise = import('sharp').then((m) => m.default, () => null);
+  return sharpPromise;
 }
 
 export interface NormalizeOptions {
@@ -60,48 +31,40 @@ export interface NormalizeOptions {
   maxSide?: number;
 }
 
+/** Walks the RIFF chunks: lossy WebP has a `VP8 ` image chunk, lossless a `VP8L` one (both may follow a `VP8X` header). */
+function isLossyWebp(b: Buffer): boolean {
+  for (let off = 12; off + 8 <= b.length; off += 8 + b.readUInt32LE(off + 4) + (b.readUInt32LE(off + 4) & 1)) {
+    const tag = b.toString('latin1', off, off + 4);
+    if (tag === 'VP8 ') return true;
+    if (tag === 'VP8L') return false;
+  }
+  return false;
+}
+
 /**
- * Convert one base64 image to WebP with the long side capped. Returns `null` when nothing should change — GIF
- * (converting would flatten the animation), an already-small WebP, or an image the backend cannot decode.
+ * Convert one base64 image to lossy WebP with the long side capped. Returns `null` when nothing should change — GIF
+ * (converting would flatten the animation), a lossy WebP already within the cap, or an image the backend cannot
+ * decode. Every other format is always converted, so the model only ever sees WebP (or GIF).
  */
 export async function toWebp(dataBase64: string, mediaType: string, opts: NormalizeOptions = {}): Promise<{ data: string; mimeType: string } | null> {
   const mime = mediaType.split(';')[0]!.trim().toLowerCase();
   if (mime === 'image/gif') return null; // keep animation
   const maxSide = opts.maxSide ?? DEFAULTS.maxSide;
-  const p = await photon();
-  if (!p) return null;
-  let img: PhotonImageLike | null = null;
-  let out: PhotonImageLike | null = null;
+  const s = await sharp();
+  if (!s) return null;
   try {
-    img = p.PhotonImage.new_from_byteslice(Buffer.from(dataBase64, 'base64'));
-    const w = img.get_width();
-    const h = img.get_height();
-    if (!w || !h) return null;
-    const long = Math.max(w, h);
-    const needResize = maxSide > 0 && long > maxSide;
-    // An undersized WebP is already what we want; only re-encode when it actually shrinks or when resizing.
-    if (!needResize && mime === 'image/webp') return null;
-    if (needResize) {
-      const scale = maxSide / long;
-      const tw = Math.max(1, Math.round(w * scale));
-      const th = Math.max(1, Math.round(h * scale));
-      out = p.resize(img, tw, th, p.SamplingFilter.Lanczos3);
-      const bytes = out.get_bytes_webp(WEBP_QUALITY);
-      if (!bytes?.length) return null;
-      // Resizing is the point here (it is what the token bill follows), but never ship a *larger* payload.
-      if (bytes.length >= Math.floor((dataBase64.length * 3) / 4)) return null;
-      return { data: Buffer.from(bytes).toString('base64'), mimeType: 'image/webp' };
+    const input = Buffer.from(dataBase64, 'base64');
+    if (mime === 'image/webp' && isLossyWebp(input)) {
+      const { width = 0, height = 0 } = await s(input).metadata();
+      if (maxSide <= 0 || Math.max(width, height) <= maxSide) return null; // already what we want; re-encoding only adds loss
     }
-    const bytes = img.get_bytes_webp(WEBP_QUALITY);
-    if (!bytes?.length) return null;
-    // Skip when the conversion would grow the payload (tiny PNG icons are often smaller than their WebP).
-    if (bytes.length >= Math.floor((dataBase64.length * 3) / 4)) return null;
-    return { data: Buffer.from(bytes).toString('base64'), mimeType: 'image/webp' };
+    let img = s(input, { failOn: 'none' }).rotate(); // rotate() bakes EXIF orientation in before it is stripped
+    if (maxSide > 0) img = img.resize({ width: maxSide, height: maxSide, fit: 'inside', withoutEnlargement: true });
+    const bytes = await img.webp({ quality: WEBP_QUALITY }).toBuffer();
+    if (!bytes.length) return null;
+    return { data: bytes.toString('base64'), mimeType: 'image/webp' };
   } catch {
     return null; // undecodable (e.g. a .heic renamed to .png): pass the original through
-  } finally {
-    try { out?.free(); } catch { /* ignore */ }
-    try { img?.free(); } catch { /* ignore */ }
   }
 }
 

@@ -68,6 +68,11 @@ function Row({ s, multi, showPlace }: { s: Session; multi: boolean; showPlace: b
       className={`group/row relative flex h-8 items-center gap-2 rounded-lg px-2 text-[13.5px] transition-colors ${active ? 'bg-active text-ink' : 'text-ink/85 hover:bg-hover'}`}
     >
       <StatusDot status={s.status} taskCount={s.taskCount} />
+      {s.runtime && s.runtime !== 'pi' && (
+        <span className="shrink-0 rounded bg-active px-1 py-0.5 text-[10px] font-medium uppercase text-subtle" title={`引擎: ${s.runtime}`}>
+          {s.runtime === 'claude' ? 'CC' : s.runtime === 'codex' ? 'CX' : s.runtime === 'agy' ? 'AGY' : 'GK'}
+        </span>
+      )}
       <span className="min-w-0 flex-1 truncate">{s.title || '未命名会话'}</span>
       {place && (showPlace || place.kind === 'dir') && (
         place.kind === 'project'

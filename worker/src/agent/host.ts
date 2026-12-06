@@ -13,9 +13,9 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import type { Api, ImageContent, Model } from '@earendil-works/pi-ai';
 import {
-  PAGE_DEFAULT, PAGE_MAX, SNAPSHOT_PAGE, TOOL_PROGRESS_MAX_CHARS,
+  AGENT_RUNTIMES, PAGE_DEFAULT, PAGE_MAX, SNAPSHOT_PAGE, TOOL_PROGRESS_MAX_CHARS,
   DEFAULT_AUTO_COMPACT, normalizeAutoCompact, BTW_MAX_CHARS,
-  type BtwAnswer,
+  type AgentRuntime, type BtwAnswer,
   type AutoCompactSettings, type Block, type Message, type Prompt, type QueueDelivery, type QueueItem, type RpcArgs, type RpcResult, type Session, type SessionEvent,
   type SessionKind, type WorkerInfo,
 } from '@nopear/protocol';
@@ -24,9 +24,13 @@ import { OpError } from '../errors';
 import { createAskTool } from './ask';
 import { prepareAttachments } from './attachments';
 import type { BlobStore } from './blobs';
+import { AcpSessionHost } from './acp/host';
+import { detectCliRuntimes, isCliRuntime, type CliRuntime } from './acp/flavors';
+import type { CallToolFn } from './acp/mcp-bridge';
 import { assistantBlocks, entryToMessage, previewOf } from './mapping';
 import type { MetaStore, SessionMeta } from './meta-store';
 import { listModels, modelKey, resolveModel } from './models';
+import { syncOpenRouterFreeModels } from './openrouter-free';
 import { appendOnce, IN_PROCESS_FLAG, installPersonaExtension, rewriteSystemPrompt } from './persona';
 import { compactionOverrides } from './compaction';
 import { normalizeImageBlocks } from './image-normalize';
@@ -68,6 +72,8 @@ export interface HostDeps {
   onTagged?: (projectId: string) => Promise<void>;
   /** Cap on onTagged (ms); default TAGGED_TIMEOUT_MS. */
   taggedTimeoutMs?: number;
+  /** Collaboration tool executor forwarded to ACP child sessions via the local loopback MCP bridge. */
+  callTool?: CallToolFn;
 }
 type Entry = { type: string; id: string; message?: { role?: string; content?: unknown; usage?: { cost?: { total?: number } } } };
 
@@ -175,6 +181,7 @@ export class SessionHost {
   private readonly loading = new Map<string, Promise<Live>>();
   private readonly clientMsgIds = new Map<string, Map<string, string>>();
   private readonly listeners = new Set<(s: Session, removed?: boolean) => void>();
+  private readonly cli: AcpSessionHost;
   private closed = false;
 
   /**
@@ -183,7 +190,19 @@ export class SessionHost {
    */
   private autoCompact: AutoCompactSettings | null = null;
 
-  constructor(private readonly deps: HostDeps) {}
+  constructor(private readonly deps: HostDeps) {
+    this.cli = new AcpSessionHost({
+      config: deps.config,
+      meta: deps.meta,
+      blobs: deps.blobs,
+      workerId: deps.workerId,
+      notify: (id) => this.notify(id),
+      autoProject: deps.autoProject,
+      onTagged: deps.onTagged ? (pid) => this.tagged(pid) : undefined,
+      systemPromptAppend: deps.systemPromptAppend,
+      callTool: deps.callTool,
+    });
+  }
 
   /** Apply the account's auto-compaction settings to live sessions (existing ones pick it up without a restart). */
   setAutoCompact(v: AutoCompactSettings | undefined): void {
@@ -232,6 +251,7 @@ export class SessionHost {
   }
 
   async page(args: RpcArgs<'messages.page'>): Promise<RpcResult<'messages.page'>> {
+    if (this.cli.isCliSession(this.metaOf(args.sessionId))) return this.cli.page(args);
     const live = await this.ensureLive(args.sessionId);
     const all = await this.branchMessages(live);
     const limit = Math.min(Math.max(1, args.limit ?? PAGE_DEFAULT), PAGE_MAX);
@@ -245,16 +265,30 @@ export class SessionHost {
     return { messages: all.slice(start, end), hasMore: start > 0 };
   }
 
+  async syncOpenRouterModels(): Promise<{ count: number; models: import('@nopear/protocol').ModelInfo[] }> {
+    const { count } = await syncOpenRouterFreeModels({ modelsPath: this.cfg.piModelsPath });
+    await this.deps.models.refresh();
+    const models = await listModels(this.deps.models);
+    return { count, models };
+  }
+
   async workerInfo(): Promise<WorkerInfo> {
     // Report the model a new session would actually get (NOPEAR_DEFAULT_MODEL, else the first available one).
     let defaultModel = this.cfg.defaultModel;
     try { defaultModel = modelKey(this.pickModel(undefined)); } catch { /* no model configured: keep the raw setting */ }
+    const piModels = await listModels(this.deps.models);
+    const runtimes = [
+      { id: 'pi' as AgentRuntime, name: 'Pi', available: piModels.length > 0, defaultModel, models: piModels },
+      ...detectCliRuntimes(this.cfg),
+    ];
     return { workerId: this.deps.workerId, label: this.cfg.label, version: this.cfg.version, defaultCwd: this.cfg.defaultCwd,
-      defaultModel, defaultThinking: this.cfg.defaultThinking, models: await listModels(this.deps.models) };
+      defaultModel, defaultThinking: this.cfg.defaultThinking, models: piModels, runtimes };
   }
 
   /** Error text of the session's last run if it failed (undefined when it succeeded or the session is not live). */
   lastError(id: string): string | undefined {
+    const m = this.deps.meta.get(id);
+    if (m && this.cli.isCliSession(m)) return this.cli.lastError(id);
     return this.live.get(id)?.lastError;
   }
 
@@ -287,6 +321,12 @@ export class SessionHost {
   async create(args: RpcArgs<'sessions.create'>, opts: { projectId?: string; cwd?: string; title?: string; autoStart?: boolean } = {}): Promise<Session> {
     const argTag: unknown = args.projectId;
     if (argTag !== undefined && (typeof argTag !== 'string' || !argTag)) throw new OpError('bad_request', 'projectId must be a non-empty string');
+    const runtime = args.runtime ?? 'pi';
+    if (!AGENT_RUNTIMES.includes(runtime)) throw new OpError('bad_request', `unknown runtime ${String(runtime)}`);
+    if (isCliRuntime(runtime)) {
+      const meta = await this.cli.create({ ...args, runtime }, opts);
+      return this.get(meta.id);
+    }
     const model = this.pickModel(args.model);
     const cwd = opts.cwd ?? args.cwd ?? this.cfg.defaultCwd;
     mkdirSync(cwd, { recursive: true });
@@ -313,6 +353,10 @@ export class SessionHost {
 
   async update(args: RpcArgs<'sessions.update'>): Promise<Session> {
     const cur = this.metaOf(args.sessionId);
+    if (this.cli.isCliSession(cur)) {
+      await this.cli.update(args);
+      return this.get(cur.id);
+    }
     const patch: Partial<SessionMeta> = {};
     let model: Model<Api> | undefined;
     if (args.model !== undefined) {
@@ -341,6 +385,13 @@ export class SessionHost {
 
   async delete(id: string): Promise<void> {
     const s = this.get(id);
+    const meta = this.metaOf(id);
+    if (this.cli.isCliSession(meta)) {
+      await this.cli.delete(id);
+      await this.deps.meta.delete(id);
+      for (const l of this.listeners) l(s, true);
+      return;
+    }
     const live = this.live.get(id);
     if (live) {
       for (const end of [...live.enders]) end(new OpError('not_found', `session ${id} was deleted`));
@@ -352,6 +403,7 @@ export class SessionHost {
   }
 
   async send(args: RpcArgs<'messages.send'>): Promise<RpcResult<'messages.send'>> {
+    if (this.cli.isCliSession(this.metaOf(args.sessionId))) return this.cli.send(args);
     const live = await this.ensureLive(args.sessionId);
     // Serialize per session: a send only starts once the previous one has passed pi's preflight, so the
     // second of two concurrent sends sees isStreaming=true and is queued as a followUp/steer.
@@ -375,6 +427,7 @@ export class SessionHost {
 
   /** messages.queue.remove: cancel a queued send. */
   async queueRemove(args: RpcArgs<'messages.queue.remove'>): Promise<void> {
+    if (this.cli.isCliSession(this.metaOf(args.sessionId))) return this.cli.queueRemove(args);
     const live = this.live.get(args.sessionId);
     if (!live) { this.metaOf(args.sessionId); throw new OpError('not_found', `message ${args.id} is not queued`); }
     const r = await this.sendLocked(live, async () => {
@@ -391,6 +444,7 @@ export class SessionHost {
   async queueUpdate(args: RpcArgs<'messages.queue.update'>): Promise<void> {
     if (args.text !== undefined && typeof args.text !== 'string') throw new OpError('bad_request', 'text must be a string');
     if (args.delivery !== undefined && args.delivery !== 'steer' && args.delivery !== 'followUp') throw new OpError('bad_request', 'delivery must be steer|followUp');
+    if (this.cli.isCliSession(this.metaOf(args.sessionId))) return this.cli.queueUpdate(args);
     const live = this.live.get(args.sessionId);
     if (!live) { this.metaOf(args.sessionId); throw new OpError('not_found', `message ${args.id} is not queued`); }
     const r = await this.sendLocked(live, async () => {
@@ -593,6 +647,7 @@ export class SessionHost {
   }
 
   async interrupt(id: string): Promise<void> {
+    if (this.cli.isCliSession(this.metaOf(id))) return this.cli.interrupt(id);
     const live = this.live.get(id);
     if (!live || !(live.session.isStreaming || live.running)) throw new OpError('conflict', 'session is not running');
     for (const a of [...live.asks.values()]) a.cancel();
@@ -603,6 +658,7 @@ export class SessionHost {
   }
 
   async rewind(id: string, messageId: string): Promise<string> {
+    if (this.cli.isCliSession(this.metaOf(id))) throw new OpError('bad_request', '当前仅 Pi 会话支持撤回');
     const live = await this.ensureLive(id);
     if (live.session.isStreaming || live.running) throw new OpError('conflict', 'session is running');
     const branch = live.sm.getBranch() as Entry[];
@@ -635,6 +691,7 @@ export class SessionHost {
   }
 
   async fork(id: string, messageId?: string): Promise<Session> {
+    if (this.cli.isCliSession(this.metaOf(id))) throw new OpError('bad_request', '当前仅 Pi 会话支持分叉');
     const live = await this.ensureLive(id);
     const leaf = messageId ?? live.sm.getLeafId();
     if (!leaf || !live.sm.getEntry(leaf)) throw new OpError('bad_request', 'nothing to fork');
@@ -657,6 +714,7 @@ export class SessionHost {
   }
 
   async answerPrompt(args: RpcArgs<'prompts.answer'>): Promise<void> {
+    if (this.cli.isCliSession(this.metaOf(args.sessionId))) return this.cli.answerPrompt(args);
     const live = this.live.get(args.sessionId);
     const ask = live?.asks.get(args.promptId);
     if (!ask) throw new OpError('not_found', `no pending prompt ${args.promptId}`);
@@ -676,6 +734,7 @@ export class SessionHost {
    * but the model is told they will not run, and any tool call it makes is ignored. Answers stream as `btw` events.
    */
   async btw(args: RpcArgs<'messages.btw'>): Promise<RpcResult<'messages.btw'>> {
+    if (this.cli.isCliSession(this.metaOf(args.sessionId))) throw new OpError('bad_request', '当前仅 Pi 会话支持 /btw');
     const id = typeof args.id === 'string' ? args.id : '';
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new OpError('bad_request', 'id is required');
     const question = typeof args.text === 'string' ? args.text.trim() : '';
@@ -775,6 +834,8 @@ export class SessionHost {
   private runsDir(): string { return this.deps.subagentRunsDir ?? subagentRunsDir(); }
 
   async waitIdle(id: string): Promise<void> {
+    const m = this.deps.meta.get(id);
+    if (m && this.cli.isCliSession(m)) return this.cli.waitIdle(id);
     const live = this.live.get(id);
     if (!live) return;
     if (live.running || live.session.isStreaming) await new Promise<void>((r) => live.idleWaiters.push(r));
@@ -783,6 +844,9 @@ export class SessionHost {
 
   async watch(id: string, cursor: string | undefined, emit: (e: SessionEvent) => void, signal: AbortSignal): Promise<void> {
     if (signal.aborted) return;
+    if (this.cli.isCliSession(this.metaOf(id))) {
+      return this.cli.watch(id, cursor, emit, signal, (m) => this.toSession(m));
+    }
     const live = await this.ensureLive(id);
     const send = (e: SessionEvent) => { try { emit(e); } catch { /* sink errors must not break the session */ } };
     let attached = false;
@@ -813,7 +877,7 @@ export class SessionHost {
 
   /** Loaded sessions still doing something a restart would cut off: a turn, queued sends, background tasks, /btw, an open question. */
   busyCount(): number {
-    let n = 0;
+    let n = this.cli.busyCount();
     for (const live of this.live.values()) {
       if (live.disposed) continue;
       if (live.running || live.session.isStreaming || live.pendingSends.length > 0 || live.tracker.active().length > 0
@@ -824,6 +888,7 @@ export class SessionHost {
 
   async shutdown(): Promise<void> {
     this.closed = true;
+    await this.cli.shutdown();
     for (const l of [...this.live.values()]) {
       for (const a of [...l.asks.values()]) a.cancel();
       if (l.session.isStreaming) await l.session.abort().catch(() => {});
@@ -873,11 +938,13 @@ export class SessionHost {
   }
 
   private toSession(m: SessionMeta): Session {
+    if (this.cli.isCliSession(m)) return this.cli.toSession(m);
     const live = this.live.get(m.id);
     const status = live && (live.running || live.session.isStreaming) ? 'running' : live?.lastError ? 'error' : 'idle';
     const s: Session = { id: m.id, workerId: this.deps.workerId, kind: m.kind, title: m.title, cwd: m.cwd, status,
       createdAt: m.createdAt, lastActivityAt: m.lastActivityAt, preview: m.preview, pinned: m.pinned, starred: m.starred, archived: m.archived,
       model: m.model, thinking: m.thinking, promptCount: live?.asks.size ?? 0, taskCount: live?.tracker.active().length ?? 0 };
+    if (m.runtime && m.runtime !== 'pi') s.runtime = m.runtime;
     if (m.projectId) s.projectId = m.projectId;
     return s;
   }

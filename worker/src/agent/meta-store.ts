@@ -3,11 +3,20 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, sep } from 'node:path';
-import type { SessionKind, ThinkingLevel } from '@nopear/protocol';
+import type { AgentRuntime, SessionKind, ThinkingLevel } from '@nopear/protocol';
 import type { TitleSource } from './titles';
 
+export interface CliSessionRef {
+  id: string;
+  /** Last nopear message ID known to be inside this external CLI session's native context. */
+  lastSyncedMsgId?: string;
+}
+
 export interface SessionMeta {
-  id: string; kind: SessionKind; projectId?: string; title: string; cwd: string; sessionFile: string;
+  id: string; kind: SessionKind; runtime?: AgentRuntime; cliSessionId?: string;
+  /** Per-runtime external ACP session IDs (supports mid-session switching between agents). */
+  cliSessionIds?: Partial<Record<AgentRuntime, CliSessionRef>>;
+  projectId?: string; title: string; cwd: string; sessionFile: string;
   createdAt: string; lastActivityAt: string; preview: string; pinned: boolean; starred: boolean; archived: boolean;
   model: string; thinking: ThinkingLevel; leafId?: string | null;
   /** Who set the title (see titles.ts); absent on sessions created before titles were tracked = 'prompt'. */
@@ -28,12 +37,29 @@ export class MetaStore {
       if (parsed?.sessions) {
         const sessions = Object.fromEntries(Object.entries(parsed.sessions).filter(([, m]) => m?.kind === 'chat'));
         this.data = { version: 1, sessions };
-        if (this.rebaseMovedFiles()) await this.flush();
+        const migrated = this.migrateLegacyRuntimes();
+        if (this.rebaseMovedFiles() || migrated) await this.flush();
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
       await mkdir(dirname(this.path), { recursive: true });
     }
+  }
+
+  /** Migrate legacy `runtime: 'gemini'` → `'agy'` and backfill `cliSessionIds` from `cliSessionId`. */
+  private migrateLegacyRuntimes(): boolean {
+    let changed = false;
+    for (const m of Object.values(this.data.sessions)) {
+      if ((m.runtime as string | undefined) === 'gemini') {
+        m.runtime = 'agy';
+        changed = true;
+      }
+      if (m.runtime && m.runtime !== 'pi' && m.cliSessionId && !m.cliSessionIds?.[m.runtime]) {
+        m.cliSessionIds = { ...(m.cliSessionIds ?? {}), [m.runtime]: { id: m.cliSessionId } };
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   /**

@@ -65,6 +65,7 @@ export interface NoPearEngine {
   rewind(workerId: string, sessionId: string, messageId: string): Promise<string>;
   fork(workerId: string, sessionId: string, messageId?: string): Promise<Session>;
   updateSession(workerId: string, sessionId: string, patch: Omit<RpcArgs<'sessions.update'>, 'sessionId'>): Promise<void>;
+  syncOpenRouterModels(workerId: string): Promise<{ count: number }>;
   answerPrompt(workerId: string, sessionId: string, promptId: string, answers: Record<string, string>, note?: string): Promise<void>;
   stopTask(workerId: string, sessionId: string, taskId: string): Promise<void>;
   /** Read-only conversation of a background run / workflow step (`BackgroundTask.transcript`, `TaskStep.transcript`). */
@@ -1069,6 +1070,12 @@ export function createNoPearEngine(opts: {
     async updateSession(workerId, sessionId, patch) {
       const { session } = await rpc(workerId, 'sessions.update', { ...patch, sessionId });
       upsertSession(workerId, session);
+    },
+    async syncOpenRouterModels(workerId) {
+      const res = await rpc(workerId, 'models.syncOpenRouter', {});
+      const info = await rpc(workerId, 'worker.info', {});
+      set((st) => ({ workerInfo: { ...st.workerInfo, [workerId]: info } }));
+      return { count: res.count };
     },
     async answerPrompt(workerId, sessionId, promptId, answers, note) {
       await rpc(workerId, 'prompts.answer', note !== undefined ? { sessionId, promptId, answers, note } : { sessionId, promptId, answers });

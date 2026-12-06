@@ -62,6 +62,7 @@ export function createOps(deps: OpsDeps): { ops: OpHandlers; watches: WatchHandl
       if (typeof a.content !== 'string') throw new OpError('bad_request', 'content must be a string');
       return { file: await writeMemory(config, a.scope, a.content) };
     },
+    'models.syncOpenRouter': async () => host.syncOpenRouterModels(),
   };
 
   const watches: WatchHandlers = {

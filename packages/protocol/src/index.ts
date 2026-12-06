@@ -57,6 +57,8 @@ export function parseCursor(cursor: string): { epoch: string; n: number } | null
 // ---------- core model ----------
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export const THINKING_LEVELS: readonly ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+export type AgentRuntime = 'pi' | 'claude' | 'codex' | 'agy' | 'grok';
+export const AGENT_RUNTIMES: readonly AgentRuntime[] = ['pi', 'claude', 'codex', 'agy', 'grok'];
 export type SessionKind = 'chat';
 export type SessionStatus = 'idle' | 'running' | 'error';
 
@@ -64,6 +66,8 @@ export interface Session {
   id: string;
   workerId: string;
   kind: SessionKind;
+  /** Agent runtime powering this session; absent = 'pi' (backward compatible). */
+  runtime?: AgentRuntime;
   /** Project tag (SaaS collaboration hub project id). */
   projectId?: string;
   title: string;
@@ -109,6 +113,7 @@ export interface Message {
   ts: string;
   status: MessageStatus;
   clientMsgId?: string;
+  runtime?: AgentRuntime;
   model?: string;
   errorText?: string;
   usage?: { input: number; output: number; costUsd: number };
@@ -191,6 +196,13 @@ export interface QueueItem {
 }
 
 export interface ModelInfo { id: string; name: string; reasoning: boolean }
+export interface RuntimeInfo {
+  id: AgentRuntime;
+  name: string;
+  available: boolean;
+  defaultModel: string;
+  models: ModelInfo[];
+}
 export interface WorkerInfo {
   workerId: string;
   label: string;
@@ -199,6 +211,8 @@ export interface WorkerInfo {
   defaultModel: string;
   defaultThinking: ThinkingLevel;
   models: ModelInfo[];
+  /** Available runtimes on this worker (pi, claude, codex, agy, grok). Absent on older workers (= pi only). */
+  runtimes?: RuntimeInfo[];
 }
 export interface FileEntry { name: string; type: 'file' | 'dir'; size: number; mtime: string }
 export interface FileListing { path: string; entries: FileEntry[]; truncated: boolean }
@@ -240,6 +254,7 @@ export interface MemoryDoc { scope: MemoryScope; projectId: string | null; conte
 export interface SessionIndexEntry {        // SaaS 维护的跨机器会话索引（来自 worker 推送）
   workerId: string; sessionId: string; title: string; preview: string;
   status: SessionStatus; projectId: string | null; cwd: string;
+  runtime?: AgentRuntime; model?: string;
   createdAt: string; lastActivityAt: string;
 }
 /**
@@ -285,7 +300,10 @@ export function memoryKey(scope: MemoryScope, projectId: string | null): string 
 export function sessionIndexEntry(s: Session): SessionIndexEntry {
   return {
     workerId: s.workerId, sessionId: s.id, title: s.title, preview: s.preview, status: s.status,
-    projectId: s.projectId ?? null, cwd: s.cwd, createdAt: s.createdAt, lastActivityAt: s.lastActivityAt,
+    projectId: s.projectId ?? null, cwd: s.cwd,
+    ...(s.runtime ? { runtime: s.runtime } : {}),
+    ...(s.model ? { model: s.model } : {}),
+    createdAt: s.createdAt, lastActivityAt: s.lastActivityAt,
   };
 }
 
@@ -441,14 +459,14 @@ export interface RpcCatalog {
   'sessions.get': { args: SessionRef; result: { session: Session } };
   'sessions.create': {
     args: {
-      text: string; clientMsgId: string; cwd?: string; title?: string; model?: string; thinking?: ThinkingLevel; attachments?: Attachment[];
+      text: string; clientMsgId: string; cwd?: string; title?: string; runtime?: AgentRuntime; model?: string; thinking?: ThinkingLevel; attachments?: Attachment[];
       projectId?: string;
     };
     result: { session: Session };
   };
   'sessions.update': {
     args: SessionRef & {
-      title?: string; pinned?: boolean; starred?: boolean; archived?: boolean; model?: string; thinking?: ThinkingLevel;
+      title?: string; pinned?: boolean; starred?: boolean; archived?: boolean; runtime?: AgentRuntime; model?: string; thinking?: ThinkingLevel;
       projectId?: string | null;
     };
     result: { session: Session };
@@ -481,6 +499,7 @@ export interface RpcCatalog {
   'blobs.get': { args: { hash: string }; result: BinaryResult };
   'memory.get': { args: Empty; result: { files: MemoryFile[] } };
   'memory.put': { args: { scope: MemoryScope; content: string }; result: { file: MemoryFile } };
+  'models.syncOpenRouter': { args: Empty; result: { count: number; models: ModelInfo[] } };
 }
 export type RpcOp = keyof RpcCatalog;
 export type RpcArgs<O extends RpcOp> = RpcCatalog[O]['args'];

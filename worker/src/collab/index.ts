@@ -28,7 +28,7 @@ const defaultScheduleRetry: ScheduleRetry = (fn, ms) => {
   return () => clearTimeout(t);
 };
 
-export type CollabHooks = Required<Pick<HostDeps, 'extraTools' | 'systemPromptAppend' | 'autoProject' | 'onTagged'>>;
+export type CollabHooks = Required<Pick<HostDeps, 'extraTools' | 'systemPromptAppend' | 'autoProject' | 'onTagged' | 'callTool'>>;
 
 export function createCollab(o: { config: WorkerConfig; workerId: string; scheduleRetry?: ScheduleRetry }): {
   hooks: CollabHooks;
@@ -43,6 +43,10 @@ export function createCollab(o: { config: WorkerConfig; workerId: string; schedu
     systemPromptAppend: (meta) => cache.systemPromptAppend(meta),
     autoProject: (cwd) => cache.matchProject(cwd),
     onTagged: (projectId) => cache.prefetchMemory('project', projectId),
+    callTool: (name, args, sessionId) =>
+      link
+        ? link.callTool(name, args, sessionId)
+        : Promise.resolve({ ok: false, error: { code: 'saas_unreachable', message: 'worker not connected to SaaS' } }),
   };
 
   const attach = (l: CollabLink, host: CollabHost): (() => void) => {

@@ -21,6 +21,30 @@ export interface WorkerConfig {
   autoTitle: boolean;
   /** NOPEAR_AUTO_UPDATE (default on): a one-line install may update itself when asked from the console. */
   autoUpdate: boolean;
+  /** NOPEAR_CLAUDE_BIN: path or command name for Claude Code CLI (default 'claude'). */
+  claudeBin?: string;
+  /** NOPEAR_CLAUDE_PERMISSION_MODE: optional ACP mode passed to claude-agent-acp on session/new (absent = CLI default). */
+  claudePermissionMode?: string;
+  /** NOPEAR_CODEX_BIN: path or command name for Codex CLI (default 'codex'). */
+  codexBin?: string;
+  /** NOPEAR_AGY_BIN: path or command name for Antigravity CLI (default 'agy'). */
+  agyBin?: string;
+  /** NOPEAR_GROK_BIN: path or command name for Grok CLI (default 'grok'). */
+  grokBin?: string;
+  /** NOPEAR_CLAUDE_MODELS: comma-separated model IDs shown for Claude Code CLI. */
+  claudeModels?: string;
+  /** NOPEAR_CODEX_MODELS: comma-separated model IDs shown for Codex CLI. */
+  codexModels?: string;
+  /** NOPEAR_AGY_MODELS: comma-separated model IDs shown for Antigravity CLI. */
+  agyModels?: string;
+  /** NOPEAR_GROK_MODELS: comma-separated model IDs shown for Grok CLI. */
+  grokModels?: string;
+  /** NOPEAR_CLI_ISOLATE_CONFIG: skip global skills/customizations to reduce idle token usage while keeping login state. */
+  cliIsolateConfig?: boolean;
+  /** NOPEAR_OPENROUTER_FREE_SYNC (default on): auto-sync OpenRouter free models into Pi models.json on startup & periodically. */
+  openrouterFreeSync?: boolean;
+  /** NOPEAR_OPENROUTER_FREE_INTERVAL_MS (default 6h): periodic refresh interval in ms (0 = startup only). */
+  openrouterFreeIntervalMs?: number;
 }
 const expand = (p: string): string => resolve(p.startsWith('~') ? join(homedir(), p.slice(1)) : p);
 const num = (v: string | undefined, d: number): number => {
@@ -78,5 +102,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
     dnsOrder,
     autoTitle: !['0', 'false', 'off'].includes((env.NOPEAR_AUTO_TITLE ?? '').trim().toLowerCase()),
     autoUpdate: !['0', 'false', 'off'].includes((env.NOPEAR_AUTO_UPDATE ?? '').trim().toLowerCase()),
+    claudeBin: env.NOPEAR_CLAUDE_BIN?.trim() || 'claude',
+    claudePermissionMode: env.NOPEAR_CLAUDE_PERMISSION_MODE?.trim() || undefined,
+    codexBin: env.NOPEAR_CODEX_BIN?.trim() || 'codex',
+    agyBin: env.NOPEAR_AGY_BIN?.trim() || 'agy',
+    grokBin: env.NOPEAR_GROK_BIN?.trim() || 'grok',
+    claudeModels: env.NOPEAR_CLAUDE_MODELS?.trim() || undefined,
+    codexModels: env.NOPEAR_CODEX_MODELS?.trim() || undefined,
+    agyModels: env.NOPEAR_AGY_MODELS?.trim() || undefined,
+    grokModels: env.NOPEAR_GROK_MODELS?.trim() || undefined,
+    cliIsolateConfig: ['1', 'true', 'on'].includes((env.NOPEAR_CLI_ISOLATE_CONFIG ?? '').trim().toLowerCase()),
+    openrouterFreeSync: !['0', 'false', 'off'].includes((env.NOPEAR_OPENROUTER_FREE_SYNC ?? '').trim().toLowerCase()),
+    openrouterFreeIntervalMs: num(env.NOPEAR_OPENROUTER_FREE_INTERVAL_MS, 6 * 60 * 60 * 1000),
   };
 }

@@ -140,6 +140,11 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
               {session?.title || '未命名会话'}
             </button>
           )}
+          {session?.runtime && session.runtime !== 'pi' && (
+            <span className="chip shrink-0 text-[11px]" title={`引擎: ${session.runtime}`}>
+              {session.runtime === 'claude' ? 'Claude Code' : 'Gemini CLI'}
+            </span>
+          )}
           {session && <ProjectTag workerId={workerId} sessionId={sessionId} projectId={session.projectId ?? null} />}
           <span className="inline-flex min-w-0 shrink items-center gap-1 truncate text-[12px] text-subtle" title={session?.cwd ? `${machine?.label ?? workerId} · ${session.cwd}` : machine?.label ?? workerId}>
             <Icon name="monitor" size={13} />
@@ -167,7 +172,10 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
         )}
         <Composer workerId={workerId} sessionId={sessionId} running={running} disabled={offline}
           toolbar={session && (
-            <ModelPicker compact workerId={workerId} model={session.model} thinking={session.thinking}
+            <ModelPicker compact workerId={workerId} runtime={session.runtime ?? 'pi'} model={session.model} thinking={session.thinking}
+              disabled={running}
+              onRuntimeChange={(runtime, defaultModel) =>
+                engine.updateSession(workerId, sessionId, { runtime, ...(defaultModel ? { model: defaultModel } : {}) }).catch(reportError)}
               onChange={(v) => engine.updateSession(workerId, sessionId, v).catch(reportError)} />
           )} />
       </div>

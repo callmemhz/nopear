@@ -42,6 +42,20 @@ async function main(): Promise<void> {
     extraTools: (m) => [...collab.hooks.extraTools(m), createSendFileTool({ cwd: m.cwd, blobs })] });
   await host.init();
 
+  let openrouterTimer: ReturnType<typeof setInterval> | undefined;
+  if (config.openrouterFreeSync) {
+    const runSync = () => {
+      void host.syncOpenRouterModels()
+        .then((r) => console.log(`[nopear] synced ${r.count} OpenRouter free models`))
+        .catch((err: unknown) => console.warn(`[nopear] OpenRouter free models sync failed: ${(err as Error)?.message ?? err}`));
+    };
+    runSync();
+    if (config.openrouterFreeIntervalMs && config.openrouterFreeIntervalMs > 0) {
+      openrouterTimer = setInterval(runSync, config.openrouterFreeIntervalMs);
+      openrouterTimer.unref?.();
+    }
+  }
+
   const build = readBuild();
   const selfUpdate = canSelfUpdate({ build, autoUpdate: config.autoUpdate });
   // eslint-disable-next-line prefer-const -- assigned after the tunnel exists (the updater reports through it)
@@ -85,6 +99,7 @@ async function main(): Promise<void> {
     const force = setTimeout(() => process.exit(1), 10_000);
     force.unref();
     try {
+      if (openrouterTimer) clearInterval(openrouterTimer);
       updater?.dispose();
       removePid();
       detach();

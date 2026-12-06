@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import type { Attachment, ThinkingLevel } from '@nopear/protocol';
+import type { AgentRuntime, Attachment, ThinkingLevel } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { ModelPicker } from './ModelPicker';
 import { AttachmentPicker, AttachmentChips } from './Composer';
@@ -20,6 +20,8 @@ export function NewSessionDialog({ onClose, initial }: { onClose: () => void; in
   const [workerId, setWorkerId] = useState(() =>
     (initial?.workerId && online.some((m) => m.workerId === initial.workerId) ? initial.workerId : online[0]?.workerId) ?? '');
   const info = infos[workerId];
+  const runtimes = info?.runtimes;
+  const [runtime, setRuntime] = useState<AgentRuntime>('pi');
   const [cwd, setCwd] = useState(() => projectPath(workerId));
   const [title, setTitle] = useState('');
   const [model, setModel] = useState('');
@@ -41,14 +43,26 @@ export function NewSessionDialog({ onClose, initial }: { onClose: () => void; in
   useEffect(() => {
     if (!info || appliedFor.current === workerId) return;
     appliedFor.current = workerId;
-    setCwd(projectPath(workerId) || info.defaultCwd); setModel(info.defaultModel); setThinking(info.defaultThinking);
+    const firstAvail = info.runtimes?.find((r) => r.available);
+    const nextRt = firstAvail?.id ?? 'pi';
+    setRuntime(nextRt);
+    setCwd(projectPath(workerId) || info.defaultCwd);
+    setModel(firstAvail ? firstAvail.defaultModel : info.defaultModel);
+    setThinking(info.defaultThinking);
   }, [info, workerId]);
+
+  const switchRuntime = (next: AgentRuntime) => {
+    setRuntime(next);
+    const rt = runtimes?.find((r) => r.id === next);
+    if (rt) setModel(rt.defaultModel);
+  };
 
   const submit = async () => {
     if (!workerId || !selectedOnline || (!text.trim() && attachments.length === 0)) return;
     setBusy(true); setErr(null);
     try {
       const args: Parameters<typeof engine.createSession>[1] = { text, thinking };
+      if (runtime !== 'pi') args.runtime = runtime;
       if (cwd.trim()) args.cwd = cwd.trim();
       if (title.trim()) args.title = title.trim();
       if (projectId) args.projectId = projectId;
@@ -88,7 +102,20 @@ export function NewSessionDialog({ onClose, initial }: { onClose: () => void; in
               </label>
             </div>
             <CwdField workerId={workerId} value={cwd} onChange={setCwd} placeholder={info?.defaultCwd} />
-            <ModelPicker workerId={workerId} model={model} thinking={thinking} onChange={(v) => { setModel(v.model); setThinking(v.thinking); }} />
+            <div className="flex flex-wrap items-center gap-2">
+              {runtimes && runtimes.length > 0 && (
+                <select className="input w-auto" aria-label="引擎" title="CLI 引擎" value={runtime} onChange={(e) => switchRuntime(e.target.value as AgentRuntime)}>
+                  {runtimes.map((r) => (
+                    <option key={r.id} value={r.id} disabled={!r.available}>
+                      {r.name}{r.available ? '' : '（未安装）'}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className="min-w-0 flex-1">
+                <ModelPicker workerId={workerId} runtime={runtime} model={model} thinking={thinking} onChange={(v) => { setModel(v.model); setThinking(v.thinking); }} />
+              </div>
+            </div>
             <textarea
               className="input min-h-28 resize-y" autoFocus value={text} onChange={(e) => setText(e.target.value)}
               placeholder="要它做什么？（⌘/Ctrl + Enter 发送；可直接粘贴或拖入图片/文件）"

@@ -94,6 +94,6 @@ describe('collab contract', () => {
     expect(() => memoryKey('project', '')).toThrow(/projectId/);
     const s = { id: 's1', workerId: 'w1', kind: 'chat', title: 't', cwd: '/x', status: 'idle', createdAt: 'a', lastActivityAt: 'b',
       preview: 'p', pinned: false, starred: false, archived: false, model: 'm', thinking: 'off', promptCount: 0, taskCount: 0 } as Session;
-    expect(sessionIndexEntry(s)).toEqual({ workerId: 'w1', sessionId: 's1', title: 't', preview: 'p', status: 'idle', projectId: null, cwd: '/x', createdAt: 'a', lastActivityAt: 'b' });
+    expect(sessionIndexEntry(s)).toEqual({ workerId: 'w1', sessionId: 's1', title: 't', preview: 'p', status: 'idle', projectId: null, cwd: '/x', model: 'm', createdAt: 'a', lastActivityAt: 'b' });
   });
 });
