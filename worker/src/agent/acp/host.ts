@@ -444,6 +444,7 @@ export class AcpSessionHost {
   async resume(id: string): Promise<void> {
     const live = await this.ensureLive(id);
     if (live.running) throw new OpError('conflict', 'session is already running');
+    await this.clearTrailingError(live);
     const item: QueuedCliSend = {
       id: `resume_${randomId(8)}`,
       text: '',
@@ -455,6 +456,28 @@ export class AcpSessionHost {
       silentUser: true,
     };
     void this.startTurn(live, item);
+  }
+
+  /** Dismiss the trailing interrupted/error red banner when the user clicks Continue. */
+  private async clearTrailingError(live: AcpLive): Promise<void> {
+    const last = live.messages[live.messages.length - 1];
+    if (!last || last.role !== 'assistant' || last.status !== 'error') return;
+    live.lastError = undefined;
+    if (last.blocks.length === 0) {
+      live.messages.pop();
+      if (live.meta.sessionFile) {
+        await writeFile(live.meta.sessionFile, live.messages.map((m) => JSON.stringify(m)).join('\n') + (live.messages.length ? '\n' : ''), 'utf8');
+      }
+      this.enqueue(live, async () => ({ type: 'messages.removed', ids: [last.id] }), 'messages.removed(resume)');
+    } else {
+      const cleaned: Message = { ...last, status: 'complete' };
+      delete cleaned.errorText;
+      live.messages[live.messages.length - 1] = cleaned;
+      if (live.meta.sessionFile) {
+        await writeFile(live.meta.sessionFile, live.messages.map((m) => JSON.stringify(m)).join('\n') + '\n', 'utf8');
+      }
+      this.enqueue(live, async () => ({ type: 'message.upsert', message: cleaned }), 'message.upsert(resume)');
+    }
   }
 
   async page(args: RpcArgs<'messages.page'>): Promise<RpcResult<'messages.page'>> {
