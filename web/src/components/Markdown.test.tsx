@@ -16,4 +16,17 @@ describe('Markdown', () => {
     expect(a?.getAttribute('href')).toBe('https://evil.example/p.png?leak=1');
     await act(async () => { root.unmount(); });
   });
+
+  it('stops GFM autolinks before CJK punctuation such as Chinese parentheses', async () => {
+    const el = document.createElement('div');
+    const root = createRoot(el);
+    await act(async () => {
+      root.render(<Markdown text={'访问 http://localhost:8788/news-sources（当前浏览器停在此页，已自动导入）继续。'} />);
+    });
+    const a = el.querySelector('a');
+    expect(a?.getAttribute('href')).toBe('http://localhost:8788/news-sources');
+    expect(a?.textContent).toBe('http://localhost:8788/news-sources');
+    expect(el.textContent).toBe('访问 http://localhost:8788/news-sources（当前浏览器停在此页，已自动导入）继续。');
+    await act(async () => { root.unmount(); });
+  });
 });
