@@ -65,4 +65,21 @@ describe('AssistantTurn file segment', () => {
     expect(card.textContent).toContain('演示页');
     expect(card.closest('[data-testid="tool-group"]')).toBeNull();
   });
+
+  it('copies raw markdown of assistant text segments on click', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    await act(async () => {
+      root.render(<AssistantTurn workerId="w" live={false} segments={[
+        { kind: 'text', key: 't1', text: '第一段 **加粗**' },
+        { kind: 'tools', key: 'g', entries: [bash('a')] },
+        { kind: 'text', key: 't2', text: '```js\n1 + 1\n```' },
+      ]} />);
+    });
+    const btn = el.querySelector<HTMLButtonElement>('button[aria-label="复制回复"]')!;
+    expect(btn).not.toBeNull();
+    await act(async () => { btn.click(); });
+    expect(writeText).toHaveBeenCalledWith('第一段 **加粗**\n\n```js\n1 + 1\n```');
+    expect(btn.textContent).toContain('已复制');
+  });
 });

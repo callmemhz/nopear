@@ -8,6 +8,7 @@ import { BlobImage } from './BlobImage';
 import { FileCard } from './FileCard';
 import { ImageGroup, ViewableImage } from './ImageViewer';
 import { Icon, Spinner } from './Icons';
+import { CopyButton } from './CopyButton';
 
 type ImageBlock = Extract<Block, { type: 'image' }>;
 
@@ -96,8 +97,12 @@ export function AssistantTurn({ segments, workerId, live, onResume }: {
     try { await onResume(); } finally { setResuming(false); }
   };
   const items = groupConsecutiveImages(segments);
+  const markdown = segments
+    .filter((s): s is Extract<Segment, { kind: 'text' }> => s.kind === 'text' && s.text.trim() !== '')
+    .map((s) => s.text)
+    .join('\n\n');
   return (
-    <div className="space-y-3 py-3">
+    <div className="group/turn space-y-3 py-3">
       <ImageGroup>
         {items.map((item) => {
           if (item.kind === 'image_row') {
@@ -138,6 +143,11 @@ export function AssistantTurn({ segments, workerId, live, onResume }: {
           }
         })}
       </ImageGroup>
+      {markdown && !live && (
+        <div className="flex h-6 items-center gap-1 transition-opacity focus-within:opacity-100 group-hover/turn:opacity-100 [@media(hover:hover)]:opacity-0">
+          <CopyButton text={markdown} label="复制" title="复制回复（Markdown）" ariaLabel="复制回复" />
+        </div>
+      )}
     </div>
   );
 }

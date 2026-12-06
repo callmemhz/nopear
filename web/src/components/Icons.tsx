@@ -32,6 +32,8 @@ const P = {
   shield: 'M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6ZM9 12l2 2 4-4',
   menu: 'M4 6h16M4 12h16M4 18h16',
   arrowRight: 'M5 12h14M13 6l6 6-6 6',
+  copy: 'M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1',
+  check: 'M5 13l4 4L19 7',
 } as const;
 export type IconName = keyof typeof P;
 

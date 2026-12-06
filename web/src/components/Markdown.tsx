@@ -1,6 +1,7 @@
-import { memo } from 'react';
+import { isValidElement, memo, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { CopyButton } from './CopyButton';
 
 const CJK_STOP_RE = /[（）【】「」『』《》〈〉，。、；：！？“”‘’…—\u3000]/;
 
@@ -66,6 +67,33 @@ function SafeImage({ src, alt }: { src?: string | Blob; alt?: string }) {
   );
 }
 
+function extractText(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(extractText).join('');
+  if (isValidElement<{ children?: ReactNode }>(node)) return extractText(node.props.children);
+  return '';
+}
+
+function CodeBlock({ children, className = '', ...rest }: React.HTMLAttributes<HTMLPreElement>) {
+  const code = extractText(children).replace(/\n$/, '');
+  return (
+    <div className="group/code relative my-3">
+      <pre {...rest} className={`!my-0 ${className}`}>{children}</pre>
+      {code && (
+        <div className="absolute right-2 top-2 transition-opacity focus-within:opacity-100 group-hover/code:opacity-100 [@media(hover:hover)]:opacity-0">
+          <CopyButton
+            text={code}
+            label="复制"
+            title="复制代码"
+            ariaLabel="复制代码"
+            className="border border-line bg-elev/90 px-2 py-1 shadow-sm backdrop-blur-sm"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <div className="prose-chat break-words">
@@ -74,6 +102,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
         components={{
           a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" />,
           img: ({ node: _n, src, alt }) => <SafeImage src={src} alt={alt} />,
+          pre: ({ node: _n, ...p }) => <CodeBlock {...p} />,
         }}
       >
         {text}
