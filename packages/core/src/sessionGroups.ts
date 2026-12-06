@@ -36,8 +36,7 @@ export function groupSessions(all: Session[], projects: Record<string, Project>,
     if (!g) { g = { id, name: p ? p.name : '未分类', sessions: [], lastActivityAt: s.lastActivityAt }; byId.set(id, g); }
     g.sessions.push(s);
   }
-  const groups = [...byId.values()].sort((a, b) =>
-    a.id === UNGROUPED ? 1 : b.id === UNGROUPED ? -1 : b.lastActivityAt.localeCompare(a.lastActivityAt));
+  const groups = [...byId.values()].sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
   return { pinned, groups };
 }
 

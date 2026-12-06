@@ -25,13 +25,13 @@ describe('groupSessions', () => {
     sess('pin', 4, { projectId: 'p1', pinned: true }),
     sess('arch', 8, { projectId: 'p1', archived: true }),
   ];
-  it('groups by project, most recently active first, sessions newest first; untagged/unknown → 未分类 last; pinned apart', () => {
+  it('groups by project, most recently active first (including 未分类), sessions newest first; pinned apart', () => {
     const r = groupSessions(list, projects, { filter: 'all', project: '', query: '' });
     expect(ids(r.pinned)).toEqual(['pin']);
     expect(r.groups.map((g) => [g.id, g.name, ids(g.sessions)])).toEqual([
+      [UNGROUPED, '未分类', ['n1', 'stale']],
       ['p2', 'Beta', ['b1']],
       ['p1', 'Alpha', ['a2', 'a1']],
-      [UNGROUPED, '未分类', ['n1', 'stale']],
     ]);
   });
   it('starred / archived filters (archived: no pinned section)', () => {
