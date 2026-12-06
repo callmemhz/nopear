@@ -107,11 +107,12 @@ const IMAGE_EXT_MIME: Record<string, string> = {
   '.webp': 'image/webp',
 };
 const MAX_INLINE_IMAGE_BYTES = 20 * 1024 * 1024;
-const MD_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
+const MD_IMAGE_REF_RE = /(!?)\[([^\]]*)\]\(([^)\s]+)\)/g;
 
 /**
- * Resolve markdown image references (`![alt](/abs/path.png)` or `![alt](file:///abs/path.png)`)
- * written by CLI agents on the worker machine into nopear `image` blocks stored in BlobStore.
+ * Resolve markdown image embeds (`![alt](/abs/path.png)`) and local image links
+ * (`[name](file:///abs/path.png)`) written by CLI agents on the worker machine
+ * into nopear `image` blocks stored in BlobStore.
  */
 async function materializeLocalMarkdownImages(
   blocks: Block[],
@@ -123,15 +124,17 @@ async function materializeLocalMarkdownImages(
   const extraImages: Block[] = [];
 
   for (const b of blocks) {
-    if (b.type !== 'text' || !b.text.includes('![')) {
+    if (b.type !== 'text' || !b.text.includes('](')) {
       out.push(b);
       continue;
     }
     let replaced = b.text;
-    const matches = [...b.text.matchAll(MD_IMAGE_RE)];
+    const matches = [...b.text.matchAll(MD_IMAGE_REF_RE)];
     for (const m of matches) {
       const full = m[0];
-      let rawTarget = m[2] ?? '';
+      const isEmbed = m[1] === '!';
+      const label = (m[2] ?? '').trim();
+      let rawTarget = m[3] ?? '';
       if (/^https?:\/\//i.test(rawTarget) || rawTarget.startsWith('data:')) continue;
       if (rawTarget.startsWith('file://')) {
         try {
@@ -154,7 +157,7 @@ async function materializeLocalMarkdownImages(
           const hash = await blobs.put(buf, mime);
           extraImages.push({ type: 'image', mediaType: mime, blob: hash });
         }
-        replaced = replaced.replace(full, '').trim();
+        replaced = replaced.replace(full, isEmbed ? '' : (label ? `\`${label}\`` : '')).trim();
       } catch {
         // Leave original text if unreadable
       }
