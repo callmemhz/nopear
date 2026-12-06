@@ -224,7 +224,7 @@ export function buildAcpLaunchSpec(
   if (runtime === 'agy') {
     const agyBin = resolveCliBin(cfg.agyBin ?? 'agy');
     if (!agyBin) throw new Error(`agy binary not found (${cfg.agyBin ?? 'agy'})`);
-    const args = ['acp', '--stdio', '--disable-telemetry'];
+    const args = ['acp', '--stdio', '--disable-telemetry', '--app-data-dir', 'antigravity'];
     if (isolate) args.push('--include-default-customizations=false');
     return {
       command: agyBin,
