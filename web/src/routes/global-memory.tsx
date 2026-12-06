@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { MEMORY_MAX_BYTES, memoryKey, type MemoryScope } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
+import { PageHeader } from '../components/PageHeader';
 import { formatBytes } from '../lib/format';
 import { reportError } from './root';
 
@@ -44,12 +45,14 @@ export function MemoryEditor({ scope, projectId, className = '' }: { scope: Memo
 export function GlobalMemoryPage() {
   return (
     <div className="flex h-full flex-col">
-      <header className="panel flex items-center gap-3 border-b px-4 py-2">
-        <h1 className="text-sm font-semibold">全局记忆</h1>
-        <span className="muted text-xs">存于 SaaS，注入所有带项目标签的会话；机器记忆（AGENTS.md）在</span>
-        <Link to="/machines" className="text-xs hover:underline">机器页</Link>
-      </header>
-      <MemoryEditor scope="global" projectId={null} className="flex-1 p-4" />
+      <PageHeader
+        title="全局记忆"
+        actions={<Link to="/machines" className="btn-ghost text-xs">机器记忆 →</Link>}
+      />
+      <div className="muted hidden border-b border-line px-4 py-1.5 text-xs sm:block">
+        存于 SaaS，注入所有带项目标签的会话；机器记忆（AGENTS.md）在 <Link to="/machines" className="underline">机器页</Link> 管理。
+      </div>
+      <MemoryEditor scope="global" projectId={null} className="safe-bottom flex-1 p-3 md:p-4" />
     </div>
   );
 }

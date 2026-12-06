@@ -5,6 +5,7 @@ import { Sidebar } from '../components/Sidebar';
 import { OfflineBanner } from '../components/OfflineBanner';
 import { Drawer, MobileNavProvider, useMobileNav } from '../components/Drawer';
 import { useIsMobile } from '../lib/useMediaQuery';
+import { startWebNotifications } from '../lib/notifications';
 
 export function RootLayout() {
   const error = useEngine((s) => s.error);
@@ -24,9 +25,13 @@ export function RootLayout() {
 function AppShell() {
   const isMobile = useIsMobile();
   const { open, close } = useMobileNav();
+  const navigate = useNavigate();
   const pathname = useLocation({ select: (l) => l.pathname });
   useEffect(() => { close(); }, [pathname, close]);
   useEffect(() => { if (!isMobile) close(); }, [isMobile, close]);
+  useEffect(() => startWebNotifications((workerId, sessionId) => {
+    void navigate({ to: '/s/$workerId/$sessionId', params: { workerId, sessionId } });
+  }), [navigate]);
 
   return (
     <div className="flex h-full overflow-hidden">

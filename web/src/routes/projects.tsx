@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { engine, useEngine } from '../engine';
+import { PageContainer, PageHeader } from '../components/PageHeader';
 import { reportError } from './root';
 
 export function CreateProject({ onClose }: { onClose: () => void }) {
@@ -35,17 +36,23 @@ export function ProjectsPage() {
   const [creating, setCreating] = useState(false);
   const list = useMemo(() => Object.values(projects).sort((a, b) => a.name.localeCompare(b.name)), [projects]);
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-4xl px-6 py-10">
-        <div className="flex items-center">
+    <div className="flex h-full flex-col">
+      <PageHeader
+        mobileOnly
+        title="项目"
+        actions={<button className="btn-primary text-xs" onClick={() => setCreating(!creating)}>＋ 新项目</button>}
+      />
+      <PageContainer>
+        <div className="hidden items-center md:flex">
           <div className="flex-1">
             <h1 className="text-xl font-semibold tracking-tight">项目</h1>
             <p className="muted mt-1 text-sm">项目跨机器共享：每台机器一个路径、一份项目记忆、一组卡片与会话。</p>
           </div>
           <button className="btn-primary" onClick={() => setCreating(!creating)}>＋ 新项目</button>
         </div>
+        <p className="muted text-xs md:hidden">项目跨机器共享：每台机器一个路径、一份项目记忆、一组卡片与会话。</p>
         {creating && <CreateProject onClose={() => setCreating(false)} />}
-        <div className="mt-6 grid gap-2 sm:grid-cols-2">
+        <div className="mt-4 grid gap-2 md:mt-6 sm:grid-cols-2">
           {list.length === 0 && <p className="muted text-sm">还没有项目。</p>}
           {list.map((p) => {
             const paths = Object.entries(p.paths);
@@ -61,7 +68,7 @@ export function ProjectsPage() {
             );
           })}
         </div>
-      </div>
+      </PageContainer>
     </div>
   );
 }

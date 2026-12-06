@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './Icons';
+import { useUnreadCount } from '../lib/notifications';
 
 export interface MobileNavContextValue {
   open: boolean;
@@ -28,16 +29,25 @@ export function useMobileNav(): MobileNavContextValue {
 /** Hamburger trigger for opening the navigation drawer on mobile (< md). Hidden on desktop. */
 export function MobileMenuButton({ className = '' }: { className?: string }) {
   const { open, toggle } = useMobileNav();
+  const unread = useUnreadCount();
   return (
     <button
       type="button"
-      className={`btn-icon md:hidden ${className}`}
+      className={`btn-icon relative md:hidden ${className}`}
       aria-label="打开导航菜单"
       aria-expanded={open}
-      title="导航菜单"
+      title={unread > 0 ? `导航菜单（${unread} 个未读）` : '导航菜单'}
       onClick={toggle}
     >
       <Icon name="menu" size={19} />
+      {unread > 0 && (
+        <span
+          data-testid="mobile-unread-badge"
+          className="absolute right-0.5 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold leading-none text-white"
+        >
+          {unread > 99 ? '99+' : unread}
+        </span>
+      )}
     </button>
   );
 }

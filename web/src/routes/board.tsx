@@ -49,8 +49,9 @@ function dropOrder(col: Column, cardId: string, before?: Card): number | undefin
   return last ? last.order + 1 : undefined; // empty column: server appends
 }
 
-function CardItem({ c, projects, machines, onDragStart, onDragEnd, onDragOver, onDrop }: {
+function CardItem({ c, projects, machines, moveTargets, currentColKey, onMove, onDragStart, onDragEnd, onDragOver, onDrop }: {
   c: Card; projects: Record<string, Project>; machines: Record<string, Machine>;
+  moveTargets: Column[]; currentColKey: string; onMove: (cardId: string, col: Column) => void;
   onDragStart: (e: DragEvent, id: string) => void; onDragEnd: () => void;
   onDragOver: (e: DragEvent) => void; onDrop: (e: DragEvent) => void;
 }) {
@@ -62,19 +63,35 @@ function CardItem({ c, projects, machines, onDragStart, onDragEnd, onDragOver, o
   };
   return (
     <div data-card={c.id} draggable onDragStart={(e) => onDragStart(e, c.id)} onDragEnd={onDragEnd} onDragOver={onDragOver} onDrop={onDrop}
-      className="card group block w-full cursor-grab p-2.5 text-left text-xs">
-      <div className="flex items-start gap-1">
-        <div className="min-w-0 flex-1 font-medium">{c.title}</div>
+      className="card group block w-full cursor-grab p-3 md:p-2.5 text-left text-xs">
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1 text-[13px] md:text-xs font-medium">{c.title}</div>
         <button type="button" data-action="delete" title="删除卡片" aria-label="删除卡片" draggable={false} onClick={remove}
           className="muted shrink-0 hover:text-red-500 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0">删除</button>
       </div>
       {c.body && <div className="muted mt-1 line-clamp-2 whitespace-pre-wrap">{c.body}</div>}
-      <div className="muted mt-1 flex flex-wrap items-center gap-1">
+      <div className="muted mt-2 flex flex-wrap items-center gap-1.5">
         {project && <span className="chip">{project.name}</span>}
         {c.workerId && <span className="chip">{machines[c.workerId]?.label || c.workerId}</span>}
         {c.workerId && c.sessionId && (
           <Link to="/s/$workerId/$sessionId" params={{ workerId: c.workerId, sessionId: c.sessionId }} className="hover:underline" draggable={false}>会话 →</Link>
         )}
+        <select
+          aria-label="移动卡片到"
+          data-action="move"
+          draggable={false}
+          value=""
+          onChange={(e) => {
+            const target = moveTargets.find((t) => t.key === e.target.value);
+            if (target) onMove(c.id, target);
+          }}
+          className="ml-auto h-7 md:h-6 cursor-pointer rounded-md border border-line bg-side px-1.5 text-[11px] text-subtle outline-none hover:text-ink md:opacity-0 md:focus:opacity-100 md:group-hover:opacity-100"
+        >
+          <option value="" disabled>移动到…</option>
+          {moveTargets.filter((t) => t.key !== currentColKey).map((t) => (
+            <option key={t.key} value={t.key}>{t.title}{t.offline ? '（离线）' : ''}</option>
+          ))}
+        </select>
       </div>
       {c.error && <div className="mt-1 text-red-500">{c.error}</div>}
     </div>
@@ -87,6 +104,7 @@ export function BoardPage() {
   const machines = useEngine((s) => s.machines);
   const conn = useEngine((s) => s.machineConn);
   const [filter, setFilter] = useState(''); // '' = all, NO_PROJECT = cards without a project, else a project id
+  const [activeCol, setActiveCol] = useState<string>('inbox');
   const dragging = useRef<string | null>(null);
 
   const cols = useMemo(() => {
@@ -94,7 +112,15 @@ export function BoardPage() {
     const view = groupBoard(list, filter === '' ? undefined : filter === NO_PROJECT ? null : filter);
     return columns(view, groupBoard(list), machines, conn);
   }, [cards, filter, machines, conn]);
+  const moveTargets = useMemo(() => cols.filter((c) => canDropOn(c.state)), [cols]);
   const projectList = useMemo(() => Object.values(projects).sort((a, b) => a.name.localeCompare(b.name)), [projects]);
+  const selectedColKey = cols.some((c) => c.key === activeCol) ? activeCol : (cols[0]?.key ?? 'inbox');
+
+  const moveCardTo = (id: string, col: Column, before?: Card) => {
+    if (!canDropOn(col.state) || !cards[id] || id === before?.id) return;
+    const patch = dropPatch(col.state as CardMoveState, col.workerId, dropOrder(col, id, before));
+    engine.updateCard(id, patch).catch(reportError);
+  };
 
   const onDragStart = (e: DragEvent, id: string) => {
     dragging.current = id;
@@ -113,34 +139,64 @@ export function BoardPage() {
     if (!canDropOn(col.state)) return;
     const id = e.dataTransfer?.getData('text/plain') || dragging.current;
     dragging.current = null;
-    if (!id || id === before?.id || !cards[id]) return;
-    const patch = dropPatch(col.state as CardMoveState, col.workerId, dropOrder(col, id, before));
-    engine.updateCard(id, patch).catch(reportError);
+    if (!id) return;
+    moveCardTo(id, col, before);
   };
 
   return (
     <div className="flex h-full flex-col">
-      <header className="panel flex items-center gap-3 border-b px-4 py-2">
-        <h1 className="text-sm font-semibold">看板</h1>
-        <select data-filter="project" className="input h-7 w-48 py-0 text-xs" value={filter} onChange={(e) => setFilter(e.target.value)}>
-          <option value="">全部项目</option>
-          <option value={NO_PROJECT}>无项目</option>
-          {projectList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-        <span className="muted text-xs">拖到某台机器的「待开始」列即由该机器执行</span>
-      </header>
-      <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto p-4">
+      <PageHeader
+        title="看板"
+        actions={
+          <div className="flex items-center gap-2">
+            <select data-filter="project" className="input h-8 md:h-7 w-36 sm:w-48 py-0 text-xs" value={filter} onChange={(e) => setFilter(e.target.value)}>
+              <option value="">全部项目</option>
+              <option value={NO_PROJECT}>无项目</option>
+              {projectList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <span className="muted hidden text-xs lg:inline">拖到某台机器的「待开始」列即由该机器执行</span>
+          </div>
+        }
+      />
+      {/* Mobile column switcher */}
+      <div className="panel no-scrollbar flex shrink-0 gap-1.5 overflow-x-auto border-b px-3 py-2 md:hidden" role="tablist" aria-label="看板列">
+        {cols.map((col) => {
+          const active = col.key === selectedColKey;
+          return (
+            <button
+              key={col.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveCol(col.key)}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
+                active ? 'bg-ink text-app' : 'bg-side text-subtle hover:text-ink'
+              }`}
+            >
+              <span>{col.title}</span>
+              <span className={active ? 'opacity-80' : 'text-faint'}>{col.cards.length}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="safe-bottom flex min-h-0 flex-1 gap-3 overflow-x-auto p-3 md:p-4">
         {cols.map((col) => (
           <div key={col.key} data-column={col.key} onDragOver={onDragOver(col)} onDrop={onDrop(col)}
-            className={`surface panel flex w-64 shrink-0 flex-col rounded-lg border ${col.offline ? 'offline opacity-60' : ''}`}>
+            className={`surface panel flex-col rounded-lg border ${col.offline ? 'offline opacity-60' : ''} ${
+              col.key === selectedColKey ? 'flex w-full md:w-64 md:shrink-0' : 'hidden md:flex md:w-64 md:shrink-0'
+            }`}>
             <div className="flex items-center gap-2 px-3 py-2 text-xs font-medium">
               <h2 className="truncate">{col.title}</h2>
               <span className="muted">{col.cards.length}</span>
               {col.offline && <span className="muted">离线</span>}
             </div>
-            <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto px-2 pb-2">
+            <div className="min-h-0 flex-1 space-y-2 md:space-y-1.5 overflow-y-auto px-2 pb-2">
+              {col.cards.length === 0 && (
+                <div className="muted py-8 text-center text-xs md:hidden">这一列还没有卡片</div>
+              )}
               {col.cards.map((c) => (
                 <CardItem key={c.id} c={c} projects={projects} machines={machines}
+                  moveTargets={moveTargets} currentColKey={col.key} onMove={moveCardTo}
                   onDragStart={onDragStart} onDragEnd={onDragEnd} onDragOver={onDragOver(col)} onDrop={onDrop(col, c)} />
               ))}
             </div>

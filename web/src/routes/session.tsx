@@ -14,6 +14,7 @@ import { Icon, type IconName } from '../components/Icons';
 import { Popover } from '../components/Popover';
 import { MobileMenuButton } from '../components/Drawer';
 import { useIsCompact } from '../lib/useMediaQuery';
+import { clearActiveSession, setActiveSession } from '../lib/notifications';
 import { reportError } from './root';
 
 const EMPTY = emptyTimeline();
@@ -99,7 +100,11 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
 
   useEffect(() => {
     engine.openSession(workerId, sessionId);
-    return () => engine.closeSession(workerId, sessionId);
+    setActiveSession(workerId, sessionId);
+    return () => {
+      clearActiveSession(workerId, sessionId);
+      engine.closeSession(workerId, sessionId);
+    };
   }, [workerId, sessionId]);
   useEffect(() => {
     if (!isCompact && (session?.taskCount ?? 0) > 0) setPanel((p) => p ?? 'tasks');

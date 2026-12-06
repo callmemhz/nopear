@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AccessRequest, AdminMachine, AdminUser, AllowlistEntry, AllowlistRole } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
+import { PageContainer, PageHeader } from '../components/PageHeader';
 import { relativeTime } from '../lib/format';
 import { reportError } from './root';
 
@@ -247,19 +248,20 @@ export function AdminPage() {
   const isAdmin = !!access?.allowlistEnabled && access.role === 'admin';
   const ov = useAdminOverview(isAdmin);
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-5xl space-y-6 px-6 py-10">
-        <h1 className="text-xl font-semibold tracking-tight">管理后台</h1>
+    <div className="flex h-full flex-col">
+      <PageHeader mobileOnly title="管理后台" />
+      <PageContainer maxWidth="max-w-5xl" className="space-y-6">
+        <h1 className="hidden text-xl font-semibold tracking-tight md:block">管理后台</h1>
         {!access ? <p className="muted text-xs">加载中…</p> : !access.allowlistEnabled ? (
           <div className="card p-4 text-xs">登录白名单还没启用，所以没有管理员。到「设置」里启用白名单（会把你设为管理员）后再来。</div>
         ) : !isAdmin ? (
           <div className="card p-4 text-xs">只有管理员能访问管理后台。</div>
         ) : (
           <>
-            <nav className="flex gap-1 border-b border-line" aria-label="管理后台">
+            <nav className="no-scrollbar flex gap-1 overflow-x-auto border-b border-line" aria-label="管理后台">
               {TABS.map((t) => (
                 <button key={t.id} onClick={() => setTab(t.id)} aria-current={tab === t.id ? 'page' : undefined}
-                  className={`-mb-px border-b-2 px-3 py-2 text-sm ${tab === t.id ? 'border-ink font-medium text-ink' : 'border-transparent text-subtle hover:text-ink'}`}>
+                  className={`-mb-px shrink-0 border-b-2 px-3 py-2 text-sm ${tab === t.id ? 'border-ink font-medium text-ink' : 'border-transparent text-subtle hover:text-ink'}`}>
                   {t.label}
                   {t.id === 'requests' && !!ov.data?.pendingRequests && (
                     <span className="ml-1.5 rounded-full bg-amber-500 px-1.5 text-[11px] font-semibold text-white">{ov.data.pendingRequests}</span>
@@ -273,7 +275,7 @@ export function AdminPage() {
             {tab === 'machines' && <Machines />}
           </>
         )}
-      </div>
+      </PageContainer>
     </div>
   );
 }

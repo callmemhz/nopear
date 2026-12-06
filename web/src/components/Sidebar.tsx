@@ -2,40 +2,11 @@ import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { engine, useEngine } from '../engine';
 import { NO_PROJECT, SessionList, type SessionFilter } from './SessionList';
-import { QuickAdd } from './QuickAdd';
 import { Popover } from './Popover';
-import { ResponsiveModal } from './ResponsiveModal';
-import { Icon, type IconName } from './Icons';
+import { Icon } from './Icons';
 import { useResizable } from '../lib/useResizable';
+import { clearAllUnread, requestNotificationPermission, useNotificationSettings, useUnreadCount } from '../lib/notifications';
 import { pickProjectTarget } from '@nopear/core';
-import { useAdminOverview } from '../routes/admin';
-
-
-const row = 'flex h-10 md:h-8 w-full items-center gap-2.5 rounded-lg px-2 text-[14px] md:text-[13.5px] text-ink/85 transition-colors hover:bg-hover';
-const rowActive = 'bg-active text-ink';
-
-function NavRow({ to, icon, label, exact, badge, onNavigate }: {
-  to: '/board' | '/projects' | '/memory' | '/machines' | '/admin';
-  icon: IconName; label: string; exact?: boolean; badge?: number; onNavigate?: () => void;
-}) {
-  return (
-    <Link to={to} onClick={onNavigate} className={row} activeProps={{ className: rowActive }} activeOptions={exact ? { exact: true } : undefined}>
-      <Icon name={icon} size={16} className="text-subtle" />{label}
-      {!!badge && <span className="ml-auto rounded-full bg-amber-500 px-1.5 text-[11px] font-semibold leading-4 text-white" title={`${badge} 个待审批的加入申请`}>{badge}</span>}
-    </Link>
-  );
-}
-
-/** Admins only: the admin console, with the number of pending access requests. */
-function AdminNav({ onNavigate }: { onNavigate?: () => void }) {
-  const access = useEngine((s) => s.access);
-  return access?.allowlistEnabled && access.role === 'admin' ? <AdminNavRow onNavigate={onNavigate} /> : null;
-}
-/** Mounted for admins only, so nobody else ever polls the admin API. */
-function AdminNavRow({ onNavigate }: { onNavigate?: () => void }) {
-  const ov = useAdminOverview();
-  return <NavRow to="/admin" icon="shield" label="管理" badge={ov.data?.pendingRequests} onNavigate={onNavigate} />;
-}
 
 const FILTER_LABEL: Record<SessionFilter, string> = { all: '全部', starred: '星标', archived: '归档' };
 
@@ -108,7 +79,8 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
   const [filter, setFilter] = useState<SessionFilter>('all');
   const [project, setProject] = useState('');
   const [query, setQuery] = useState('');
-  const [quick, setQuick] = useState(false);
+  const unreadCount = useUnreadCount();
+  const { permission } = useNotificationSettings();
   const navigate = useNavigate();
   const params = useParams({ strict: false }) as { workerId?: string };
   const { width, handleProps } = useResizable({ storageKey: 'nopear.sidebarWidth', min: 200, max: 480, defaultWidth: 288 });
@@ -133,40 +105,27 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
           <div className="mx-auto h-full w-0.5 transition-colors group-hover:bg-line-strong group-active:bg-subtle" />
         </div>
       )}
-      <div className="flex items-center gap-2 px-3 pb-2 pt-3">
-        <Link to="/" onClick={onNavigate} className="flex min-w-0 flex-1 items-center gap-2 rounded-md" title="全部会话">
+      <div className="flex items-center gap-1 px-3 pb-2 pt-3">
+        <Link to="/" onClick={onNavigate} className="flex min-w-0 flex-1 items-center gap-2 rounded-md" title="NoPear">
           <img src="/favicon.svg" alt="" className="h-6 w-6 shrink-0" />
           <span className="truncate text-[14px] font-semibold">NoPear</span>
         </Link>
+        <button
+          type="button"
+          className="btn-icon h-8 w-8"
+          aria-label="新会话"
+          title="新会话"
+          onClick={() => { void navigate({ to: '/new', search: { workerId: undefined, projectId: undefined } }); onNavigate?.(); }}
+        >
+          <Icon name="plus" size={17} />
+        </button>
         {mobile && onNavigate && (
           <button type="button" className="btn-icon h-8 w-8" aria-label="关闭导航菜单" title="关闭导航菜单" onClick={onNavigate}>
             <Icon name="x" size={16} />
           </button>
         )}
       </div>
-      <nav className="space-y-px px-2" aria-label="主导航">
-        <button className={row} onClick={() => { void navigate({ to: '/new', search: { workerId: undefined, projectId: undefined } }); onNavigate?.(); }}><Icon name="plus" size={16} className="text-subtle" />新会话</button>
-        {mobile ? (
-          <button className={`${row} ${quick ? rowActive : ''}`} aria-expanded={quick} onClick={() => setQuick(true)}>
-            <Icon name="inbox" size={16} className="text-subtle" />快速记一条
-          </button>
-        ) : (
-          <Popover open={quick} onClose={() => setQuick(false)} className="left-0 w-[min(380px,calc(100vw-2rem))]"
-            trigger={
-              <button className={`${row} ${quick ? rowActive : ''}`} aria-expanded={quick} onClick={() => setQuick(!quick)}>
-                <Icon name="inbox" size={16} className="text-subtle" />快速记一条
-              </button>
-            }>
-            <QuickAdd autoFocus />
-          </Popover>
-        )}
-        <NavRow to="/board" icon="board" label="看板" onNavigate={onNavigate} />
-        <NavRow to="/projects" icon="folder" label="项目" onNavigate={onNavigate} />
-        <NavRow to="/memory" icon="book" label="记忆" exact onNavigate={onNavigate} />
-        <NavRow to="/machines" icon="server" label="机器" onNavigate={onNavigate} />
-        <AdminNav onNavigate={onNavigate} />
-      </nav>
-      <div className="flex items-center gap-1 px-2 pb-1 pt-3">
+      <div className="flex items-center gap-1 px-2 pb-1 pt-1">
         <label className="relative min-w-0 flex-1">
           <Icon name="search" size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
           <input className="input h-9 md:h-8 bg-transparent py-0 pl-8 text-[14px] md:text-[13px]" type="search" placeholder="搜索会话" aria-label="搜索会话"
@@ -174,6 +133,20 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
         </label>
         <FilterMenu filter={filter} setFilter={setFilter} project={project} setProject={setProject} />
       </div>
+      {unreadCount > 0 && (
+        <div data-testid="unread-bar" className="mx-2 mt-1 flex items-center gap-2 rounded-lg bg-accent-soft px-2.5 py-1.5 text-[11.5px]">
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+          <span className="min-w-0 flex-1 truncate font-medium text-ink">{unreadCount} 个已完成未读</span>
+          {permission === 'default' && (
+            <button type="button" className="shrink-0 text-accent hover:underline" onClick={() => void requestNotificationPermission()}>
+              开启通知
+            </button>
+          )}
+          <button type="button" className="shrink-0 text-subtle hover:text-ink hover:underline" onClick={clearAllUnread}>
+            全部已读
+          </button>
+        </div>
+      )}
       {filter !== 'all' && (
         <div className="px-4 pt-1 text-[11px] text-subtle">只看{FILTER_LABEL[filter]}</div>
       )}
@@ -181,11 +154,6 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
         <SessionList filter={filter} project={project} query={query} onNewInProject={newInProject} onSelect={onNavigate} />
       </div>
       <Account onNavigate={onNavigate} />
-      {mobile && quick && (
-        <ResponsiveModal title="快速记一条" zIndex="z-[60]" maxWidth="max-w-md" onClose={() => setQuick(false)}>
-          <QuickAdd autoFocus />
-        </ResponsiveModal>
-      )}
     </aside>
   );
 }

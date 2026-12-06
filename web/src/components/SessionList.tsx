@@ -1,8 +1,10 @@
 import { useCallback, useMemo, useState } from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import type { Session } from '@nopear/protocol';
+import { sessionKey } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { relativeTime } from '../lib/format';
+import { useUnreadMap, type UnreadEntry } from '../lib/notifications';
 import { filterSessions, groupSessions, loadCollapsed, saveCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, sessionPlaceLabel, UNGROUPED, type SessionActivity, type SessionFilter } from '@nopear/core';
 import { reportError } from '../routes/root';
 import { Icon } from './Icons';
@@ -49,7 +51,9 @@ export function useCollapsedGroups() {
 
 const actionBtn = 'grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-active hover:text-ink';
 
-function Row({ s, multi, showPlace, onSelect }: { s: Session; multi: boolean; showPlace: boolean; onSelect?: () => void }) {
+function Row({ s, multi, showPlace, unread, onSelect }: {
+  s: Session; multi: boolean; showPlace: boolean; unread?: UnreadEntry; onSelect?: () => void;
+}) {
   const params = useParams({ strict: false }) as { sessionId?: string; workerId?: string };
   const label = useEngine((st) => st.machines[s.workerId]?.label ?? s.workerId);
   const projects = useEngine((st) => st.projects);
@@ -68,7 +72,8 @@ function Row({ s, multi, showPlace, onSelect }: { s: Session; multi: boolean; sh
       onClick={onSelect}
       title={tip}
       aria-current={active ? 'page' : undefined}
-      className={`group/row relative flex h-10 md:h-8 items-center gap-2 rounded-lg px-2 text-[14px] md:text-[13.5px] transition-colors ${active ? 'bg-active text-ink' : 'text-ink/85 hover:bg-hover'}`}
+      data-unread={unread ? unread.kind : undefined}
+      className={`group/row relative flex h-10 md:h-8 items-center gap-2 rounded-lg px-2 text-[14px] md:text-[13.5px] transition-colors ${active ? 'bg-active text-ink' : unread ? 'text-ink hover:bg-hover' : 'text-ink/85 hover:bg-hover'}`}
     >
       <StatusDot status={s.status} taskCount={s.taskCount} />
       {s.runtime && s.runtime !== 'pi' && (
@@ -76,7 +81,7 @@ function Row({ s, multi, showPlace, onSelect }: { s: Session; multi: boolean; sh
           {s.runtime === 'claude' ? 'CC' : s.runtime === 'codex' ? 'CX' : s.runtime === 'agy' ? 'AGY' : 'GK'}
         </span>
       )}
-      <span className="min-w-0 flex-1 truncate">{s.title || '未命名会话'}</span>
+      <span className={`min-w-0 flex-1 truncate ${unread ? 'font-semibold' : ''}`}>{s.title || '未命名会话'}</span>
       {place && (showPlace || place.kind === 'dir') && (
         place.kind === 'project'
           ? <span className="chip max-w-24 truncate" title="项目">{place.text}</span>
@@ -84,6 +89,13 @@ function Row({ s, multi, showPlace, onSelect }: { s: Session; multi: boolean; sh
       )}
       {multi && <span className="max-w-16 shrink-0 truncate text-[11px] text-faint" title="机器">{label}</span>}
       {s.promptCount > 0 && <span className="chip bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">待答 {s.promptCount}</span>}
+      {unread && (
+        <span
+          className="h-2 w-2 shrink-0 rounded-full bg-accent group-focus-within/row:hidden group-hover/row:hidden"
+          title={unread.kind === 'session.error' ? '任务出错（未读）' : unread.kind === 'prompt' ? '需要确认（未读）' : '任务已完成（未读）'}
+          aria-label="未读"
+        />
+      )}
       {s.starred && <Icon name="star" size={12} className="fill-amber-400 text-amber-400 group-hover/row:hidden" />}
       <span className="shrink-0 text-[11px] text-faint group-focus-within/row:hidden group-hover/row:hidden">{relativeTime(s.lastActivityAt)}</span>
       <span className="hidden shrink-0 items-center group-focus-within/row:flex group-hover/row:flex">
@@ -101,14 +113,19 @@ function Row({ s, multi, showPlace, onSelect }: { s: Session; multi: boolean; sh
   );
 }
 
-function SectionHeader({ name, count, collapsed, onToggle, onNew }: {
-  name: string; count?: number; collapsed?: boolean; onToggle?: () => void; onNew?: () => void;
+function SectionHeader({ name, count, unreadCount = 0, collapsed, onToggle, onNew }: {
+  name: string; count?: number; unreadCount?: number; collapsed?: boolean; onToggle?: () => void; onNew?: () => void;
 }) {
   const label = (
     <>
       {onToggle && <Icon name="chevronRight" size={12} className={`transition-transform ${collapsed ? '' : 'rotate-90'}`} />}
       <span className="truncate">{name}</span>
       {count !== undefined && <span className="font-normal text-faint">{count}</span>}
+      {unreadCount > 0 && (
+        <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold leading-none text-white" title={`${unreadCount} 个未读`}>
+          {unreadCount}
+        </span>
+      )}
     </>
   );
   return (
@@ -136,6 +153,7 @@ export function SessionList({ filter, project = '', query = '', onNewInProject, 
   const sessions = useEngine((s) => s.sessions);
   const projects = useEngine((s) => s.projects);
   const multi = useEngine((s) => Object.keys(s.machines).length > 1);
+  const unread = useUnreadMap();
   const { collapsed, toggle } = useCollapsedGroups();
   const [limits, setLimits] = useState<Record<string, number>>({});
   const { pinned, groups } = useMemo(
@@ -150,7 +168,7 @@ export function SessionList({ filter, project = '', query = '', onNewInProject, 
       {pinned.length > 0 && (
         <section>
           <SectionHeader name="置顶" />
-          {pinned.map((s) => <Row key={s.workerId + s.id} s={s} multi={multi} showPlace onSelect={onSelect} />)}
+          {pinned.map((s) => <Row key={s.workerId + s.id} s={s} multi={multi} showPlace unread={unread[sessionKey(s.workerId, s.id)]} onSelect={onSelect} />)}
         </section>
       )}
       {groups.map((g) => {
@@ -160,12 +178,13 @@ export function SessionList({ filter, project = '', query = '', onNewInProject, 
         const limit = searching ? g.sessions.length : (limits[g.id] ?? GROUP_PAGE_SIZE);
         const visible = g.sessions.slice(0, limit);
         const remaining = g.sessions.length - visible.length;
+        const groupUnread = g.sessions.reduce((n, s) => n + (unread[sessionKey(s.workerId, s.id)] ? 1 : 0), 0);
         return (
           <section key={g.id} data-testid="session-group" data-group={g.id}>
-            <SectionHeader name={g.name} count={g.sessions.length} collapsed={shut} onToggle={() => toggle(g.id)} onNew={onNew} />
+            <SectionHeader name={g.name} count={g.sessions.length} unreadCount={shut ? groupUnread : 0} collapsed={shut} onToggle={() => toggle(g.id)} onNew={onNew} />
             {!shut && (
               <>
-                {visible.map((s) => <Row key={s.workerId + s.id} s={s} multi={multi} showPlace={false} onSelect={onSelect} />)}
+                {visible.map((s) => <Row key={s.workerId + s.id} s={s} multi={multi} showPlace={false} unread={unread[sessionKey(s.workerId, s.id)]} onSelect={onSelect} />)}
                 {remaining > 0 && (
                   <button
                     type="button"

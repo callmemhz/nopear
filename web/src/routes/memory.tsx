@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
 import type { MemoryScope } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
+import { PageHeader } from '../components/PageHeader';
 import { reportError } from './root';
 
 export function MemoryPage() {
@@ -26,19 +27,22 @@ export function MemoryPage() {
   };
   return (
     <div className="flex h-full flex-col">
-      <header className="panel flex items-center gap-3 border-b px-4 py-2">
-        <h1 className="text-sm font-semibold">记忆 · {label}</h1>
-        <div className="panel flex gap-1 rounded-md border p-0.5">
-          {(['global', 'project'] as const).map((s) => (
-            <button key={s} onClick={() => setScope(s)} className={`rounded px-2 py-0.5 text-xs ${scope === s ? 'bg-zinc-200 dark:bg-zinc-700' : 'muted'}`}>{s === 'global' ? '全局' : '默认项目'}</button>
-          ))}
-        </div>
-        <span className="muted truncate font-mono text-[11px]">{file?.path}{file && !file.exists ? '（尚未创建）' : ''}</span>
-        <div className="flex-1" />
-        <button className="btn-primary text-xs" disabled={!dirty || saving} onClick={() => void save()}>{saving ? '保存中…' : '保存'}</button>
-      </header>
-      {q.isError ? <p className="p-6 text-sm text-red-500">{String(q.error)}</p> : (
-        <textarea className="min-h-0 flex-1 resize-none bg-transparent p-6 font-mono text-[13px] leading-relaxed outline-none"
+      <PageHeader
+        title={`记忆 · ${label}`}
+        subtitle={file ? `${file.path}${!file.exists ? '（尚未创建）' : ''}` : undefined}
+        actions={
+          <div className="flex items-center gap-1.5">
+            <div className="panel flex gap-0.5 rounded-md border p-0.5">
+              {(['global', 'project'] as const).map((s) => (
+                <button key={s} onClick={() => setScope(s)} className={`rounded px-2 py-0.5 text-xs ${scope === s ? 'bg-zinc-200 dark:bg-zinc-700' : 'muted'}`}>{s === 'global' ? '全局' : '默认项目'}</button>
+              ))}
+            </div>
+            <button className="btn-primary text-xs" disabled={!dirty || saving} onClick={() => void save()}>{saving ? '保存中…' : '保存'}</button>
+          </div>
+        }
+      />
+      {q.isError ? <p className="p-4 md:p-6 text-sm text-red-500">{String(q.error)}</p> : (
+        <textarea className="safe-bottom min-h-0 flex-1 resize-none bg-transparent p-4 md:p-6 font-mono text-[16px] md:text-[13px] leading-relaxed outline-none"
           value={text[scope]} onChange={(e) => setText({ ...text, [scope]: e.target.value })} placeholder="# AGENTS.md —— 写给 agent 的长期指令" spellCheck={false} />
       )}
     </div>

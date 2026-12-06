@@ -34,46 +34,44 @@ export function DirPicker({ workerId, initialPath, onSelect, onClose }: {
 
   const cur = data?.path;
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 p-6 pt-[10vh]"
-      onMouseDown={(e) => { e.stopPropagation(); onClose(); }}>
-      <div className="card flex max-h-[70vh] w-full max-w-lg flex-col gap-2 p-4 shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold">选择工作目录</h3>
-          <label className="muted flex items-center gap-1 text-xs">
+    <ResponsiveModal onClose={onClose} title="选择工作目录" maxWidth="max-w-lg" zIndex="z-[70]">
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-0.5 font-mono text-xs">
+            {cur ? pathCrumbs(cur).map((c, i) => (
+              <span key={c.path} className="flex items-center">
+                {i > 1 && <span className="muted">/</span>}
+                <button className="rounded px-1 py-0.5 hover:bg-zinc-100 dark:hover:bg-zinc-800" onClick={() => go(c.path)} title={c.path}>{c.name}</button>
+              </span>
+            )) : <span className="muted">{path ?? '…'}</span>}
+          </div>
+          <label className="muted flex shrink-0 items-center gap-1 text-xs">
             <input type="checkbox" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} />显示隐藏目录
           </label>
-        </div>
-        <div className="flex flex-wrap items-center gap-0.5 font-mono text-xs">
-          {cur ? pathCrumbs(cur).map((c, i) => (
-            <span key={c.path} className="flex items-center">
-              {i > 1 && <span className="muted">/</span>}
-              <button className="rounded px-1 hover:bg-zinc-100 dark:hover:bg-zinc-800" onClick={() => go(c.path)} title={c.path}>{c.name}</button>
-            </span>
-          )) : <span className="muted">{path ?? '…'}</span>}
         </div>
         <div className="flex gap-2 text-xs">
           <button className="btn-ghost px-2 py-1 text-xs" disabled={!cur || cur === '/'} onClick={() => cur && go(parentDir(cur))}>↑ 上一级</button>
           <button className="btn-ghost px-2 py-1 text-xs" onClick={() => setReload((n) => n + 1)}>⟳ 刷新</button>
           {err && <button className="btn-ghost px-2 py-1 text-xs" onClick={() => go(undefined)}>回到默认目录</button>}
         </div>
-        <div className="min-h-32 flex-1 overflow-y-auto rounded border border-zinc-200 p-1 text-xs dark:border-zinc-800">
+        <div className="max-h-[45dvh] min-h-32 overflow-y-auto rounded border border-zinc-200 p-1 text-xs dark:border-zinc-800">
           {loading && <p className="muted p-2">加载中…</p>}
           {err && <p className="p-2 text-red-600">{err}</p>}
           {!loading && !err && data?.entries.length === 0 && <p className="muted p-2">（没有子目录）</p>}
           {!loading && data?.entries.map((e) => (
-            <button key={e.name} className="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+            <button key={e.name} className="flex w-full items-center gap-2 rounded px-2 py-2 md:py-1 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
               onClick={() => cur && go(joinDir(cur, e.name))}>
               <span>📁</span><span className="min-w-0 flex-1 truncate font-mono">{e.name}</span>
             </button>
           ))}
           {data?.truncated && <p className="muted p-2">（仅显示前 500 项）</p>}
         </div>
-        <div className="flex justify-end gap-2">
+        <div className="flex justify-end gap-2 pt-1">
           <button className="btn-ghost" onClick={onClose}>取消</button>
           <button className="btn-primary" disabled={!cur || !!err} onClick={() => cur && onSelect(cur)}>选择此目录</button>
         </div>
       </div>
-    </div>
+    </ResponsiveModal>
   );
 }
 

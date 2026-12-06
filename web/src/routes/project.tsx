@@ -4,6 +4,7 @@ import { groupBoard } from '@nopear/core';
 import type { Card, Project } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { StatusDot } from '../components/SessionList';
+import { PageContainer, PageHeader } from '../components/PageHeader';
 import { relativeTime } from '../lib/format';
 import { MemoryEditor } from './global-memory';
 import { reportError } from './root';
@@ -56,9 +57,9 @@ function ProjectForm({ project }: { project: Project }) {
         <div className="space-y-1.5">
           {list.length === 0 && <p className="muted text-xs">还没有机器。</p>}
           {list.map((m) => (
-            <label key={m.workerId} className="flex items-center gap-2 text-xs">
-              <span className="w-32 shrink-0 truncate">{m.label || m.workerId}</span>
-              <input className="input h-7 py-0 font-mono text-xs" placeholder="/abs/path（留空 = 该机器无路径）" value={paths[m.workerId] ?? ''}
+            <label key={m.workerId} className="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:gap-2">
+              <span className="truncate sm:w-32 sm:shrink-0">{m.label || m.workerId}</span>
+              <input className="input h-9 sm:h-7 py-0 font-mono text-xs" placeholder="/abs/path（留空 = 该机器无路径）" value={paths[m.workerId] ?? ''}
                 onChange={(e) => setPaths({ ...paths, [m.workerId]: e.target.value })} />
             </label>
           ))}
@@ -100,9 +101,15 @@ export function ProjectPage() {
     [STATE_LABEL.done, board.done],
   ];
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-4xl space-y-6 px-6 py-8">
-        <div className="flex items-center gap-2">
+    <div className="flex h-full flex-col">
+      <PageHeader
+        mobileOnly
+        title={project.name}
+        leading={<Link to="/projects" className="muted shrink-0 text-xs hover:underline">项目 /</Link>}
+        actions={<button className="btn-danger text-xs" onClick={remove}>删除</button>}
+      />
+      <PageContainer className="space-y-6">
+        <div className="hidden items-center gap-2 md:flex">
           <Link to="/projects" className="muted text-xs hover:underline">项目</Link><span className="muted">/</span>
           <h1 className="min-w-0 flex-1 truncate text-lg font-semibold">{project.name}</h1>
           <button className="btn-danger text-xs" onClick={remove}>删除项目</button>
@@ -142,7 +149,7 @@ export function ProjectPage() {
             ))}
           </div>
         </section>
-      </div>
+      </PageContainer>
     </div>
   );
 }

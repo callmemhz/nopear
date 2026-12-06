@@ -6,6 +6,7 @@ import { ModelPicker } from '../components/ModelPicker';
 import { AttachmentChips, AttachmentPicker } from '../components/Composer';
 import { DirPicker } from '../components/DirPicker';
 import { Icon, Spinner } from '../components/Icons';
+import { PageHeader } from '../components/PageHeader';
 import { usePasteAttachments } from '../lib/usePasteAttachments';
 
 const ghostSelect = 'h-6 max-w-44 cursor-pointer truncate rounded-md bg-transparent px-1.5 text-[12px] text-ink/80 outline-none hover:bg-hover hover:text-ink';
@@ -124,9 +125,7 @@ export function NewSessionPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="panel flex h-12 shrink-0 items-center gap-2.5 border-b px-4">
-        <span className="text-[14px] font-medium">新会话</span>
-      </header>
+      <PageHeader title="新会话" />
 
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center">
         {online.length === 0 ? (
@@ -144,7 +143,7 @@ export function NewSessionPage() {
       </div>
 
       {online.length > 0 && (
-        <div className="px-4 pb-4 pt-1">
+        <div className="px-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-1 md:px-4 md:pb-4">
           <div
             data-testid="attach-drop"
             data-dragging={attach.dragging}
@@ -190,11 +189,11 @@ export function NewSessionPage() {
                 {projectList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
 
-              <span className="text-faint">·</span>
+              <span className="hidden text-faint sm:inline">·</span>
 
-              <div className="flex min-w-0 flex-1 items-center gap-1">
+              <div className="flex min-w-0 basis-full items-center gap-1 sm:basis-auto sm:flex-1">
                 <input
-                  className="min-w-0 flex-1 bg-transparent font-mono text-[11.5px] text-subtle outline-none placeholder:text-faint hover:text-ink focus:text-ink"
+                  className="min-w-0 flex-1 bg-transparent font-mono text-[12px] md:text-[11.5px] text-subtle outline-none placeholder:text-faint hover:text-ink focus:text-ink"
                   aria-label="工作目录"
                   title="工作目录（可手输或点击右侧浏览）"
                   value={cwd}
@@ -203,7 +202,7 @@ export function NewSessionPage() {
                 />
                 <button
                   type="button"
-                  className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-faint hover:bg-hover hover:text-ink"
+                  className="grid h-7 w-7 md:h-6 md:w-6 shrink-0 place-items-center rounded-md text-faint hover:bg-hover hover:text-ink"
                   title="浏览目录"
                   aria-label="浏览目录"
                   onClick={() => setBrowsingDir(true)}
@@ -234,17 +233,17 @@ export function NewSessionPage() {
                   void submit();
                 }
               }}
-              className="block max-h-[40vh] w-full resize-none bg-transparent px-4 pt-3.5 text-[15px] leading-relaxed outline-none placeholder:text-faint disabled:opacity-50"
+              className="block max-h-[36dvh] md:max-h-[40vh] w-full resize-none bg-transparent px-3.5 pt-3 md:px-4 md:pt-3.5 text-[16px] md:text-[15px] leading-relaxed outline-none placeholder:text-faint disabled:opacity-50"
             />
 
             {err && <p className="px-4 pt-1 text-xs text-red-600">{err}</p>}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2.5 pt-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-1">
+            <div className="flex items-end justify-between gap-2 px-2 pb-2 pt-2 md:px-2.5 md:pb-2.5">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                 <AttachmentPicker compact busy={attach.busy} onFiles={attach.addFiles} />
                 {runtimes && runtimes.length > 0 && (
                   <select
-                    className="h-7 max-w-44 cursor-pointer truncate rounded-md bg-transparent px-1.5 text-[12.5px] text-subtle outline-none hover:bg-hover hover:text-ink"
+                    className="h-8 md:h-7 max-w-[132px] sm:max-w-44 cursor-pointer truncate rounded-md bg-transparent px-1.5 text-[12.5px] text-subtle outline-none hover:bg-hover hover:text-ink"
                     aria-label="引擎"
                     title="Agent 引擎"
                     value={runtime}
@@ -271,7 +270,7 @@ export function NewSessionPage() {
 
               <button
                 type="button"
-                className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-accent text-white transition-opacity hover:opacity-90 disabled:opacity-30"
+                className="grid h-9 w-9 md:h-8 md:w-8 shrink-0 place-items-center rounded-full bg-accent text-white transition-opacity hover:opacity-90 disabled:opacity-30"
                 disabled={!canSend}
                 title="发送"
                 aria-label="发送"

@@ -1,8 +1,14 @@
 import { useState } from 'react';
+import { Link } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AllowlistRole } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
+import { Icon, type IconName } from '../components/Icons';
+import { PageContainer, PageHeader } from '../components/PageHeader';
+import { QuickAdd } from '../components/QuickAdd';
 import { relativeTime } from '../lib/format';
+import { requestNotificationPermission, setBrowserNotifyEnabled, useNotificationSettings } from '../lib/notifications';
+import { useAdminOverview } from './admin';
 import { reportError } from './root';
 
 /** MCP client config example for a personal API token (Claude Code / Cursor …). */
@@ -26,12 +32,12 @@ function E2eToggle() {
     try { await engine.setE2e(on); } catch (e) { reportError(e); } finally { setBusy(false); }
   };
   return (
-    <section className="card flex items-center gap-4 p-4">
+    <section className="card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-4">
       <div className="flex-1">
         <div className="text-sm font-medium">端到端加密（E2E）</div>
         <p className="muted mt-1 text-xs">开启后客户端与机器之间的数据面帧全部加密，诚实的 SaaS 只见密文；跨机器会话类工具仅在关闭时可用。注意此开关由 SaaS 下发，被攻破的 SaaS 可将机器切回明文；需要硬保证请在该机器的 worker 设 NOPEAR_E2E=required。</p>
       </div>
-      <label className="flex items-center gap-2 text-sm">
+      <label className="flex shrink-0 items-center gap-2 text-sm">
         <input type="checkbox" checked={settings?.e2e ?? false} disabled={!settings || busy} onChange={() => void toggle()} />
         {settings ? (settings.e2e ? '已开启' : '已关闭') : '加载中…'}
       </label>
@@ -57,12 +63,12 @@ function AutoCompact() {
   const kTokens = (v: string) => Number(v) * 1000;
   return (
     <section className="card space-y-3 p-4">
-      <div className="flex items-center gap-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
         <div className="flex-1">
           <div className="text-sm font-medium">自动压缩上下文</div>
           <p className="muted mt-1 text-xs">会话上下文涨到阈值时，把较早的内容压成摘要，避免超过模型上限导致整轮请求被拒。压缩有损，完整历史仍保留在会话里。</p>
         </div>
-        <label className="flex items-center gap-2 text-sm">
+        <label className="flex shrink-0 items-center gap-2 text-sm">
           <input type="checkbox" checked={ac?.enabled ?? true} disabled={!ac || busy} onChange={() => void save({ enabled: !ac?.enabled })} />
           {ac ? (ac.enabled ? '已开启' : '已关闭') : '加载中…'}
         </label>
@@ -135,11 +141,11 @@ function ApiTokens() {
         {tokens.isError && <p className="text-xs text-red-500">{String(tokens.error)}</p>}
         {tokens.data?.length === 0 && <p className="muted text-xs">还没有 token。</p>}
         {tokens.data?.map((t) => (
-          <div key={t.id} className="card flex items-center gap-3 px-3 py-2 text-xs">
+          <div key={t.id} className="card flex flex-wrap items-center gap-2 px-3 py-2 text-xs sm:flex-nowrap sm:gap-3">
             <span className="min-w-0 flex-1 truncate font-medium">{t.label}</span>
-            <span className="muted">创建于 {relativeTime(t.createdAt)}</span>
-            <span className="muted">{t.lastUsedAt ? `最近使用 ${relativeTime(t.lastUsedAt)}` : '从未使用'}</span>
-            <button className="btn-danger px-2 py-0.5 text-xs" onClick={() => void remove(t.id, t.label)}>删除</button>
+            <span className="muted shrink-0">创建于 {relativeTime(t.createdAt)}</span>
+            <span className="muted shrink-0">{t.lastUsedAt ? `最近使用 ${relativeTime(t.lastUsedAt)}` : '从未使用'}</span>
+            <button className="btn-danger shrink-0 px-2 py-0.5 text-xs" onClick={() => void remove(t.id, t.label)}>删除</button>
           </div>
         ))}
       </div>
@@ -186,16 +192,129 @@ function MembersOpenMode() {
   );
 }
 
+function BrowserNotifications() {
+  const { notifyEnabled, permission } = useNotificationSettings();
+  const [busy, setBusy] = useState(false);
+
+  const onToggle = async () => {
+    if (permission === 'unsupported') return;
+    if (permission !== 'granted') {
+      setBusy(true);
+      try { await requestNotificationPermission(); } finally { setBusy(false); }
+      return;
+    }
+    setBrowserNotifyEnabled(!notifyEnabled);
+  };
+
+  const active = permission === 'granted' && notifyEnabled;
+  const statusText =
+    permission === 'unsupported' ? '当前浏览器不支持'
+      : permission === 'denied' ? '已被浏览器拦截'
+        : active ? '已开启' : '未开启';
+
+  return (
+    <section className="card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-4">
+      <div className="flex-1">
+        <div className="text-sm font-medium">浏览器桌面通知</div>
+        <p className="muted mt-1 text-xs">
+          任务完成、出错或需要确认时，若你不在该会话页面，通过浏览器系统通知提醒你；点击通知可直接跳回对应会话。
+          {permission === 'denied' && '（当前已被浏览器拦截，请在地址栏左侧站点权限中允许通知。）'}
+        </p>
+      </div>
+      {permission === 'default' ? (
+        <button type="button" className="btn-primary shrink-0 text-xs" disabled={busy} onClick={() => void onToggle()}>
+          {busy ? '请求权限中…' : '开启桌面通知'}
+        </button>
+      ) : (
+        <label className="flex shrink-0 items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={active}
+            disabled={permission === 'unsupported' || permission === 'denied' || busy}
+            onChange={() => void onToggle()}
+          />
+          {statusText}
+        </label>
+      )}
+    </section>
+  );
+}
+
+function WorkspaceTile({ to, icon, label, hint, badge }: {
+  to: '/board' | '/projects' | '/memory' | '/machines' | '/admin';
+  icon: IconName; label: string; hint: string; badge?: number;
+}) {
+  return (
+    <Link to={to} className="card flex items-center gap-3 p-3.5 transition-colors hover:bg-hover">
+      <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-side text-subtle">
+        <Icon name={icon} size={18} />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5 text-sm font-medium">
+          <span>{label}</span>
+          {!!badge && <span className="rounded-full bg-amber-500 px-1.5 text-[11px] font-semibold leading-4 text-white">{badge}</span>}
+        </div>
+        <div className="muted truncate text-xs">{hint}</div>
+      </div>
+      <Icon name="chevronRight" size={15} className="text-faint" />
+    </Link>
+  );
+}
+
+function AdminWorkspaceTile() {
+  const ov = useAdminOverview();
+  return <WorkspaceTile to="/admin" icon="shield" label="管理后台" hint="白名单、加入申请与机器管理" badge={ov.data?.pendingRequests} />;
+}
+
+function WorkspaceSection() {
+  const machines = useEngine((s) => s.machines);
+  const conn = useEngine((s) => s.machineConn);
+  const projects = useEngine((s) => s.projects);
+  const access = useEngine((s) => s.access);
+  const [quickOpen, setQuickOpen] = useState(false);
+
+  const allMachines = Object.values(machines);
+  const online = allMachines.filter((m) => m.online && conn[m.workerId] !== 'offline').length;
+  const projectCount = Object.keys(projects).length;
+  const isAdmin = !!access?.allowlistEnabled && access.role === 'admin';
+
+  return (
+    <section className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-semibold">工作区</h2>
+        <button type="button" className="btn-ghost text-xs" onClick={() => setQuickOpen((v) => !v)}>
+          <Icon name="inbox" size={14} />{quickOpen ? '收起快速记一条' : '快速记一条'}
+        </button>
+      </div>
+      {quickOpen && (
+        <div className="card p-3">
+          <QuickAdd autoFocus />
+        </div>
+      )}
+      <div className="grid gap-2 sm:grid-cols-2">
+        <WorkspaceTile to="/board" icon="board" label="看板" hint="管理待办卡片并派发给机器" />
+        <WorkspaceTile to="/projects" icon="folder" label="项目" hint={projectCount ? `共 ${projectCount} 个项目` : '跨机器项目与路径配置'} />
+        <WorkspaceTile to="/memory" icon="book" label="记忆" hint="全局记忆与机器 AGENTS.md" />
+        <WorkspaceTile to="/machines" icon="server" label="机器" hint={`${online} / ${allMachines.length} 台在线`} />
+        {isAdmin && <AdminWorkspaceTile />}
+      </div>
+    </section>
+  );
+}
+
 export function SettingsPage() {
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-4xl space-y-8 px-6 py-10">
-        <h1 className="text-xl font-semibold tracking-tight">设置</h1>
+    <div className="flex h-full flex-col">
+      <PageHeader mobileOnly title="设置" />
+      <PageContainer className="space-y-6 md:space-y-8">
+        <h1 className="hidden text-xl font-semibold tracking-tight md:block">设置</h1>
+        <WorkspaceSection />
+        <BrowserNotifications />
         <E2eToggle />
         <AutoCompact />
         <Members />
         <ApiTokens />
-      </div>
+      </PageContainer>
     </div>
   );
 }

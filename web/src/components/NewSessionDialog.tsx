@@ -80,15 +80,21 @@ export function NewSessionDialog({ onClose, initial }: { onClose: () => void; in
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex items-start justify-center bg-black/30 p-6 pt-[12vh] backdrop-blur-sm" onMouseDown={onClose}>
-      <div data-testid="attach-drop" data-dragging={attach.dragging} {...(online.length ? attach.dropProps : {})}
-        className={`card w-full max-w-xl space-y-3 p-5 shadow-2xl ${attach.dragging ? 'ring-2 ring-sky-400/60' : ''}`} onMouseDown={(e) => e.stopPropagation()}>
-        <h2 className="text-[15px] font-semibold">新建会话</h2>
+    <ResponsiveModal
+      onClose={onClose}
+      title="新建会话"
+      maxWidth="max-w-xl"
+      zIndex="z-[60]"
+      testId="attach-drop"
+      containerProps={{ 'data-dragging': attach.dragging, ...(online.length ? attach.dropProps : {}) } as React.HTMLAttributes<HTMLDivElement>}
+      containerClassName={attach.dragging ? 'ring-2 ring-sky-400/60' : ''}
+    >
+      <div className="space-y-3">
         {online.length === 0 ? (
           <p className="muted text-sm">没有在线的机器。先在「机器」页认领一台并让它的 worker 在线。</p>
         ) : (
           <>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <label className="space-y-1 text-xs"><span className="muted">机器</span>
                 <select className="input" value={workerId} onChange={(e) => setWorkerId(e.target.value)}>
                   {online.map((m) => <option key={m.workerId} value={m.workerId}>{m.label || m.workerId}</option>)}
@@ -137,7 +143,7 @@ export function NewSessionDialog({ onClose, initial }: { onClose: () => void; in
             />
             <AttachmentChips items={attachments} onRemove={(i) => setAttachments((prev) => prev.filter((_, j) => j !== i))} />
             {err && <p className="text-sm text-red-600">{err}</p>}
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between pt-1">
               <AttachmentPicker busy={attach.busy} onFiles={attach.addFiles} />
               <div className="flex gap-2">
                 <button className="btn-ghost" onClick={onClose}>取消</button>
@@ -147,6 +153,6 @@ export function NewSessionDialog({ onClose, initial }: { onClose: () => void; in
           </>
         )}
       </div>
-    </div>
+    </ResponsiveModal>
   );
 }

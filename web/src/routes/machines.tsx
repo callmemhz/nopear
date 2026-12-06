@@ -4,6 +4,7 @@ import type { InstallCodeResult, Machine } from '@nopear/protocol';
 import { machineUpdateView, type UpdateTone } from '@nopear/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { engine, saasClient, useEngine } from '../engine';
+import { PageContainer, PageHeader } from '../components/PageHeader';
 import { relativeTime } from '../lib/format';
 import { reportError } from './root';
 import { isForeignSaas, parseClaimLink } from '../lib/claimLink';
@@ -21,8 +22,8 @@ function AddMachine({ onClose }: { onClose: () => void }) {
   const copy = (text: string) => { navigator.clipboard.writeText(text).then(() => setCopied(true), reportError); };
   return (
     <div className="card mt-4 space-y-2 p-3 text-xs">
-      <div className="flex gap-2">
-        <input className="input text-xs" placeholder="机器名称（可选）" value={label} onChange={(e) => setLabel(e.target.value)} />
+      <div className="flex flex-wrap gap-2">
+        <input className="input min-w-0 flex-1 text-xs" placeholder="机器名称（可选）" value={label} onChange={(e) => setLabel(e.target.value)} />
         <button className="btn-primary shrink-0 text-xs" disabled={busy} onClick={() => void generate()}>{result ? '重新生成' : '生成安装命令'}</button>
         <button className="btn-ghost shrink-0 text-xs" onClick={onClose}>关闭</button>
       </div>
@@ -91,20 +92,26 @@ export function MachinesPage() {
   };
   const list = Object.values(machines).sort((a, b) => a.label.localeCompare(b.label));
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-4xl space-y-8 px-6 py-10">
+    <div className="flex h-full flex-col">
+      <PageHeader
+        mobileOnly
+        title="机器"
+        actions={<button className="btn-primary text-xs" onClick={() => setAdding(!adding)}>＋ 添加机器</button>}
+      />
+      <PageContainer className="space-y-6 md:space-y-8">
         <section>
-          <div className="flex items-center gap-3">
+          <div className="hidden items-center gap-3 md:flex">
             <div className="flex-1">
               <h1 className="text-xl font-semibold tracking-tight">机器</h1>
               <p className="muted mt-1 text-sm">每台机器运行一个 worker，经 SaaS 中转（可在设置里开启端到端加密）。</p>
             </div>
             <button className="btn-primary shrink-0" onClick={() => setAdding(!adding)}>＋ 添加机器</button>
           </div>
+          <p className="muted text-xs md:hidden">每台机器运行一个 worker，经 SaaS 中转（可在设置里开启端到端加密）。</p>
           {adding && <AddMachine onClose={() => setAdding(false)} />}
-          <div className="card mt-4 flex gap-2 p-3">
-            <input className="input font-mono text-xs" placeholder="粘贴 worker 终端打印的认领链接（…/claim?w=…&t=…）" value={link} onChange={(e) => setLink(e.target.value)} />
-            <button className="btn-primary shrink-0" disabled={!link.trim()} onClick={() => void claim()}>认领</button>
+          <div className="card mt-4 flex flex-col gap-2 p-3 sm:flex-row">
+            <input className="input min-w-0 flex-1 font-mono text-xs" placeholder="粘贴 worker 终端打印的认领链接（…/claim?w=…&t=…）" value={link} onChange={(e) => setLink(e.target.value)} />
+            <button className="btn-primary shrink-0 justify-center" disabled={!link.trim()} onClick={() => void claim()}>认领</button>
           </div>
           <div className="mt-4 space-y-2">
             {list.length === 0 && <p className="muted text-sm">还没有认领任何机器。</p>}
@@ -112,23 +119,27 @@ export function MachinesPage() {
               const online = m.online && conn[m.workerId] !== 'offline';
               const edit = editing[m.workerId];
               return (
-                <div key={m.workerId} className="card flex items-center gap-3 p-3 text-sm">
-                  <span className={`h-2 w-2 rounded-full ${online ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-600'}`} />
-                  <div className="min-w-0 flex-1">
-                    {edit !== undefined ? (
-                      <input className="input h-7 max-w-xs py-0" autoFocus value={edit}
-                        onChange={(e) => setEditing({ ...editing, [m.workerId]: e.target.value })}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') setEditing({});
-                          if (e.key === 'Enter') { engine.renameMachine(m.workerId, edit.trim()).catch(reportError); setEditing({}); }
-                        }} />
-                    ) : <div className="font-medium">{m.label || m.workerId}</div>}
-                    <div className="muted font-mono text-[11px]">{m.workerId} · v{m.version || '?'}{m.update?.build ? `（${m.update.build}）` : ''} · {online ? '在线' : m.lastSeenAt ? `离线（${relativeTime(m.lastSeenAt)}）` : '离线'}</div>
-                    <UpdateLine m={m} />
+                <div key={m.workerId} className="card flex flex-col gap-2 p-3 text-sm sm:flex-row sm:items-center sm:gap-3">
+                  <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center">
+                    <span className={`mt-1.5 sm:mt-0 h-2 w-2 shrink-0 rounded-full ${online ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-600'}`} />
+                    <div className="min-w-0 flex-1">
+                      {edit !== undefined ? (
+                        <input className="input h-8 sm:h-7 max-w-xs py-0" autoFocus value={edit}
+                          onChange={(e) => setEditing({ ...editing, [m.workerId]: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') setEditing({});
+                            if (e.key === 'Enter') { engine.renameMachine(m.workerId, edit.trim()).catch(reportError); setEditing({}); }
+                          }} />
+                      ) : <div className="truncate font-medium">{m.label || m.workerId}</div>}
+                      <div className="muted break-all font-mono text-[11px]">{m.workerId} · v{m.version || '?'}{m.update?.build ? `（${m.update.build}）` : ''} · {online ? '在线' : m.lastSeenAt ? `离线（${relativeTime(m.lastSeenAt)}）` : '离线'}</div>
+                      <UpdateLine m={m} />
+                    </div>
                   </div>
-                  <Link to="/memory/$workerId" params={{ workerId: m.workerId }} className="btn-ghost text-xs" title="编辑这台机器的 AGENTS.md 记忆">机器记忆</Link>
-                  <button className="btn-ghost text-xs" onClick={() => setEditing({ [m.workerId]: m.label })}>重命名</button>
-                  <button className="btn-danger text-xs" onClick={() => { if (confirm(`解绑「${m.label || m.workerId}」？worker 会回到未认领状态。`)) engine.removeMachine(m.workerId).catch(reportError); }}>解绑</button>
+                  <div className="flex flex-wrap items-center gap-1 border-t border-line/60 pt-2 sm:border-0 sm:pt-0">
+                    <Link to="/memory/$workerId" params={{ workerId: m.workerId }} className="btn-ghost text-xs" title="编辑这台机器的 AGENTS.md 记忆">机器记忆</Link>
+                    <button className="btn-ghost text-xs" onClick={() => setEditing({ [m.workerId]: m.label })}>重命名</button>
+                    <button className="btn-danger text-xs" onClick={() => { if (confirm(`解绑「${m.label || m.workerId}」？worker 会回到未认领状态。`)) engine.removeMachine(m.workerId).catch(reportError); }}>解绑</button>
+                  </div>
                 </div>
               );
             })}
@@ -140,12 +151,12 @@ export function MachinesPage() {
           <div className="mt-3 space-y-1.5">
             {clients.isLoading && <p className="muted text-xs">加载中…</p>}
             {clients.data?.clients.map((c) => (
-              <div key={c.clientPub} className="card flex items-center gap-3 px-3 py-2 text-xs">
+              <div key={c.clientPub} className="card flex flex-wrap items-center gap-2 px-3 py-2 text-xs sm:flex-nowrap sm:gap-3">
                 <span className="font-medium">{c.label}</span>
                 {c.clientPub === myPub && <span className="chip">当前</span>}
                 <span className="muted min-w-0 flex-1 truncate font-mono">{c.clientPub}</span>
-                <span className="muted">{relativeTime(c.createdAt)}</span>
-                <button className="btn-danger px-2 py-0.5 text-xs" onClick={async () => {
+                <span className="muted shrink-0">{relativeTime(c.createdAt)}</span>
+                <button className="btn-danger shrink-0 px-2 py-0.5 text-xs" onClick={async () => {
                   if (!confirm(c.clientPub === myPub ? '吊销当前浏览器？之后需要重新登录。' : `吊销「${c.label}」？`)) return;
                   try { await saasClient().deleteClient(c.clientPub); await qc.invalidateQueries({ queryKey: ['clients'] }); } catch (e) { reportError(e); }
                 }}>吊销</button>
@@ -153,7 +164,7 @@ export function MachinesPage() {
             ))}
           </div>
         </section>
-      </div>
+      </PageContainer>
     </div>
   );
 }

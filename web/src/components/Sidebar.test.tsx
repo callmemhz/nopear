@@ -76,8 +76,9 @@ describe('Sidebar', () => {
     expect(rowTitles()).toEqual(['Pinned one', 'Loose chat', 'Beta work', 'Alpha new', 'Alpha old']);
   });
 
-  it('nav, account and machines summary', () => {
-    for (const label of ['新会话', '快速记一条', '看板', '项目', '记忆', '机器']) expect(el.querySelector('nav')!.textContent).toContain(label);
+  it('minimal header new-session icon button, account and machines summary', () => {
+    expect(el.querySelector('button[aria-label="新会话"]')).not.toBeNull();
+    expect(el.querySelector('nav')).toBeNull();
     expect(el.textContent).toContain('sue.max@example.com');
     expect(el.textContent).toContain('SM');
     expect(el.textContent).toContain('1 台在线');
