@@ -1,9 +1,27 @@
 import { memo, useState } from 'react';
+import type { Block } from '@nopear/protocol';
 import { isLongText, noticeView, type NoticeTone, type NoticeView, type ViewItem } from '@nopear/core';
 import { Markdown } from './Markdown';
 import { BlobImage } from './BlobImage';
 import { ImageGroup, ViewableImage } from './ImageViewer';
 import { Icon } from './Icons';
+
+type ImageBlock = Extract<Block, { type: 'image' }>;
+
+function groupBlocks(blocks: Block[]): Array<{ kind: 'block'; block: Block; i: number } | { kind: 'images'; blocks: Array<{ block: ImageBlock; i: number }> }> {
+  const out: Array<{ kind: 'block'; block: Block; i: number } | { kind: 'images'; blocks: Array<{ block: ImageBlock; i: number }> }> = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i]!;
+    if (b.type === 'image') {
+      const prev = out[out.length - 1];
+      if (prev && prev.kind === 'images') prev.blocks.push({ block: b, i });
+      else out.push({ kind: 'images', blocks: [{ block: b, i }] });
+    } else {
+      out.push({ kind: 'block', block: b, i });
+    }
+  }
+  return out;
+}
 
 export interface MessageActions {
   onRewind?: (messageId: string) => void;
@@ -27,9 +45,23 @@ function UserBubble({ item, workerId }: { item: ViewItem; workerId: string }) {
       <div data-testid="user-text" data-collapsed={collapsed}
         className={`whitespace-pre-wrap break-words ${collapsed ? 'max-h-[21rem] overflow-hidden [mask-image:linear-gradient(to_bottom,black_75%,transparent)]' : ''}`}>
         <ImageGroup>
-          {m.blocks.map((b, i) => b.type === 'text' ? <span key={i}>{b.text}</span>
-            : b.type === 'image' ? (b.blob.startsWith('data:') ? <ViewableImage key={i} src={b.blob} className="mt-1 max-h-48 rounded-lg" /> : <BlobImage key={i} workerId={workerId} hash={b.blob} mediaType={b.mediaType} />)
-            : null)}
+          {groupBlocks(m.blocks).map((g) => {
+            if (g.kind === 'images') {
+              const renderImg = (b: ImageBlock, idx: number) => b.blob.startsWith('data:')
+                ? <ViewableImage key={idx} src={b.blob} className="max-h-48 rounded-lg" />
+                : <BlobImage key={idx} workerId={workerId} hash={b.blob} mediaType={b.mediaType} />;
+              if (g.blocks.length === 1) {
+                const only = g.blocks[0]!;
+                return <div key={only.i} className="mt-1">{renderImg(only.block, only.i)}</div>;
+              }
+              return (
+                <div key={g.blocks[0]!.i} className="mt-1.5 flex flex-wrap items-start gap-2 [&_img]:max-h-48 [&_img]:w-auto">
+                  {g.blocks.map(({ block, i }) => renderImg(block, i))}
+                </div>
+              );
+            }
+            return g.block.type === 'text' ? <span key={g.i}>{g.block.text}</span> : null;
+          })}
         </ImageGroup>
       </div>
       {long && (
@@ -104,9 +136,23 @@ export const MessageItem = memo(function MessageItem({ item, workerId, actions }
   return (
     <div className="muted my-3 rounded-xl border border-dashed panel px-3.5 py-2.5 text-[13px]">
       <ImageGroup>
-        {m.blocks.map((b, i) => b.type === 'text' ? (b.text ? <Markdown key={i} text={b.text} /> : null)
-          : b.type === 'image' ? (b.blob.startsWith('data:') ? <ViewableImage key={i} src={b.blob} className="max-h-80 rounded-lg border panel" /> : <BlobImage key={i} workerId={workerId} hash={b.blob} mediaType={b.mediaType} />)
-          : null)}
+        {groupBlocks(m.blocks).map((g) => {
+          if (g.kind === 'images') {
+            const renderImg = (b: ImageBlock, idx: number) => b.blob.startsWith('data:')
+              ? <ViewableImage key={idx} src={b.blob} className="max-h-80 rounded-lg border panel" />
+              : <BlobImage key={idx} workerId={workerId} hash={b.blob} mediaType={b.mediaType} />;
+            if (g.blocks.length === 1) {
+              const only = g.blocks[0]!;
+              return renderImg(only.block, only.i);
+            }
+            return (
+              <div key={g.blocks[0]!.i} className="mt-2 flex flex-wrap items-start gap-2.5 [&_img]:max-h-60 [&_img]:w-auto">
+                {g.blocks.map(({ block, i }) => renderImg(block, i))}
+              </div>
+            );
+          }
+          return g.block.type === 'text' && g.block.text ? <Markdown key={g.i} text={g.block.text} /> : null;
+        })}
       </ImageGroup>
     </div>
   );

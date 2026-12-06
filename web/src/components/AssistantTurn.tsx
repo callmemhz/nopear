@@ -62,6 +62,29 @@ const ImageSeg = memo(function ImageSeg({ block, workerId }: { block: ImageBlock
     : <BlobImage workerId={workerId} hash={block.blob} mediaType={block.mediaType} />;
 });
 
+type ImageSegItem = Extract<Segment, { kind: 'image' }>;
+type RenderItem =
+  | { kind: 'seg'; seg: Segment; idx: number }
+  | { kind: 'image_row'; items: ImageSegItem[] };
+
+function groupConsecutiveImages(segments: Segment[]): RenderItem[] {
+  const out: RenderItem[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]!;
+    if (seg.kind === 'image') {
+      const prev = out[out.length - 1];
+      if (prev && prev.kind === 'image_row') {
+        prev.items.push(seg);
+      } else {
+        out.push({ kind: 'image_row', items: [seg] });
+      }
+    } else {
+      out.push({ kind: 'seg', seg, idx: i });
+    }
+  }
+  return out;
+}
+
 /** One assistant turn: plain markdown text, thinking one-liners, grouped tool calls, images, sent files, errors. */
 export function AssistantTurn({ segments, workerId, live, onResume }: {
   segments: Segment[]; workerId: string; live: boolean; onResume?: () => Promise<void> | void;
@@ -72,10 +95,23 @@ export function AssistantTurn({ segments, workerId, live, onResume }: {
     setResuming(true);
     try { await onResume(); } finally { setResuming(false); }
   };
+  const items = groupConsecutiveImages(segments);
   return (
     <div className="space-y-3 py-3">
       <ImageGroup>
-        {segments.map((seg, idx) => {
+        {items.map((item) => {
+          if (item.kind === 'image_row') {
+            if (item.items.length === 1) {
+              const only = item.items[0]!;
+              return <ImageSeg key={only.key} block={only.block} workerId={workerId} />;
+            }
+            return (
+              <div key={item.items[0]!.key} data-testid="image-row" className="flex flex-wrap items-start gap-2.5 [&_img]:max-h-60 [&_img]:w-auto">
+                {item.items.map((im) => <ImageSeg key={im.key} block={im.block} workerId={workerId} />)}
+              </div>
+            );
+          }
+          const { seg, idx } = item;
           const segLive = live && idx === segments.length - 1;
           switch (seg.kind) {
             case 'text': return <Markdown key={seg.key} text={seg.text} />;
