@@ -4,6 +4,7 @@ import { activeTaskCount, emptyTimeline } from '@nopear/core';
 import { sessionKey, type Session } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { MessageList } from '../components/MessageList';
+import { FilePreviewProvider } from '../components/FilePreviewModal';
 import { BtwPanel } from '../components/BtwPanel';
 import { Composer } from '../components/Composer';
 import { AskCard } from '../components/AskCard';
@@ -138,6 +139,7 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
   const taskCount = session?.taskCount ?? activeTaskCount(timeline.tasks);
 
   return (
+    <FilePreviewProvider workerId={workerId} sessionId={sessionId}>
     <div className="flex h-full">
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="panel safe-top flex min-h-12 shrink-0 items-center gap-1.5 border-b px-2.5 md:gap-2.5 md:px-4">
@@ -201,5 +203,6 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
       </div>
       {panel && <SidePanel workerId={workerId} sessionId={sessionId} tasks={timeline.tasks} tab={panel} onTab={setPanel} onClose={() => setPanel(null)} />}
     </div>
+    </FilePreviewProvider>
   );
 }

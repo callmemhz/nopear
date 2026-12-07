@@ -1,9 +1,26 @@
 import { isValidElement, memo, type ReactNode } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CopyButton } from './CopyButton';
+import { useFilePreview } from './FilePreviewModal';
 
 const CJK_STOP_RE = /[（）【】「」『』《》〈〉，。、；：！？“”‘’…—\u3000]/;
+
+function allowFileUrlTransform(url: string): string {
+  if (/^file:\/\//i.test(url)) return url;
+  return defaultUrlTransform(url);
+}
+
+function parseFileHref(href: string): { path: string; hash?: string } | null {
+  if (!/^file:\/\//i.test(href)) return null;
+  const raw = href.slice('file://'.length);
+  const hashIdx = raw.indexOf('#');
+  const pathPart = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+  const hash = hashIdx >= 0 ? raw.slice(hashIdx) : undefined;
+  let path = pathPart;
+  try { path = decodeURIComponent(pathPart); } catch { /* keep raw */ }
+  return path ? { path, hash } : null;
+}
 
 interface MdNode {
   type: string;
@@ -95,12 +112,32 @@ function CodeBlock({ children, className = '', ...rest }: React.HTMLAttributes<H
 }
 
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
+  const filePreview = useFilePreview();
   return (
     <div className="prose-chat break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkTrimCjkAutolinks]}
+        urlTransform={allowFileUrlTransform}
         components={{
-          a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" />,
+          a: ({ node: _n, href, children, ...p }) => {
+            const localFile = href ? parseFileHref(href) : null;
+            if (localFile && filePreview) {
+              return (
+                <a
+                  {...p}
+                  href={`#file:${encodeURIComponent(localFile.path)}`}
+                  title={`在 NoPear 中预览：${localFile.path}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    filePreview.openFile(localFile.path, localFile.hash);
+                  }}
+                >
+                  {children}
+                </a>
+              );
+            }
+            return <a {...p} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
+          },
           img: ({ node: _n, src, alt }) => <SafeImage src={src} alt={alt} />,
           pre: ({ node: _n, ...p }) => <CodeBlock {...p} />,
         }}
