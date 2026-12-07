@@ -877,27 +877,56 @@ export class AcpSessionHost {
     }
   }
 
-  private async mcpServersFor(sessionId: string): Promise<AcpMcpServerSpec[]> {
-    if (!this.deps.callTool) return [];
-    if (!this.mcpBridge) {
-      if (!this.mcpBridgeStarting) {
-        this.mcpBridgeStarting = (async () => {
-          try {
-            const bridge = new LocalMcpBridge(this.deps.callTool!);
-            await bridge.start();
-            this.mcpBridge = bridge;
-            return bridge;
-          } catch (err) {
-            console.warn(`[nopear/acp] failed to start local MCP bridge: ${(err as Error)?.message ?? err}`);
-            return null;
-          } finally {
-            this.mcpBridgeStarting = null;
-          }
-        })();
+  private async readExtraMcpServers(): Promise<AcpMcpServerSpec[]> {
+    const file = join(this.deps.config.home, 'mcp.json');
+    if (!existsSync(file)) return [];
+    try {
+      const raw = JSON.parse(await readFile(file, 'utf8')) as {
+        mcpServers?: Record<string, { url?: string; serverUrl?: string; headers?: Record<string, string> }>;
+      };
+      const out: AcpMcpServerSpec[] = [];
+      for (const [name, cfg] of Object.entries(raw.mcpServers ?? {})) {
+        const url = cfg?.url || cfg?.serverUrl;
+        if (!name || !url || !/^https?:\/\//i.test(url)) continue;
+        const headers = Object.entries(cfg.headers ?? {})
+          .filter(([, v]) => typeof v === 'string')
+          .map(([k, v]) => ({ name: k, value: v }));
+        out.push({ name, type: 'http', url, headers });
       }
-      await this.mcpBridgeStarting;
+      return out;
+    } catch {
+      return [];
     }
-    return this.mcpBridge ? [this.mcpBridge.specForSession(sessionId)] : [];
+  }
+
+  private async mcpServersFor(sessionId: string): Promise<AcpMcpServerSpec[]> {
+    const servers: AcpMcpServerSpec[] = [];
+    if (this.deps.callTool) {
+      if (!this.mcpBridge) {
+        if (!this.mcpBridgeStarting) {
+          this.mcpBridgeStarting = (async () => {
+            try {
+              const bridge = new LocalMcpBridge(this.deps.callTool!);
+              await bridge.start();
+              this.mcpBridge = bridge;
+              return bridge;
+            } catch (err) {
+              console.warn(`[nopear/acp] failed to start local MCP bridge: ${(err as Error)?.message ?? err}`);
+              return null;
+            } finally {
+              this.mcpBridgeStarting = null;
+            }
+          })();
+        }
+        await this.mcpBridgeStarting;
+      }
+      if (this.mcpBridge) servers.push(this.mcpBridge.specForSession(sessionId));
+    }
+    const extra = await this.readExtraMcpServers();
+    for (const s of extra) {
+      if (!servers.some((x) => x.name === s.name)) servers.push(s);
+    }
+    return servers;
   }
 
   /**
