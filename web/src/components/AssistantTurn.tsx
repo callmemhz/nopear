@@ -119,7 +119,7 @@ export function AssistantTurn({ segments, workerId, live, onResume }: {
           const { seg, idx } = item;
           const segLive = live && idx === segments.length - 1;
           switch (seg.kind) {
-            case 'text': return <Markdown key={seg.key} text={seg.text} />;
+            case 'text': return <Markdown key={seg.key} text={seg.text} workerId={workerId} />;
             case 'thinking': return <ThinkingCard key={seg.key} text={seg.text} streaming={seg.streaming} />;
             case 'tools': return <ToolGroup key={seg.key} entries={seg.entries} workerId={workerId} live={segLive} />;
             case 'image': return <ImageSeg key={seg.key} block={seg.block} workerId={workerId} />;

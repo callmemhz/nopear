@@ -15,6 +15,7 @@ import type { WorkerConfig } from './config';
 import { removeEnvKey } from './envfile';
 import type { Gateway } from './gateway';
 import { saveIdentity, type Identity } from './identity';
+import { LocalProxy } from './proxy';
 
 /** register got a permanent 4xx (bad bootstrap token, conflict, …): retrying can't help — fail fast. */
 export class RegisterRejectedError extends Error {
@@ -110,8 +111,11 @@ export class TunnelClient implements CollabLink {
   private claimListeners = new Set<(s: { claimed: boolean; userId?: string }) => void>();
   /** Claim state of the last authz (null before the first one); onClaimChanged fires when it changes. */
   private lastClaim: { claimed: boolean; userId?: string } | null = null;
+  private readonly proxy: LocalProxy;
 
-  constructor(private readonly opts: TunnelOptions) {}
+  constructor(private readonly opts: TunnelOptions) {
+    this.proxy = new LocalProxy((f) => this.send(f));
+  }
 
   get workerId(): string { return this.opts.identity.workerId; }
 
@@ -190,6 +194,7 @@ export class TunnelClient implements CollabLink {
     this.registerWake?.();
     this.clearConnTimers();
     this.cancelWatches();
+    this.proxy.closeAll();
     this.failPendingTools();
     const ws = this.ws;
     this.ws = null;
@@ -396,6 +401,21 @@ export class TunnelClient implements CollabLink {
         if (this.opts.onUpdate) safe(() => this.opts.onUpdate!());
         else this.send({ t: 'update.state', state: 'failed', message: 'this worker cannot update itself' });
         return;
+      case 'proxy.req':
+      case 'proxy.req.body':
+      case 'proxy.req.end':
+      case 'proxy.abort':
+      case 'proxy.ws.open':
+      case 'proxy.ws.data':
+      case 'proxy.ws.close': {
+        if (this.opts.config.e2e === 'required') {
+          if (f.t === 'proxy.req') this.send({ t: 'proxy.err', id: f.id, status: 403, message: 'plaintext preview disabled (NOPEAR_E2E=required)' });
+          else if (f.t === 'proxy.ws.open') this.send({ t: 'proxy.ws.err', id: f.id, status: 403, message: 'plaintext preview disabled (NOPEAR_E2E=required)' });
+          return;
+        }
+        this.proxy.handle(f);
+        return;
+      }
     }
   }
 

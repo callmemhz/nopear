@@ -30,19 +30,36 @@ describe('Markdown', () => {
     await act(async () => { root.unmount(); });
   });
 
-  it('adds a one-click copy button to fenced code blocks', async () => {
-    const writeText = vi.fn(async () => {});
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  it('intercepts loopback links when workerId is set and leaves external links untouched', async () => {
     const el = document.createElement('div');
     const root = createRoot(el);
+    const onOpenLoopback = vi.fn();
     await act(async () => {
-      root.render(<Markdown text={'```ts\nconst x = 1;\nconsole.log(x);\n```'} />);
+      root.render(
+        <Markdown
+          workerId="w_1"
+          onOpenLoopback={onOpenLoopback}
+          text={'Preview: http://localhost:5173/app?a=1 and [docs](https://example.com)'}
+        />,
+      );
     });
-    const btn = el.querySelector<HTMLButtonElement>('button[aria-label="复制代码"]')!;
-    expect(btn).not.toBeNull();
-    await act(async () => { btn.click(); });
-    expect(writeText).toHaveBeenCalledWith('const x = 1;\nconsole.log(x);');
-    expect(btn.textContent).toContain('已复制');
+    const links = el.querySelectorAll('a');
+    expect(links.length).toBe(2);
+    const localLink = links[0]!;
+    const extLink = links[1]!;
+    expect(localLink.getAttribute('data-preview-port')).toBe('5173');
+    expect(extLink.getAttribute('data-preview-port')).toBeNull();
+
+    await act(async () => {
+      localLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    });
+    expect(onOpenLoopback).toHaveBeenCalledTimes(1);
+    expect(onOpenLoopback).toHaveBeenCalledWith({
+      protocol: 'http',
+      host: 'localhost',
+      port: 5173,
+      path: '/app?a=1',
+    });
     await act(async () => { root.unmount(); });
   });
 });

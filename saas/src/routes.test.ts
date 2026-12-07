@@ -116,7 +116,7 @@ async function readSse(res: Response, until: (text: string) => boolean): Promise
 
 test('config + dev login + me + logout', async () => {
   const cfg = await json('/api/config');
-  assert.deepEqual(cfg.body, { googleEnabled: false, devLogin: true, publicUrl: 'http://localhost' });
+  assert.deepEqual(cfg.body, { googleEnabled: false, devLogin: true, publicUrl: 'http://localhost', previewEnabled: false });
   const { token, user } = await login('me@x.com');
   const me = await json('/api/me', { token });
   assert.equal(me.status, 200);

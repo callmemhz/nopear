@@ -41,7 +41,7 @@ function UserBubble({ item, workerId }: { item: ViewItem; workerId: string }) {
   const [expanded, setExpanded] = useState(false);
   const collapsed = long && !expanded;
   return (
-    <div className={`max-w-[90%] md:max-w-[85%] rounded-2xl bg-bubble px-3.5 py-2 md:px-4 md:py-2.5 text-[15px] leading-7 ${p?.status === 'failed' ? 'ring-1 ring-red-400' : ''} ${p?.status === 'sending' ? 'opacity-70' : ''}`}>
+    <div className={`max-w-[85%] rounded-2xl bg-bubble px-4 py-2.5 text-[15px] leading-7 ${p?.status === 'failed' ? 'ring-1 ring-red-400' : ''} ${p?.status === 'sending' ? 'opacity-70' : ''}`}>
       <div data-testid="user-text" data-collapsed={collapsed}
         className={`whitespace-pre-wrap break-words ${collapsed ? 'max-h-[21rem] overflow-hidden [mask-image:linear-gradient(to_bottom,black_75%,transparent)]' : ''}`}>
         <ImageGroup>
@@ -81,7 +81,7 @@ const TONE: Record<NoticeTone, { icon: string; cls: string }> = {
 };
 
 /** Background-subagent notification: one slim line (icon + heading + summary); click expands the full markdown. */
-function NoticeCard({ v }: { v: NoticeView }) {
+function NoticeCard({ v, workerId }: { v: NoticeView; workerId: string }) {
   const [open, setOpen] = useState(false);
   const t = TONE[v.tone];
   return (
@@ -92,7 +92,7 @@ function NoticeCard({ v }: { v: NoticeView }) {
         {v.summary && <span className="muted min-w-0 truncate">{v.summary}</span>}
         <Icon name="chevronRight" size={14} className={`ml-auto shrink-0 text-subtle transition-transform ${open ? 'rotate-90' : ''}`} />
       </button>
-      {open && <div className="border-t border-line px-3.5 py-2.5"><Markdown text={v.text} /></div>}
+      {open && <div className="border-t border-line px-3.5 py-2.5"><Markdown text={v.text} workerId={workerId} /></div>}
     </div>
   );
 }
@@ -117,7 +117,7 @@ export const MessageItem = memo(function MessageItem({ item, workerId, actions }
             </>
           )}
           {confirmed && (
-            <span className="muted flex gap-0.5 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0">
+            <span className="muted flex gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
               <button className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-hover hover:text-ink" title="撤回到这条消息之前，并把它放回输入框" onClick={() => actions.onRewind?.(m.id)}>
                 <Icon name="undo" size={13} />撤回
               </button>
@@ -131,7 +131,7 @@ export const MessageItem = memo(function MessageItem({ item, workerId, actions }
     );
   }
   const nv = noticeView(m);
-  if (nv) return <NoticeCard v={nv} />;
+  if (nv) return <NoticeCard v={nv} workerId={workerId} />;
   // system (and any stray role) — a quiet dashed note
   return (
     <div className="muted my-3 rounded-xl border border-dashed panel px-3.5 py-2.5 text-[13px]">
@@ -151,7 +151,7 @@ export const MessageItem = memo(function MessageItem({ item, workerId, actions }
               </div>
             );
           }
-          return g.block.type === 'text' && g.block.text ? <Markdown key={g.i} text={g.block.text} /> : null;
+          return g.block.type === 'text' && g.block.text ? <Markdown key={g.i} text={g.block.text} workerId={workerId} /> : null;
         })}
       </ImageGroup>
     </div>

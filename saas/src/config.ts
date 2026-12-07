@@ -24,6 +24,25 @@ export interface SaasConfigEnv {
   bootstrapAdmin: string | null;
   /** SAAS_WORKER_TGZ (absolute): prebuilt worker package served by /install/worker.tgz; null → build at startup. */
   workerTgz: string | null;
+  /** Apex domain for preview subdomains (`p-<id>.<previewDomain>`), e.g. `nopear.dev`; null/omitted disables previews. */
+  previewDomain?: string | null;
+}
+
+/**
+ * Derive the base domain for single-label preview subdomains (`p-<id>.<base>`).
+ * Uses `SAAS_PREVIEW_DOMAIN` when set; otherwise derives from `SAAS_PUBLIC_URL` (skipping localhost / raw IPs).
+ */
+export function derivePreviewDomain(publicUrl: string, explicit?: string): string | null {
+  if (explicit !== undefined) {
+    const clean = explicit.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '').replace(/^\.+|\.+$/g, '');
+    return clean || null;
+  }
+  let host: string;
+  try { host = new URL(publicUrl).hostname.toLowerCase(); } catch { return null; }
+  if (!host || host === 'localhost' || host.includes(':') || /^\d+(?:\.\d+){3}$/.test(host)) return null;
+  const parts = host.split('.').filter(Boolean);
+  if (parts.length < 2) return null;
+  return parts.length === 2 ? host : parts.slice(-2).join('.');
 }
 
 /** Read a persisted secret file, or create it (chmod 600) with `make()`. */
@@ -64,5 +83,6 @@ export function loadSaasConfig(env: NodeJS.ProcessEnv = process.env): SaasConfig
     webDir: resolve(env.SAAS_WEB_DIR || '../web/dist'),
     bootstrapAdmin,
     workerTgz: env.SAAS_WORKER_TGZ ? resolve(env.SAAS_WORKER_TGZ) : null,
+    previewDomain: derivePreviewDomain((env.SAAS_PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, ''), env.SAAS_PREVIEW_DOMAIN),
   };
 }

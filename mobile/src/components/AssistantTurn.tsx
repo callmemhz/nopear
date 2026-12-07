@@ -61,7 +61,7 @@ function AssistantTurnImpl({ segments, workerId, live }: { segments: Segment[]; 
     <View style={{ paddingVertical: 8, gap: 6 }}>
       {segments.map((seg) => {
         switch (seg.kind) {
-          case 'text': return <Markdown key={seg.key} text={seg.text} />;
+          case 'text': return <Markdown key={seg.key} text={seg.text} workerId={workerId} />;
           case 'thinking': return <ThinkingCard key={seg.key} text={seg.text} streaming={seg.streaming} />;
           case 'tools': return <ToolGroup key={seg.key} entries={seg.entries} workerId={workerId} live={live} />;
           case 'image': return (

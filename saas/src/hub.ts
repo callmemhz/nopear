@@ -29,6 +29,17 @@ export interface WorkerFrameHandlers {
   onTool(workerId: string, f: Extract<WorkerToSaas, { t: 'tool' }>): Promise<ToolOutcome>;
 }
 
+export type WorkerProxyFrame = Extract<WorkerToSaas, {
+  t: 'proxy.res' | 'proxy.res.body' | 'proxy.res.end' | 'proxy.err'
+    | 'proxy.ws.opened' | 'proxy.ws.data' | 'proxy.ws.close' | 'proxy.ws.err';
+}>;
+
+/** Proxy handlers for preview-subdomain HTTP/WS frames relayed over the worker tunnel. */
+export interface WorkerProxyHandlers {
+  onProxyFrame(workerId: string, f: WorkerProxyFrame): void;
+  onWorkerOffline(workerId: string): void;
+}
+
 const TOOL_ERROR_CODES: readonly ToolErrorCode[] = [
   'bad_request', 'forbidden', 'not_found', 'too_large', 'e2e_enabled', 'machine_offline', 'saas_unreachable', 'timeout', 'internal',
 ];
@@ -55,6 +66,7 @@ export class WorkerHub {
   private signingSeed: Uint8Array;
   private onPresence: (workerId: string) => void;
   private handlers: WorkerFrameHandlers | undefined;
+  private proxyHandlers: WorkerProxyHandlers | undefined;
 
   constructor(opts: {
     store: SaasStore; signingSeed: Uint8Array; onPresence(workerId: string): void; handlers?: WorkerFrameHandlers;
@@ -69,6 +81,10 @@ export class WorkerHub {
 
   setHandlers(h: WorkerFrameHandlers): void {
     this.handlers = h;
+  }
+
+  setProxyHandlers(h: WorkerProxyHandlers): void {
+    this.proxyHandlers = h;
   }
 
   /** Sign an authz record (used when a client is registered). */
@@ -216,6 +232,16 @@ export class WorkerHub {
         s.end(f.code);
         return;
       }
+      case 'proxy.res':
+      case 'proxy.res.body':
+      case 'proxy.res.end':
+      case 'proxy.err':
+      case 'proxy.ws.opened':
+      case 'proxy.ws.data':
+      case 'proxy.ws.close':
+      case 'proxy.ws.err':
+        this.proxyHandlers?.onProxyFrame(workerId, f);
+        return;
       case 'ping':
         this.send(conn, { t: 'pong' });
         return;
@@ -342,6 +368,7 @@ export class WorkerHub {
     conn.rpcs.clear();
     for (const [, s] of conn.watches) s.offline();
     conn.watches.clear();
+    this.proxyHandlers?.onWorkerOffline(workerId);
     if (closeSocket) { try { conn.socket.terminate(); } catch { /* ignore */ } }
     void this.store.workers.update(workerId, { lastSeenAt: new Date().toISOString() });
     this.onPresence(workerId);

@@ -32,4 +32,5 @@ export {
   sessionActivity, SESSION_ACTIVITY_LABEL, type SessionActivity,
 } from './tasks';
 export { machineUpdateView, updateCommand, type MachineUpdateView, type UpdateTone } from './machineUpdate';
+export { parseLoopbackUrl, type LoopbackTarget } from './loopback';
 export { createNoPearEngine, type EngineNotice, type EngineState, type NoPearEngine, type MachineConn } from './engine';

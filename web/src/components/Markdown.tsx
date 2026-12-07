@@ -1,6 +1,8 @@
 import { isValidElement, memo, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { parseLoopbackUrl, type LoopbackTarget } from '@nopear/core';
+import { openRemotePreview } from '../lib/preview';
 import { CopyButton } from './CopyButton';
 import { useFilePreview } from './FilePreviewModal';
 
@@ -111,7 +113,15 @@ function CodeBlock({ children, className = '', ...rest }: React.HTMLAttributes<H
   );
 }
 
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({
+  text,
+  workerId,
+  onOpenLoopback,
+}: {
+  text: string;
+  workerId?: string;
+  onOpenLoopback?: (target: LoopbackTarget) => void;
+}) {
   const filePreview = useFilePreview();
   return (
     <div className="prose-chat break-words">
@@ -119,7 +129,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
         remarkPlugins={[remarkGfm, remarkTrimCjkAutolinks]}
         urlTransform={allowFileUrlTransform}
         components={{
-          a: ({ node: _n, href, children, ...p }) => {
+          a: ({ node: _n, href, children, onClick, ...p }) => {
             const localFile = href ? parseFileHref(href) : null;
             if (localFile && filePreview) {
               return (
@@ -128,6 +138,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
                   href={`#file:${encodeURIComponent(localFile.path)}`}
                   title={`在 NoPear 中预览：${localFile.path}`}
                   onClick={(e) => {
+                    onClick?.(e);
                     e.preventDefault();
                     filePreview.openFile(localFile.path, localFile.hash);
                   }}
@@ -136,7 +147,29 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
                 </a>
               );
             }
-            return <a {...p} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
+            const loopback = workerId ? parseLoopbackUrl(href) : null;
+            if (loopback) {
+              return (
+                <a
+                  {...p}
+                  href={href}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  data-preview-port={String(loopback.port)}
+                  title={`通过 NoPear 隧道打开远程机器 localhost:${loopback.port}`}
+                  onClick={(e) => {
+                    onClick?.(e);
+                    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    if (onOpenLoopback) onOpenLoopback(loopback);
+                    else void openRemotePreview(workerId!, loopback.port, loopback.path);
+                  }}
+                >
+                  {children}
+                </a>
+              );
+            }
+            return <a {...p} href={href} target="_blank" rel="noreferrer noopener" onClick={onClick}>{children}</a>;
           },
           img: ({ node: _n, src, alt }) => <SafeImage src={src} alt={alt} />,
           pre: ({ node: _n, ...p }) => <CodeBlock {...p} />,

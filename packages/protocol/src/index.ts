@@ -615,7 +615,8 @@ export interface MachineUpdate {
 }
 /** `GET /update.sh`: update a one-line install in place (no install code; keeps worker/.env and all data). */
 export const UPDATE_EXIT_CODE = 75;
-export interface SaasConfig { googleEnabled: boolean; devLogin: boolean; publicUrl: string }
+export interface SaasConfig { googleEnabled: boolean; devLogin: boolean; publicUrl: string; previewEnabled?: boolean }
+export interface PreviewSessionResult { id: string; url: string; origin: string; port: number }
 /** Login allowlist (stored on SaaS; empty = disabled / open mode). Unrelated to the OAuth redirect allowlist. */
 export type AllowlistRole = 'admin' | 'member';
 export interface AllowlistEntry { email: string; role: AllowlistRole; addedBy: string; createdAt: string }
@@ -673,6 +674,14 @@ export type WorkerToSaas =
   | { t: 'index'; full: boolean; sessions: SessionIndexEntry[]; removed: string[] }
   | { t: 'card.state'; cardId: string; state: 'running' | 'review'; sessionId?: string; error?: string }
   | { t: 'tool'; id: string; name: ToolName; args: Record<string, unknown>; sessionId?: string }
+  | { t: 'proxy.res'; id: string; status: number; statusMessage?: string; headers: [string, string][] }
+  | { t: 'proxy.res.body'; id: string; data: string }
+  | { t: 'proxy.res.end'; id: string }
+  | { t: 'proxy.err'; id: string; status: number; message: string }
+  | { t: 'proxy.ws.opened'; id: string; protocol?: string; headers?: [string, string][] }
+  | { t: 'proxy.ws.data'; id: string; data: string; binary?: boolean }
+  | { t: 'proxy.ws.close'; id: string; code?: number; reason?: string }
+  | { t: 'proxy.ws.err'; id: string; status: number; message: string }
   | { t: 'ping' }
   | { t: 'pong' };
 export type SaasToWorker =
@@ -685,6 +694,13 @@ export type SaasToWorker =
   | { t: 'projects.changed' }
   /** Update yourself (see MachineUpdate). */
   | { t: 'update' }
+  | { t: 'proxy.req'; id: string; port: number; method: string; path: string; headers: [string, string][] }
+  | { t: 'proxy.req.body'; id: string; data: string }
+  | { t: 'proxy.req.end'; id: string }
+  | { t: 'proxy.abort'; id: string }
+  | { t: 'proxy.ws.open'; id: string; port: number; path: string; headers: [string, string][] }
+  | { t: 'proxy.ws.data'; id: string; data: string; binary?: boolean }
+  | { t: 'proxy.ws.close'; id: string; code?: number; reason?: string }
   | { t: 'ping' }
   | { t: 'pong' };
 export interface WorkerRegisterRequest { workerId: string; workerPub: string; secretHash: string; installCode?: string }

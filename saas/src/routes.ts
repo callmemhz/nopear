@@ -12,6 +12,7 @@ import { CollabError, type Collab } from './collab';
 import type { SaasConfigEnv } from './config';
 import { workerAcceptsPlaintext, type WorkerHub } from './hub';
 import { requestBaseUrl, shq } from './install';
+import { PreviewError, type PreviewGateway } from './preview';
 import type { AllowlistRow, SaasStore, UserRow, WorkerRow } from './store';
 import { executeTool, TOOL_HTTP_STATUS } from './tools';
 
@@ -23,6 +24,7 @@ export interface RouteDeps {
   hub: WorkerHub;
   events: EventsBus;
   collab: Collab;
+  preview?: PreviewGateway;
   signingPub: string;
 }
 
@@ -91,7 +93,7 @@ export function registerRoutes(app: FastifyInstance, d: RouteDeps): void {
     d.events.closeAll();
     d.hub.close();
   });
-  const { config, store, hub, events, collab } = d;
+  const { config, store, hub, events, collab, preview } = d;
 
   async function authUser(req: FastifyRequest): Promise<UserRow | null> {
     const tok = bearer(req);
@@ -133,6 +135,7 @@ export function registerRoutes(app: FastifyInstance, d: RouteDeps): void {
     googleEnabled: !!(config.googleClientId && config.googleClientSecret),
     devLogin: config.devLogin,
     publicUrl: config.publicUrl,
+    previewEnabled: preview?.enabled ?? false,
   }));
 
   app.post('/api/auth/dev', async (req, reply) => {
@@ -273,6 +276,20 @@ export function registerRoutes(app: FastifyInstance, d: RouteDeps): void {
     const machine = toMachine((await store.workers.get(o.w.workerId))!, hub);
     events.emit(o.u.id, { type: 'machine.updated', machine });
     return { machine };
+  });
+  app.post('/api/machines/:workerId/preview', async (req, reply) => {
+    const o = await ownedWorker(req, reply);
+    if (!o) return reply;
+    if (!preview) return fail(reply, 400, 'preview_disabled', 'preview subdomain is not configured');
+    const body = (req.body ?? {}) as { port?: unknown; path?: unknown };
+    const port = typeof body.port === 'number' ? body.port : Number(body.port);
+    const path = typeof body.path === 'string' ? body.path : undefined;
+    try {
+      return await preview.createSession(o.u.id, o.w.workerId, port, path);
+    } catch (err) {
+      if (err instanceof PreviewError) return fail(reply, err.status, err.code, err.message);
+      throw err;
+    }
   });
   app.post('/api/machines/:workerId/update', async (req, reply) => {
     const o = await ownedWorker(req, reply);

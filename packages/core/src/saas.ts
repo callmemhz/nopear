@@ -2,7 +2,7 @@
 import { SSE_STALL_MS } from '@nopear/protocol';
 import type {
   AccessRequest, AccountSettings, AdminMachine, AdminOverview, AdminUser, AllowlistEntry, AllowlistRole, ApiTokenInfo, AutoCompactSettings, Card, CardPatch, CardState, Client, InstallCodeResult, Machine, MemoryDoc, MemoryScope,
-  MeResult, Project, SaasConfig, SaasEvent, SessionIndexEntry, User,
+  MeResult, PreviewSessionResult, Project, SaasConfig, SaasEvent, SessionIndexEntry, User,
 } from '@nopear/protocol';
 import type { Platform } from './platform';
 import { readSse, stallWatchdog } from './sse';
@@ -77,6 +77,9 @@ export class SaasClient {
   async updateMachine(workerId: string): Promise<{ machine: Machine }> { return this.json('POST', `/api/machines/${encodeURIComponent(workerId)}/update`, {}); }
   async renameMachine(workerId: string, label: string): Promise<void> { await this.json('PATCH', `/api/machines/${encodeURIComponent(workerId)}`, { label }); }
   async removeMachine(workerId: string): Promise<void> { await this.json('DELETE', `/api/machines/${encodeURIComponent(workerId)}`); }
+  createPreview(workerId: string, port: number, path?: string): Promise<PreviewSessionResult> {
+    return this.json('POST', `/api/machines/${encodeURIComponent(workerId)}/preview`, path !== undefined ? { port, path } : { port });
+  }
 
   // ---------- login allowlist admin ----------
   allowlist(): Promise<{ entries: AllowlistEntry[] }> { return this.json('GET', '/api/admin/allowlist'); }
