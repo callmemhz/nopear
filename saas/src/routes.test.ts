@@ -563,7 +563,7 @@ test('collab REST: envelopes, card rules, dispatch, sessions clamp, deletes', as
   const ev = await eventStream(token);
   try {
     const settings = await json('/api/settings', { token });
-    assert.deepEqual(settings.body, { settings: { e2e: false, autoCompact: { enabled: true, thresholdTokens: 300_000, keepRecentTokens: 20_000 } } });
+    assert.deepEqual(settings.body, { settings: { e2e: false, crossMachineSpawn: false, autoCompact: { enabled: true, thresholdTokens: 300_000, keepRecentTokens: 20_000 } } });
 
     // projects
     const forbidden = await json('/api/projects', { method: 'POST', token, body: JSON.stringify({ name: 'X', paths: { w_nobodysmachine: '/x' } }) });
@@ -688,7 +688,7 @@ test('/api/tools/:name, settings e2e push, plain data plane', async () => {
     const authzP = w.next((f) => f.t === 'authz' && f.e2e === true);
     const s = await json('/api/settings', { method: 'PATCH', token, body: JSON.stringify({ e2e: true }) });
     assert.equal(s.status, 200);
-    assert.deepEqual(s.body, { settings: { e2e: true, autoCompact: { enabled: true, thresholdTokens: 300_000, keepRecentTokens: 20_000 } } });
+    assert.deepEqual(s.body, { settings: { e2e: true, crossMachineSpawn: false, autoCompact: { enabled: true, thresholdTokens: 300_000, keepRecentTokens: 20_000 } } });
     await authzP;
     await ev.waitFor((e) => e.type === 'settings.updated' && (e.settings as { e2e: boolean }).e2e === true);
     const plainRefused = await fetch(`${base}/api/w/${workerId}/rpc`, { method: 'POST', headers: { ...headers, 'x-nopear-plain': '1' }, body: plainBody });

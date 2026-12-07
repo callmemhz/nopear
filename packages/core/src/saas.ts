@@ -104,7 +104,7 @@ export class SaasClient {
 
   // ---------- collaboration hub ----------
   settings(): Promise<{ settings: AccountSettings }> { return this.json('GET', '/api/settings'); }
-  patchSettings(patch: { e2e?: boolean; autoCompact?: Partial<AutoCompactSettings> }): Promise<{ settings: AccountSettings }> {
+  patchSettings(patch: { e2e?: boolean; crossMachineSpawn?: boolean; autoCompact?: Partial<AutoCompactSettings> }): Promise<{ settings: AccountSettings }> {
     return this.json('PATCH', '/api/settings', patch);
   }
   projects(): Promise<{ projects: Project[] }> { return this.json('GET', '/api/projects'); }
@@ -112,7 +112,7 @@ export class SaasClient {
   createProject(input: { name: string; description?: string; paths?: Record<string, string> }): Promise<{ project: Project }> {
     return this.json('POST', '/api/projects', input);
   }
-  updateProject(id: string, patch: { name?: string; description?: string; paths?: Record<string, string> }): Promise<{ project: Project }> {
+  updateProject(id: string, patch: { name?: string; description?: string; paths?: Record<string, string>; archived?: boolean }): Promise<{ project: Project }> {
     return this.json('PATCH', `/api/projects/${encodeURIComponent(id)}`, patch);
   }
   async deleteProject(id: string): Promise<void> { await this.json('DELETE', `/api/projects/${encodeURIComponent(id)}`); }

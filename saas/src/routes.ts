@@ -336,7 +336,7 @@ export function registerRoutes(app: FastifyInstance, d: RouteDeps): void {
 
   app.get('/api/settings', api(async (u) => ({ settings: await collab.getSettings(u.id) })));
   app.patch('/api/settings', api(async (u, req) => {
-    const b = pick(bodyOf(req), ['e2e', 'autoCompact'] as const);
+    const b = pick(bodyOf(req), ['e2e', 'crossMachineSpawn', 'autoCompact'] as const);
     return { settings: await collab.setSettings(u.id, b as Parameters<Collab['setSettings']>[1]) };
   }));
 
@@ -347,7 +347,7 @@ export function registerRoutes(app: FastifyInstance, d: RouteDeps): void {
   }));
   app.get('/api/projects/:id', api(async (u, req) => ({ project: await collab.getProject(u.id, idParam(req)) })));
   app.patch('/api/projects/:id', api(async (u, req) => {
-    const b = pick(bodyOf(req), ['name', 'description', 'paths'] as const);
+    const b = pick(bodyOf(req), ['name', 'description', 'paths', 'archived'] as const);
     return { project: await collab.updateProject(u.id, idParam(req), b as Parameters<Collab['updateProject']>[2]) };
   }));
   app.delete('/api/projects/:id', api(async (u, req) => {

@@ -341,6 +341,8 @@ export class SessionHost {
     };
     const projectId = opts.projectId ?? args.projectId ?? this.deps.autoProject?.(cwd);
     if (projectId) meta.projectId = projectId;
+    if (args.parentSessionId) meta.parentSessionId = args.parentSessionId;
+    if (args.parentWorkerId) meta.parentWorkerId = args.parentWorkerId;
     await this.deps.meta.put(meta);
     await this.load(meta, sm);
     this.notify(meta.id);
@@ -951,6 +953,8 @@ export class SessionHost {
       model: m.model, thinking: m.thinking, promptCount: live?.asks.size ?? 0, taskCount: live?.tracker.active().length ?? 0 };
     if (m.runtime && m.runtime !== 'pi') s.runtime = m.runtime;
     if (m.projectId) s.projectId = m.projectId;
+    if (m.parentSessionId) s.parentSessionId = m.parentSessionId;
+    if (m.parentWorkerId) s.parentWorkerId = m.parentWorkerId;
     return s;
   }
 

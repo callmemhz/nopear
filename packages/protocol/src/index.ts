@@ -72,6 +72,9 @@ export interface Session {
   runtime?: AgentRuntime;
   /** Project tag (SaaS collaboration hub project id). */
   projectId?: string;
+  /** Parent session when spawned via `session_start` (supports cross-machine parent). */
+  parentSessionId?: string;
+  parentWorkerId?: string;
   title: string;
   cwd: string;
   status: SessionStatus;
@@ -261,6 +264,7 @@ export interface SessionIndexEntry {        // SaaS 维护的跨机器会话索�
   workerId: string; sessionId: string; title: string; preview: string;
   status: SessionStatus; projectId: string | null; cwd: string;
   runtime?: AgentRuntime; model?: string;
+  parentSessionId?: string | null; parentWorkerId?: string | null;
   createdAt: string; lastActivityAt: string;
 }
 /**
@@ -292,7 +296,7 @@ export function normalizeAutoCompact(v: Partial<AutoCompactSettings> | null | un
     keepRecentTokens: num(v?.keepRecentTokens, DEFAULT_AUTO_COMPACT.keepRecentTokens, AUTO_COMPACT_KEEP_MIN, AUTO_COMPACT_KEEP_MAX),
   };
 }
-export interface AccountSettings { e2e: boolean; autoCompact: AutoCompactSettings }   // e2e 默认 false
+export interface AccountSettings { e2e: boolean; autoCompact: AutoCompactSettings; crossMachineSpawn?: boolean }   // e2e / crossMachineSpawn 默认 false
 export type ToolErrorCode = 'bad_request' | 'forbidden' | 'not_found' | 'too_large' | 'e2e_enabled' | 'machine_offline' | 'saas_unreachable' | 'timeout' | 'internal';
 export interface ApiTokenInfo { id: string; label: string; createdAt: string; lastUsedAt: string | null }
 export interface InstallCodeResult { code: string; command: string; expiresAt: string }
@@ -309,6 +313,8 @@ export function sessionIndexEntry(s: Session): SessionIndexEntry {
     projectId: s.projectId ?? null, cwd: s.cwd,
     ...(s.runtime ? { runtime: s.runtime } : {}),
     ...(s.model ? { model: s.model } : {}),
+    ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
+    ...(s.parentWorkerId ? { parentWorkerId: s.parentWorkerId } : {}),
     createdAt: s.createdAt, lastActivityAt: s.lastActivityAt,
   };
 }
@@ -402,8 +408,11 @@ export const TOOL_CATALOG: readonly ToolDef[] = [
   },
   {
     name: 'session_start',
-    description: '在某台机器上开新会话（代理 sessions.create）；cwd 缺省 = 项目在该机器的路径，否则该机器缺省 cwd；返回 {sessionId}；E2E 开启时不可用',
-    parameters: obj({ workerId: str(), prompt: str(), projectId: str(), cwd: str() }, ['workerId', 'prompt']),
+    description: '在指定机器上派生新会话（代理 sessions.create）；默认继承当前会话的 runtime/model；跨机器派活需在账号设置中开启「跨机器派生会话」；返回 {sessionId}；E2E 开启时不可用',
+    parameters: obj({
+      workerId: str(), prompt: str(), projectId: str(), cwd: str(),
+      runtime: { type: 'string', enum: AGENT_RUNTIMES }, model: str(),
+    }, ['workerId', 'prompt']),
   },
   {
     name: 'session_tag',
@@ -492,6 +501,7 @@ export interface RpcCatalog {
     args: {
       text: string; clientMsgId: string; cwd?: string; title?: string; runtime?: AgentRuntime; model?: string; thinking?: ThinkingLevel; approvalMode?: ApprovalMode; attachments?: Attachment[];
       projectId?: string;
+      parentSessionId?: string; parentWorkerId?: string;
     };
     result: { session: Session };
   };

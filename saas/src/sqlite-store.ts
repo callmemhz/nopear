@@ -71,6 +71,16 @@ CREATE TABLE access_requests (
   email TEXT PRIMARY KEY, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1,
   requested_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 `,
+  // 6: project archiving (hide inactive projects into a collapsible sidebar section).
+  `
+ALTER TABLE projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+`,
+  // 7: cross-machine session_start toggle (default off) + parent-child session linkage.
+  `
+ALTER TABLE settings ADD COLUMN cross_machine_spawn INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE session_index ADD COLUMN parent_session_id TEXT;
+ALTER TABLE session_index ADD COLUMN parent_worker_id TEXT;
+`,
 ];
 /** Target schema version = number of migrations applied. */
 export const MIGRATIONS_COUNT = MIGRATIONS.length;
@@ -104,6 +114,7 @@ function project(r: Row): Project {
   return {
     id: String(r.id), name: String(r.name), description: String(r.description ?? ''),
     paths: JSON.parse(String(r.paths_json ?? '{}')) as Record<string, string>,
+    ...(r.archived ? { archived: true } : {}),
     createdAt: String(r.created_at), updatedAt: String(r.updated_at),
   };
 }
@@ -125,6 +136,8 @@ function indexEntry(r: Row): SessionIndexEntry {
   return {
     workerId: String(r.worker_id), sessionId: String(r.session_id), title: String(r.title), preview: String(r.preview),
     status: String(r.status) as SessionStatus, projectId: (r.project_id as string | null) ?? null, cwd: String(r.cwd),
+    ...(r.parent_session_id ? { parentSessionId: String(r.parent_session_id) } : {}),
+    ...(r.parent_worker_id ? { parentWorkerId: String(r.parent_worker_id) } : {}),
     createdAt: String(r.created_at), lastActivityAt: String(r.last_activity_at),
   };
 }
@@ -351,12 +364,18 @@ export class SqliteSaasStore implements SaasStore {
       return project(this.one('SELECT * FROM projects WHERE id = ?', id)!);
     },
     update: async (
-      userId: string, id: string, patch: { name?: string; description?: string; paths?: Record<string, string> },
+      userId: string, id: string, patch: { name?: string; description?: string; paths?: Record<string, string>; archived?: boolean },
     ): Promise<Project | null> => {
       const changes = this.run(
         `UPDATE projects SET name = COALESCE(?, name), description = COALESCE(?, description),
-         paths_json = COALESCE(?, paths_json), updated_at = ? WHERE user_id = ? AND id = ?`,
-        patch.name ?? null, patch.description ?? null, patch.paths === undefined ? null : JSON.stringify(patch.paths), now(), userId, id,
+         paths_json = COALESCE(?, paths_json), archived = COALESCE(?, archived), updated_at = ? WHERE user_id = ? AND id = ?`,
+        patch.name ?? null,
+        patch.description ?? null,
+        patch.paths === undefined ? null : JSON.stringify(patch.paths),
+        patch.archived === undefined ? null : (patch.archived ? 1 : 0),
+        now(),
+        userId,
+        id,
       );
       if (changes === 0) return null;
       return project(this.one('SELECT * FROM projects WHERE id = ?', id)!);
@@ -468,14 +487,18 @@ export class SqliteSaasStore implements SaasStore {
 
   private upsertIndex(userId: string, entries: SessionIndexEntry[]): void {
     const stmt = this.db.prepare(
-      `INSERT INTO session_index (worker_id, session_id, user_id, title, preview, status, project_id, cwd, created_at, last_activity_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO session_index (worker_id, session_id, user_id, title, preview, status, project_id, cwd, parent_session_id, parent_worker_id, created_at, last_activity_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(worker_id, session_id) DO UPDATE SET user_id = excluded.user_id, title = excluded.title,
          preview = excluded.preview, status = excluded.status, project_id = excluded.project_id, cwd = excluded.cwd,
+         parent_session_id = excluded.parent_session_id, parent_worker_id = excluded.parent_worker_id,
          created_at = excluded.created_at, last_activity_at = excluded.last_activity_at`,
     );
     for (const e of entries) {
-      stmt.run(e.workerId, e.sessionId, userId, e.title, e.preview, e.status, e.projectId, e.cwd, e.createdAt, e.lastActivityAt);
+      stmt.run(
+        e.workerId, e.sessionId, userId, e.title, e.preview, e.status, e.projectId, e.cwd,
+        e.parentSessionId ?? null, e.parentWorkerId ?? null, e.createdAt, e.lastActivityAt,
+      );
     }
   }
 
@@ -633,9 +656,10 @@ export class SqliteSaasStore implements SaasStore {
 
   settings = {
     get: async (userId: string): Promise<AccountSettings> => {
-      const r = this.one('SELECT e2e, auto_compact_enabled, auto_compact_threshold_tokens, auto_compact_keep_recent_tokens FROM settings WHERE user_id = ?', userId);
+      const r = this.one('SELECT e2e, auto_compact_enabled, auto_compact_threshold_tokens, auto_compact_keep_recent_tokens, cross_machine_spawn FROM settings WHERE user_id = ?', userId);
       return {
         e2e: r ? Number(r.e2e) !== 0 : false,
+        crossMachineSpawn: r ? Number(r.cross_machine_spawn) !== 0 : false,
         autoCompact: r
           ? normalizeAutoCompact({
             enabled: Number(r.auto_compact_enabled) !== 0,
@@ -647,14 +671,15 @@ export class SqliteSaasStore implements SaasStore {
     },
     put: async (userId: string, s: AccountSettings): Promise<AccountSettings> => {
       const a = normalizeAutoCompact(s.autoCompact);
+      const cms = Boolean(s.crossMachineSpawn);
       this.run(
-        'INSERT INTO settings (user_id, e2e, auto_compact_enabled, auto_compact_threshold_tokens, auto_compact_keep_recent_tokens) '
-        + 'VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET e2e = excluded.e2e, '
+        'INSERT INTO settings (user_id, e2e, auto_compact_enabled, auto_compact_threshold_tokens, auto_compact_keep_recent_tokens, cross_machine_spawn) '
+        + 'VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET e2e = excluded.e2e, '
         + 'auto_compact_enabled = excluded.auto_compact_enabled, auto_compact_threshold_tokens = excluded.auto_compact_threshold_tokens, '
-        + 'auto_compact_keep_recent_tokens = excluded.auto_compact_keep_recent_tokens',
-        userId, s.e2e ? 1 : 0, a.enabled ? 1 : 0, a.thresholdTokens, a.keepRecentTokens,
+        + 'auto_compact_keep_recent_tokens = excluded.auto_compact_keep_recent_tokens, cross_machine_spawn = excluded.cross_machine_spawn',
+        userId, s.e2e ? 1 : 0, a.enabled ? 1 : 0, a.thresholdTokens, a.keepRecentTokens, cms ? 1 : 0,
       );
-      return { e2e: s.e2e, autoCompact: a };
+      return { e2e: s.e2e, crossMachineSpawn: cms, autoCompact: a };
     },
   };
 

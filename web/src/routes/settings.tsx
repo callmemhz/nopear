@@ -46,6 +46,29 @@ function E2eToggle() {
   );
 }
 
+function CrossMachineSpawnToggle() {
+  const settings = useEngine((s) => s.settings);
+  const [busy, setBusy] = useState(false);
+  const toggle = async () => {
+    if (!settings) return;
+    setBusy(true);
+    try { await engine.setCrossMachineSpawn(!(settings.crossMachineSpawn ?? false)); } catch (e) { reportError(e); } finally { setBusy(false); }
+  };
+  const on = settings?.crossMachineSpawn ?? false;
+  return (
+    <section className="card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-4">
+      <div className="flex-1">
+        <div className="text-sm font-medium">跨机器派生会话</div>
+        <p className="muted mt-1 text-xs">默认关闭。开启后，Agent 可通过 session_start 把子任务派发到你账号下的其他在线机器；关闭时仅允许在本机派生，遇到跨机权限或环境缺失会直接询问你。</p>
+      </div>
+      <label className="flex shrink-0 items-center gap-2 text-sm">
+        <input type="checkbox" checked={on} disabled={!settings || busy} onChange={() => void toggle()} />
+        {settings ? (on ? '已开启' : '已关闭') : '加载中…'}
+      </label>
+    </section>
+  );
+}
+
 /** Account auto-compaction: start summarizing old context once it reaches `thresholdTokens`. */
 function AutoCompact() {
   const settings = useEngine((s) => s.settings);
@@ -312,6 +335,7 @@ export function SettingsPage() {
         <UsagePanel />
         <WorkspaceSection />
         <BrowserNotifications />
+        <CrossMachineSpawnToggle />
         <E2eToggle />
         <AutoCompact />
         <Members />

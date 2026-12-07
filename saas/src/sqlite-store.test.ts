@@ -367,11 +367,11 @@ test('settings', async () => {
   const s = await fresh();
   const u = (await s.users.upsertDev('st@x.com')).id;
   const ac = { enabled: true, thresholdTokens: 300_000, keepRecentTokens: 20_000 };
-  assert.deepEqual(await s.settings.get(u), { e2e: false, autoCompact: ac });
-  assert.deepEqual(await s.settings.put(u, { e2e: true, autoCompact: ac }), { e2e: true, autoCompact: ac });
-  assert.deepEqual(await s.settings.get(u), { e2e: true, autoCompact: ac });
-  assert.deepEqual(await s.settings.put(u, { e2e: false, autoCompact: ac }), { e2e: false, autoCompact: ac });
-  assert.deepEqual(await s.settings.get(u), { e2e: false, autoCompact: ac });
+  assert.deepEqual(await s.settings.get(u), { e2e: false, crossMachineSpawn: false, autoCompact: ac });
+  assert.deepEqual(await s.settings.put(u, { e2e: true, crossMachineSpawn: false, autoCompact: ac }), { e2e: true, crossMachineSpawn: false, autoCompact: ac });
+  assert.deepEqual(await s.settings.get(u), { e2e: true, crossMachineSpawn: false, autoCompact: ac });
+  assert.deepEqual(await s.settings.put(u, { e2e: false, crossMachineSpawn: true, autoCompact: ac }), { e2e: false, crossMachineSpawn: true, autoCompact: ac });
+  assert.deepEqual(await s.settings.get(u), { e2e: false, crossMachineSpawn: true, autoCompact: ac });
   // out-of-range values are clamped on the way in, unknown/absent fields fall back to defaults
   const t = await s.settings.put(u, { e2e: false, autoCompact: { enabled: false, thresholdTokens: 1, keepRecentTokens: 10_000_000 } });
   assert.deepEqual(t.autoCompact, { enabled: false, thresholdTokens: 20_000, keepRecentTokens: 200_000 });
@@ -411,11 +411,15 @@ test('migration 3 adds the allowlist table to a v3.1 (user_version 2) database',
   db.exec('ALTER TABLE settings DROP COLUMN auto_compact_enabled; ALTER TABLE settings DROP COLUMN auto_compact_threshold_tokens; ALTER TABLE settings DROP COLUMN auto_compact_keep_recent_tokens;');
   // ...and migration 5.
   db.exec('ALTER TABLE users DROP COLUMN disabled_at; ALTER TABLE users DROP COLUMN last_seen_at; DROP TABLE access_requests;');
+  // ...and migration 6.
+  db.exec('ALTER TABLE projects DROP COLUMN archived;');
+  // ...and migration 7.
+  db.exec('ALTER TABLE settings DROP COLUMN cross_machine_spawn; ALTER TABLE session_index DROP COLUMN parent_session_id; ALTER TABLE session_index DROP COLUMN parent_worker_id;');
   db.close();
   const s2 = await openStore(`sqlite:${path}`);
   assert.equal(await s2.allowlist.count(), 0);
-  // migration 4 ran too: the new settings columns exist with the protocol defaults
-  assert.deepEqual(await s2.settings.get('nobody'), { e2e: false, autoCompact: { enabled: true, thresholdTokens: 300_000, keepRecentTokens: 20_000 } });
+  // migration 4 & 7 ran too: the new settings columns exist with the protocol defaults
+  assert.deepEqual(await s2.settings.get('nobody'), { e2e: false, crossMachineSpawn: false, autoCompact: { enabled: true, thresholdTokens: 300_000, keepRecentTokens: 20_000 } });
   await s2.close();
   const check = new DatabaseSync(path);
   assert.equal((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, MIGRATIONS_COUNT);

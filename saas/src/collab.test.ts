@@ -261,11 +261,11 @@ const AC = { enabled: true, thresholdTokens: 300_000, keepRecentTokens: 20_000 }
 
 test('settings', async () => {
   const { collab, hub, events, u } = await setup();
-  assert.deepEqual(await collab.getSettings(u), { e2e: false, autoCompact: AC });
+  assert.deepEqual(await collab.getSettings(u), { e2e: false, crossMachineSpawn: false, autoCompact: AC });
   const s = await collab.setSettings(u, { e2e: true });
-  assert.deepEqual(s, { e2e: true, autoCompact: AC });
-  assert.deepEqual(await collab.getSettings(u), { e2e: true, autoCompact: AC });
-  assert.deepEqual(events.list.map((x) => x.e), [{ type: 'settings.updated', settings: { e2e: true, autoCompact: AC } }]);
+  assert.deepEqual(s, { e2e: true, crossMachineSpawn: false, autoCompact: AC });
+  assert.deepEqual(await collab.getSettings(u), { e2e: true, crossMachineSpawn: false, autoCompact: AC });
+  assert.deepEqual(events.list.map((x) => x.e), [{ type: 'settings.updated', settings: { e2e: true, crossMachineSpawn: false, autoCompact: AC } }]);
   assert.deepEqual(hub.authz.sort(), ['w_a', 'w_b']);
   // PATCH semantics: autoCompact alone keeps e2e; partial objects merge; bad values are rejected.
   assert.deepEqual((await collab.setSettings(u, { autoCompact: { thresholdTokens: 500_000 } })).autoCompact,

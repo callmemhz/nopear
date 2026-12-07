@@ -16,7 +16,7 @@ export interface CollabHub {
   pushAuthz(workerId: string): Promise<void>;
 }
 export interface CollabEvents { emit(userId: string, e: SaasEvent): void }
-export type ToolCaller = { userId: string; workerId: string | null };
+export type ToolCaller = { userId: string; workerId: string | null; sessionId?: string };
 
 export class CollabError extends Error {
   constructor(readonly code: ToolErrorCode, message: string) {
@@ -123,12 +123,13 @@ export class Collab {
     return p;
   }
 
-  async updateProject(userId: string, id: string, patch: { name?: string; description?: string; paths?: Record<string, string> }): Promise<Project> {
+  async updateProject(userId: string, id: string, patch: { name?: string; description?: string; paths?: Record<string, string>; archived?: boolean }): Promise<Project> {
     await this.getProject(userId, id);
     if (patch.name !== undefined && (typeof patch.name !== 'string' || !patch.name.trim())) throw new CollabError('bad_request', 'name must be non-empty');
     if (patch.description !== undefined && typeof patch.description !== 'string') throw new CollabError('bad_request', 'description must be a string');
+    if (patch.archived !== undefined && typeof patch.archived !== 'boolean') throw new CollabError('bad_request', 'archived must be a boolean');
     const paths = patch.paths === undefined ? undefined : await this.checkPaths(userId, patch.paths);
-    const p = await this.store.projects.update(userId, id, { name: patch.name, description: patch.description, paths });
+    const p = await this.store.projects.update(userId, id, { name: patch.name, description: patch.description, paths, archived: patch.archived });
     if (!p) throw new CollabError('not_found', `project ${id} not found`);
     this.events.emit(userId, { type: 'project.updated', project: p });
     await this.notifyProjectsChanged(userId);
@@ -249,11 +250,14 @@ export class Collab {
     return this.store.settings.get(userId);
   }
 
-  async setSettings(userId: string, s: { e2e?: boolean; autoCompact?: Partial<AutoCompactSettings> }): Promise<AccountSettings> {
+  async setSettings(userId: string, s: { e2e?: boolean; crossMachineSpawn?: boolean; autoCompact?: Partial<AutoCompactSettings> }): Promise<AccountSettings> {
     const cur = await this.store.settings.get(userId);
     // PATCH semantics: an absent field keeps its current value; present fields are validated here (the store only
     // normalizes ranges).
     if (s?.e2e !== undefined && typeof s.e2e !== 'boolean') throw new CollabError('bad_request', 'e2e must be a boolean');
+    if (s?.crossMachineSpawn !== undefined && typeof s.crossMachineSpawn !== 'boolean') {
+      throw new CollabError('bad_request', 'crossMachineSpawn must be a boolean');
+    }
     const ac = s?.autoCompact;
     if (ac !== undefined) {
       if (ac === null || typeof ac !== 'object') throw new CollabError('bad_request', 'autoCompact must be an object');
@@ -265,6 +269,7 @@ export class Collab {
     }
     const next: AccountSettings = {
       e2e: s?.e2e ?? cur.e2e,
+      crossMachineSpawn: s?.crossMachineSpawn ?? cur.crossMachineSpawn ?? false,
       autoCompact: { ...cur.autoCompact, ...(ac ?? {}) },
     };
     const saved = await this.store.settings.put(userId, next);
@@ -356,6 +361,6 @@ export class Collab {
   async onTool(workerId: string, f: Extract<WorkerToSaas, { t: 'tool' }>): Promise<ToolOutcome> {
     const userId = await this.claimedOwner(workerId);
     if (!userId) return { ok: false, error: { code: 'forbidden', message: 'machine is not claimed' } };
-    return executeTool(this, { userId, workerId }, f.name, f.args);
+    return executeTool(this, { userId, workerId, sessionId: f.sessionId }, f.name, f.args);
   }
 }

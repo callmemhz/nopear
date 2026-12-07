@@ -5,7 +5,7 @@ import { sessionKey } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { relativeTime } from '../lib/format';
 import { useUnreadMap, type UnreadEntry } from '../lib/notifications';
-import { filterSessions, groupSessions, loadCollapsed, saveCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, UNGROUPED, type SessionActivity, type SessionFilter } from '@nopear/core';
+import { filterSessions, groupSessions, loadCollapsed, saveCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, UNGROUPED, type SessionActivity, type SessionFilter, type SessionGroup } from '@nopear/core';
 import { reportError } from '../routes/root';
 import { Icon } from './Icons';
 
@@ -52,8 +52,8 @@ export function useCollapsedGroups() {
 
 const actionBtn = 'grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-active hover:text-ink';
 
-function Row({ s, density, unread, onSelect }: {
-  s: Session; density: SessionDensity; unread?: UnreadEntry; onSelect?: () => void;
+function Row({ s, density, unread, isChild = false, crossMachine = false, onSelect }: {
+  s: Session; density: SessionDensity; unread?: UnreadEntry; isChild?: boolean; crossMachine?: boolean; onSelect?: () => void;
 }) {
   const params = useParams({ strict: false }) as { sessionId?: string; workerId?: string };
   const label = useEngine((st) => st.machines[s.workerId]?.label ?? s.workerId);
@@ -79,10 +79,16 @@ function Row({ s, density, unread, onSelect }: {
       } ${active ? 'bg-active text-ink' : unread ? 'text-ink hover:bg-hover' : 'text-ink/85 hover:bg-hover'}`}
     >
       <div className="flex w-full items-center gap-2">
+        {isChild && <span className="shrink-0 text-[11px] text-faint" aria-hidden="true">↳</span>}
         <StatusDot status={s.status} taskCount={s.taskCount} />
         {s.runtime && s.runtime !== 'pi' && (
           <span className="shrink-0 rounded bg-active px-1 py-0.5 text-[10px] font-medium uppercase text-subtle" title={`引擎: ${s.runtime}`}>
             {s.runtime === 'claude' ? 'CC' : s.runtime === 'codex' ? 'CX' : s.runtime === 'agy' ? 'AGY' : 'GK'}
+          </span>
+        )}
+        {crossMachine && (
+          <span className="shrink-0 rounded bg-active px-1 py-0.5 text-[10px] text-subtle" title={`跨机器子会话 · ${label}`}>
+            {label}
           </span>
         )}
         <span className={`min-w-0 flex-1 truncate ${unread ? 'font-semibold' : ''}`}>{s.title || '未命名会话'}</span>
@@ -123,8 +129,9 @@ function Row({ s, density, unread, onSelect }: {
   );
 }
 
-function SectionHeader({ name, count, unreadCount = 0, collapsed, onToggle, onNew }: {
-  name: string; count?: number; unreadCount?: number; collapsed?: boolean; onToggle?: () => void; onNew?: () => void;
+function SectionHeader({ name, count, unreadCount = 0, collapsed, archived = false, onToggle, onNew, onArchiveToggle }: {
+  name: string; count?: number; unreadCount?: number; collapsed?: boolean; archived?: boolean;
+  onToggle?: () => void; onNew?: () => void; onArchiveToggle?: () => void;
 }) {
   const label = (
     <>
@@ -138,16 +145,30 @@ function SectionHeader({ name, count, unreadCount = 0, collapsed, onToggle, onNe
       )}
     </>
   );
+  const hoverBtn = 'grid h-7 w-7 md:h-6 md:w-6 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink focus:opacity-100 group-hover/hdr:opacity-100 [@media(hover:hover)]:opacity-0';
   return (
-    <div className="group/hdr flex h-7 items-center gap-1 pl-2 pr-1 pt-2">
+    <div className="group/hdr flex h-7 items-center gap-0.5 pl-2 pr-1 pt-2">
       {onToggle ? (
         <button className="flex min-w-0 flex-1 items-center gap-1 text-left text-[12px] font-medium text-subtle hover:text-ink"
           aria-expanded={!collapsed} title={collapsed ? '展开' : '折叠'} onClick={onToggle}>{label}</button>
       ) : (
         <div className="flex min-w-0 flex-1 items-center gap-1 text-[12px] font-medium text-subtle">{label}</div>
       )}
+      {onArchiveToggle && (
+        <button
+          type="button"
+          className={archived
+            ? 'grid h-7 w-7 md:h-6 md:w-6 place-items-center rounded-md text-subtle opacity-65 hover:bg-hover hover:text-ink hover:opacity-100 focus:opacity-100 group-hover/hdr:opacity-100'
+            : hoverBtn}
+          title={archived ? `取消归档项目「${name}」` : `归档项目「${name}」`}
+          aria-label={archived ? `取消归档项目「${name}」` : `归档项目「${name}」`}
+          onClick={onArchiveToggle}
+        >
+          <Icon name={archived ? 'unarchive' : 'archive'} size={13} />
+        </button>
+      )}
       {onNew && (
-        <button className="grid h-7 w-7 md:h-6 md:w-6 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink focus:opacity-100 group-hover/hdr:opacity-100 [@media(hover:hover)]:opacity-0"
+        <button type="button" className={hoverBtn}
           title={`在「${name}」新建会话`} aria-label={`在「${name}」新建会话`} onClick={onNew}>
           <Icon name="plus" size={14} />
         </button>
@@ -156,7 +177,7 @@ function SectionHeader({ name, count, unreadCount = 0, collapsed, onToggle, onNe
   );
 }
 
-/** Sidebar sessions: 「置顶」, then one collapsible group per project (most recent first), 「未分类」 last. */
+/** Sidebar sessions: 「置顶」, then one collapsible group per project (most recent first), 「未分类」 last, plus a collapsible archived-projects section. */
 export function SessionList({ filter, project = '', query = '', density = 'compact', onNewInProject, onSelect }: {
   filter: SessionFilter; project?: string; query?: string; density?: SessionDensity;
   onNewInProject?: (projectId: string, recentWorkers: string[]) => void; onSelect?: () => void;
@@ -166,49 +187,134 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
   const unread = useUnreadMap();
   const { collapsed, toggle } = useCollapsedGroups();
   const [limits, setLimits] = useState<Record<string, number>>({});
-  const { pinned, groups } = useMemo(
+  const [showArchivedProjects, setShowArchivedProjects] = useState(false);
+  const { pinned, groups, archivedGroups } = useMemo(
     () => groupSessions(Object.values(sessions).flatMap((m) => Object.values(m)), projects, { filter, project, query }),
     [sessions, projects, filter, project, query]);
+  const { childrenByParent, nestedChildKeys } = useMemo(() => {
+    const all: Session[] = [
+      ...pinned,
+      ...groups.flatMap((g) => g.sessions),
+      ...archivedGroups.flatMap((g) => g.sessions),
+    ];
+    const present = new Set(all.map((s) => sessionKey(s.workerId, s.id)));
+    const byParent = new Map<string, Session[]>();
+    const nested = new Set<string>();
+    for (const s of all) {
+      if (!s.parentSessionId) continue;
+      const selfKey = sessionKey(s.workerId, s.id);
+      const pKey = sessionKey(s.parentWorkerId ?? s.workerId, s.parentSessionId);
+      if (pKey === selfKey || !present.has(pKey)) continue;
+      let list = byParent.get(pKey);
+      if (!list) { list = []; byParent.set(pKey, list); }
+      list.push(s);
+      nested.add(selfKey);
+    }
+    return { childrenByParent: byParent, nestedChildKeys: nested };
+  }, [pinned, groups, archivedGroups]);
   const searching = query.trim() !== '';
-  if (pinned.length + groups.length === 0) {
+  const archivedOpen = searching || showArchivedProjects;
+
+  const renderTree = (s: Session, depth = 0, parentWorkerId?: string): React.ReactNode => {
+    const k = sessionKey(s.workerId, s.id);
+    const kids = depth < 4 ? childrenByParent.get(k) : undefined;
+    return (
+      <div key={k}>
+        <Row
+          s={s}
+          density={density}
+          unread={unread[k]}
+          isChild={depth > 0}
+          crossMachine={depth > 0 && parentWorkerId !== undefined && parentWorkerId !== s.workerId}
+          onSelect={onSelect}
+        />
+        {kids && kids.length > 0 && (
+          <div className="ml-3 border-l border-line/70 pl-1.5" data-testid="child-sessions">
+            {kids.map((c) => renderTree(c, depth + 1, s.workerId))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  if (pinned.length + groups.length + archivedGroups.length === 0) {
     return <p className="muted px-3 py-6 text-center text-xs">{searching ? '没有匹配的会话' : filter === 'archived' ? '没有归档的会话' : filter === 'starred' ? '没有星标会话' : '还没有会话'}</p>;
   }
+
+  const renderGroup = (g: SessionGroup, isArchived: boolean) => {
+    const shut = !searching && collapsed.has(g.id);
+    const onNew = onNewInProject && g.id !== UNGROUPED
+      ? () => onNewInProject(g.id, [...new Set(g.sessions.map((s) => s.workerId))]) : undefined;
+    const onArchiveToggle = g.id !== UNGROUPED && projects[g.id]
+      ? () => { engine.updateProject(g.id, { archived: !isArchived }).catch(reportError); }
+      : undefined;
+    const topLevel = g.sessions.filter((s) => !nestedChildKeys.has(sessionKey(s.workerId, s.id)));
+    const limit = searching ? topLevel.length : (limits[g.id] ?? GROUP_PAGE_SIZE);
+    const visible = topLevel.slice(0, limit);
+    const remaining = topLevel.length - visible.length;
+    const groupUnread = g.sessions.reduce((n, s) => n + (unread[sessionKey(s.workerId, s.id)] ? 1 : 0), 0);
+    return (
+      <section key={g.id} data-testid="session-group" data-group={g.id} data-archived-project={isArchived ? 'true' : undefined}>
+        <SectionHeader
+          name={g.name}
+          count={g.sessions.length}
+          unreadCount={shut ? groupUnread : 0}
+          collapsed={shut}
+          archived={isArchived}
+          onToggle={() => toggle(g.id)}
+          onNew={onNew}
+          onArchiveToggle={onArchiveToggle}
+        />
+        {!shut && (
+          <>
+            {visible.map((s) => renderTree(s))}
+            {isArchived && g.sessions.length === 0 && (
+              <div className="px-4 py-1 text-[11.5px] text-faint">暂无活跃会话</div>
+            )}
+            {remaining > 0 && (
+              <button
+                type="button"
+                className="flex h-8 md:h-7 w-full items-center gap-1 rounded-lg px-2 text-[12px] text-faint hover:bg-hover hover:text-ink"
+                onClick={() => setLimits((prev) => ({ ...prev, [g.id]: (prev[g.id] ?? GROUP_PAGE_SIZE) + GROUP_PAGE_STEP }))}
+              >
+                显示更多（还有 {remaining} 条）
+              </button>
+            )}
+          </>
+        )}
+      </section>
+    );
+  };
+
   return (
     <div>
       {pinned.length > 0 && (
         <section>
           <SectionHeader name="置顶" />
-          {pinned.map((s) => <Row key={s.workerId + s.id} s={s} density={density} unread={unread[sessionKey(s.workerId, s.id)]} onSelect={onSelect} />)}
+          {pinned.filter((s) => !nestedChildKeys.has(sessionKey(s.workerId, s.id))).map((s) => renderTree(s))}
         </section>
       )}
-      {groups.map((g) => {
-        const shut = !searching && collapsed.has(g.id);
-        const onNew = onNewInProject && g.id !== UNGROUPED
-          ? () => onNewInProject(g.id, [...new Set(g.sessions.map((s) => s.workerId))]) : undefined;
-        const limit = searching ? g.sessions.length : (limits[g.id] ?? GROUP_PAGE_SIZE);
-        const visible = g.sessions.slice(0, limit);
-        const remaining = g.sessions.length - visible.length;
-        const groupUnread = g.sessions.reduce((n, s) => n + (unread[sessionKey(s.workerId, s.id)] ? 1 : 0), 0);
-        return (
-          <section key={g.id} data-testid="session-group" data-group={g.id}>
-            <SectionHeader name={g.name} count={g.sessions.length} unreadCount={shut ? groupUnread : 0} collapsed={shut} onToggle={() => toggle(g.id)} onNew={onNew} />
-            {!shut && (
-              <>
-                {visible.map((s) => <Row key={s.workerId + s.id} s={s} density={density} unread={unread[sessionKey(s.workerId, s.id)]} onSelect={onSelect} />)}
-                {remaining > 0 && (
-                  <button
-                    type="button"
-                    className="flex h-8 md:h-7 w-full items-center gap-1 rounded-lg px-2 text-[12px] text-faint hover:bg-hover hover:text-ink"
-                    onClick={() => setLimits((prev) => ({ ...prev, [g.id]: (prev[g.id] ?? GROUP_PAGE_SIZE) + GROUP_PAGE_STEP }))}
-                  >
-                    显示更多（还有 {remaining} 条）
-                  </button>
-                )}
-              </>
-            )}
-          </section>
-        );
-      })}
+      {groups.map((g) => renderGroup(g, Boolean(projects[g.id]?.archived)))}
+      {archivedGroups.length > 0 && (
+        <div className="mt-3 border-t border-line/60 pt-1.5" data-testid="archived-projects">
+          <button
+            type="button"
+            className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-[12px] font-medium text-faint hover:bg-hover hover:text-ink"
+            aria-expanded={archivedOpen}
+            onClick={() => setShowArchivedProjects((v) => !v)}
+          >
+            <Icon name="chevronRight" size={12} className={`transition-transform ${archivedOpen ? 'rotate-90' : ''}`} />
+            <Icon name="archive" size={12} />
+            <span className="truncate">已归档项目</span>
+            <span className="font-normal text-faint">{archivedGroups.length}</span>
+          </button>
+          {archivedOpen && (
+            <div className="opacity-85">
+              {archivedGroups.map((g) => renderGroup(g, true))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

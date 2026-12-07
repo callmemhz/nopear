@@ -88,6 +88,7 @@ export interface NoPearEngine {
   loadMemory(scope: MemoryScope, projectId: string | null): Promise<MemoryDoc>;
   saveMemory(scope: MemoryScope, projectId: string | null, content: string): Promise<MemoryDoc>;
   setE2e(on: boolean): Promise<void>;
+  setCrossMachineSpawn(on: boolean): Promise<void>;
   /** Account auto-compaction; partial updates keep the fields that are not given. */
   setAutoCompact(patch: Partial<AutoCompactSettings>): Promise<AccountSettings>;
   createApiToken(label: string): Promise<string>;
@@ -1156,6 +1157,10 @@ export function createNoPearEngine(opts: {
     },
     async setE2e(on) {
       const { settings } = await saas.patchSettings({ e2e: on });
+      applySettings(settings);
+    },
+    async setCrossMachineSpawn(on) {
+      const { settings } = await saas.patchSettings({ crossMachineSpawn: on });
       applySettings(settings);
     },
     async setAutoCompact(patch) {

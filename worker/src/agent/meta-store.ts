@@ -16,7 +16,10 @@ export interface SessionMeta {
   id: string; kind: SessionKind; runtime?: AgentRuntime; cliSessionId?: string;
   /** Per-runtime external ACP session IDs (supports mid-session switching between agents). */
   cliSessionIds?: Partial<Record<AgentRuntime, CliSessionRef>>;
-  projectId?: string; title: string; cwd: string; sessionFile: string;
+  projectId?: string;
+  parentSessionId?: string;
+  parentWorkerId?: string;
+  title: string; cwd: string; sessionFile: string;
   createdAt: string; lastActivityAt: string; preview: string; pinned: boolean; starred: boolean; archived: boolean;
   model: string; thinking: ThinkingLevel; approvalMode?: ApprovalMode; leafId?: string | null;
   /** Who set the title (see titles.ts); absent on sessions created before titles were tracked = 'prompt'. */

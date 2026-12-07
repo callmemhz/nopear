@@ -143,12 +143,44 @@ const HANDLERS: Record<ToolName, Handler> = {
   },
   async session_start(c, caller, a) {
     const workerId = a.workerId as string;
+    if (caller.workerId !== null && workerId !== caller.workerId) {
+      const settings = await c.getSettings(caller.userId);
+      if (!settings.crossMachineSpawn) {
+        throw new CollabError(
+          'forbidden',
+          'cross-machine session_start is disabled in account settings; ask the user instead of delegating to another machine',
+        );
+      }
+    }
     const projectId = opt<string>(a.projectId);
     const project = projectId === undefined ? undefined : await c.getProject(caller.userId, projectId);
     const cwd = opt<string>(a.cwd) ?? project?.paths[workerId];
     const args: Args = { text: a.prompt as string, clientMsgId: `tool-${randomId(8)}` };
     if (cwd !== undefined) args.cwd = cwd;
     if (projectId !== undefined) args.projectId = projectId;
+
+    let runtime = opt<string>(a.runtime);
+    let model = opt<string>(a.model);
+    let approvalMode: string | undefined;
+    if (caller.workerId && caller.sessionId) {
+      args.parentSessionId = caller.sessionId;
+      args.parentWorkerId = caller.workerId;
+      if (runtime === undefined || model === undefined) {
+        try {
+          const parentRes = await workerRpc<{ session: Session }>(c, caller.workerId, 'sessions.get', { sessionId: caller.sessionId });
+          const parent = parentRes.session;
+          if (runtime === undefined && parent?.runtime) runtime = parent.runtime;
+          if (model === undefined && parent?.model && (!a.runtime || a.runtime === parent.runtime)) model = parent.model;
+          if (parent?.approvalMode) approvalMode = parent.approvalMode;
+        } catch {
+          // Best-effort parent inheritance
+        }
+      }
+    }
+    if (runtime !== undefined) args.runtime = runtime;
+    if (model !== undefined) args.model = model;
+    if (approvalMode !== undefined) args.approvalMode = approvalMode;
+
     const res = await workerRpc<{ session: Session }>(c, workerId, 'sessions.create', args);
     return { sessionId: res.session.id };
   },

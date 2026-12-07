@@ -264,6 +264,8 @@ export class AcpSessionHost {
     };
     const projectId = opts.projectId ?? args.projectId ?? this.deps.autoProject?.(cwd);
     if (projectId) meta.projectId = projectId;
+    if (args.parentSessionId) meta.parentSessionId = args.parentSessionId;
+    if (args.parentWorkerId) meta.parentWorkerId = args.parentWorkerId;
     await this.deps.meta.put(meta);
     await this.ensureLive(id);
     this.deps.notify(id);
@@ -745,6 +747,8 @@ export class AcpSessionHost {
       taskCount: 0,
     };
     if (m.projectId) s.projectId = m.projectId;
+    if (m.parentSessionId) s.parentSessionId = m.parentSessionId;
+    if (m.parentWorkerId) s.parentWorkerId = m.parentWorkerId;
     return s;
   }
 
