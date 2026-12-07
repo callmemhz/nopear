@@ -302,6 +302,11 @@ export function renderBrowserHtml(): string {
   document.getElementById('backBtn').onclick = () => send({ type: 'back' });
   document.getElementById('fwdBtn').onclick = () => send({ type: 'forward' });
   document.getElementById('reloadBtn').onclick = () => send({ type: 'reload' });
+  window.addEventListener('message', (e) => {
+    const d = e.data;
+    if (!d || d.type !== 'nopear-nav') return;
+    if (d.action === 'back' || d.action === 'forward' || d.action === 'reload') send({ type: d.action });
+  });
   document.getElementById('imeBtn').onclick = () => {
     textBar.classList.toggle('open');
     if (textBar.classList.contains('open')) textInput.focus();
