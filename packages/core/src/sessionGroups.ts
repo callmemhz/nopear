@@ -1,5 +1,5 @@
 // Sidebar / drawer session list model (shared by web and mobile): filter (all / starred / archived + project + search) and group by project.
-import type { Project, Session } from '@nopear/protocol';
+import { THINKING_LEVELS, type AgentRuntime, type ApprovalMode, type Project, type RuntimeInfo, type Session, type ThinkingLevel } from '@nopear/protocol';
 
 export type SessionFilter = 'all' | 'starred' | 'archived';
 /** Group / project-filter id for sessions without a (known) project. */
@@ -23,6 +23,7 @@ export function filterSessions(all: Session[], filter: SessionFilter, project = 
 /**
  * Pinned sessions (not in archived view) get their own section; the rest are grouped one group per project, ordered by
  * the group's most recent activity; untagged sessions (or tagged with a project that no longer exists) go to 「未分类」, last.
+ * Projects marked `archived` are separated into `archivedGroups` (unless the user explicitly filters by a single project).
  */
 export function groupSessions(all: Session[], projects: Record<string, Project>, o: { filter: SessionFilter; project: string; query: string }) {
   const list = filterSessions(all, o.filter, o.project).filter((s) => matchesSearch(s, o.query));
@@ -36,8 +37,24 @@ export function groupSessions(all: Session[], projects: Record<string, Project>,
     if (!g) { g = { id, name: p ? p.name : '未分类', sessions: [], lastActivityAt: s.lastActivityAt }; byId.set(id, g); }
     g.sessions.push(s);
   }
-  const groups = [...byId.values()].sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
-  return { pinned, groups };
+  const splitArchived = o.project === '';
+  // When viewing the main list with no filter/search, include archived projects even if they have 0 active sessions so they remain discoverable and restorable.
+  if (splitArchived && o.filter === 'all' && o.query.trim() === '') {
+    for (const p of Object.values(projects)) {
+      if (p.archived && !byId.has(p.id)) {
+        byId.set(p.id, { id: p.id, name: p.name, sessions: [], lastActivityAt: p.updatedAt });
+      }
+    }
+  }
+  const allGroups = [...byId.values()].sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
+  if (!splitArchived) return { pinned, groups: allGroups, archivedGroups: [] as SessionGroup[] };
+  const groups: SessionGroup[] = [];
+  const archivedGroups: SessionGroup[] = [];
+  for (const g of allGroups) {
+    if (g.id !== UNGROUPED && projects[g.id]?.archived) archivedGroups.push(g);
+    else groups.push(g);
+  }
+  return { pinned, groups, archivedGroups };
 }
 
 /** Minimal synchronous storage (localStorage-like). */
@@ -86,4 +103,72 @@ export function pickProjectTarget(p: Project, o: { current?: string; recent: str
   const candidates = [...(o.current ? [o.current] : []), ...o.recent, ...Object.keys(p.paths)];
   const w = candidates.find((id) => o.online.has(id) && p.paths[id]);
   return w ? { workerId: w, cwd: p.paths[w]! } : {};
+}
+
+const RUNTIME_THINKING_LEVELS: Record<AgentRuntime, readonly ThinkingLevel[]> = {
+  pi: THINKING_LEVELS,
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  agy: ['low', 'medium', 'high', 'xhigh'],
+  codex: ['low', 'medium', 'high', 'xhigh'],
+  grok: ['low', 'medium', 'high', 'xhigh'],
+};
+
+/** Clamp a thinking level to one supported by `runtime`. */
+export function clampThinkingForRuntime(runtime: AgentRuntime, thinking: ThinkingLevel): ThinkingLevel {
+  const levels = RUNTIME_THINKING_LEVELS[runtime] ?? THINKING_LEVELS;
+  if (levels.includes(thinking)) return thinking;
+  return levels.includes('high') ? 'high' : levels[0]!;
+}
+
+export interface ProjectSessionDefaults {
+  runtime: AgentRuntime;
+  model: string;
+  thinking: ThinkingLevel;
+  approvalMode?: ApprovalMode;
+}
+
+/**
+ * Most recently used agent runtime, model, thinking effort (and approval mode) for a project, validated against the
+ * target worker's available runtimes/models when provided. Prefers non-archived sessions and sessions on `workerId`.
+ */
+export function pickProjectSessionDefaults(
+  sessions: Iterable<Session>,
+  projectId: string,
+  opts: { workerId?: string; runtimes?: RuntimeInfo[]; defaultModel?: string; defaultThinking?: ThinkingLevel } = {},
+): ProjectSessionDefaults | null {
+  if (!projectId) return null;
+  const candidates: Session[] = [];
+  for (const s of sessions) {
+    if (s.projectId === projectId) candidates.push(s);
+  }
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    if (a.archived !== b.archived) return a.archived ? 1 : -1;
+    if (opts.workerId) {
+      const aMatch = a.workerId === opts.workerId;
+      const bMatch = b.workerId === opts.workerId;
+      if (aMatch !== bMatch) return aMatch ? -1 : 1;
+    }
+    return b.lastActivityAt.localeCompare(a.lastActivityAt) || b.createdAt.localeCompare(a.createdAt);
+  });
+
+  const runtimes = opts.runtimes && opts.runtimes.length > 0 ? opts.runtimes : undefined;
+  for (const s of candidates) {
+    const rt: AgentRuntime = s.runtime ?? 'pi';
+    if (runtimes) {
+      const rtInfo = runtimes.find((r) => r.id === rt);
+      if (!rtInfo || !rtInfo.available) continue;
+      const modelOk = Boolean(s.model) && (rtInfo.models.length === 0 || rtInfo.models.some((m) => m.id === s.model));
+      const model = modelOk ? s.model : (rtInfo.defaultModel || opts.defaultModel || s.model);
+      const thinking = clampThinkingForRuntime(rt, s.thinking || opts.defaultThinking || 'medium');
+      return { runtime: rt, model, thinking, ...(s.approvalMode ? { approvalMode: s.approvalMode } : {}) };
+    }
+    // Older worker without `runtimes` metadata only supports 'pi'.
+    if (rt !== 'pi') continue;
+    const model = s.model || opts.defaultModel || '';
+    const thinking = clampThinkingForRuntime(rt, s.thinking || opts.defaultThinking || 'medium');
+    return { runtime: rt, model, thinking, ...(s.approvalMode ? { approvalMode: s.approvalMode } : {}) };
+  }
+  return null;
 }

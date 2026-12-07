@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import type { AgentRuntime, ApprovalMode, Attachment, ThinkingLevel } from '@nopear/protocol';
+import { clampThinkingForRuntime, pickProjectSessionDefaults } from '@nopear/core';
 import { engine, useEngine } from '../engine';
 import { ModelPicker } from '../components/ModelPicker';
 import { AttachmentChips, AttachmentPicker } from '../components/Composer';
@@ -18,15 +19,23 @@ export function NewSessionPage() {
   const conn = useEngine((s) => s.machineConn);
   const infos = useEngine((s) => s.workerInfo);
   const projects = useEngine((s) => s.projects);
+  const sessions = useEngine((s) => s.sessions);
 
   const online = useMemo(
     () => Object.values(machines).filter((m) => m.online && conn[m.workerId] !== 'offline'),
     [machines, conn],
   );
-  const projectList = useMemo(
-    () => Object.values(projects).sort((a, b) => a.name.localeCompare(b.name)),
-    [projects],
+  const allSessions = useMemo(
+    () => Object.values(sessions).flatMap((m) => Object.values(m)),
+    [sessions],
   );
+  const { activeProjects, archivedProjects } = useMemo(() => {
+    const sorted = Object.values(projects).sort((a, b) => a.name.localeCompare(b.name));
+    return {
+      activeProjects: sorted.filter((p) => !p.archived),
+      archivedProjects: sorted.filter((p) => p.archived),
+    };
+  }, [projects]);
 
   const [projectId, setProjectId] = useState(search.projectId ?? '');
   const projectPath = (w: string, pid = projectId) => (pid && projects[pid]?.paths[w]) || '';
@@ -71,17 +80,48 @@ export function NewSessionPage() {
     if (!selectedOnline && online[0]) setWorkerId(online[0].workerId);
   }, [online, selectedOnline]);
 
-  const appliedFor = useRef<string | null>(null);
+  const appliedScope = useRef<string | null>(null);
+  const appliedProjectDefaults = useRef(false);
+  const userTouchedModel = useRef(false);
+
   useEffect(() => {
-    if (!info || appliedFor.current === workerId) return;
-    appliedFor.current = workerId;
-    const firstAvail = info.runtimes?.find((r) => r.available && r.id !== 'pi') ?? info.runtimes?.find((r) => r.available);
-    const nextRt = firstAvail?.id ?? 'pi';
-    setRuntime(nextRt);
-    setCwd(projectPath(workerId) || info.defaultCwd);
-    setModel(firstAvail ? firstAvail.defaultModel : info.defaultModel);
-    setThinking(info.defaultThinking);
-  }, [info, workerId]);
+    if (!info) return;
+    const scope = `${workerId}::${projectId}`;
+    const scopeChanged = appliedScope.current !== scope;
+    if (!scopeChanged && (appliedProjectDefaults.current || userTouchedModel.current || !projectId)) return;
+
+    const projectDefaults = projectId
+      ? pickProjectSessionDefaults(allSessions, projectId, {
+          workerId,
+          runtimes: info.runtimes,
+          defaultModel: info.defaultModel,
+          defaultThinking: info.defaultThinking,
+        })
+      : null;
+
+    if (!scopeChanged && !projectDefaults) return;
+
+    if (scopeChanged) {
+      appliedScope.current = scope;
+      userTouchedModel.current = false;
+      setCwd(projectPath(workerId, projectId) || info.defaultCwd);
+    }
+
+    if (projectDefaults) {
+      appliedProjectDefaults.current = true;
+      setRuntime(projectDefaults.runtime);
+      setModel(projectDefaults.model);
+      setThinking(projectDefaults.thinking);
+      if (projectDefaults.approvalMode) setApprovalMode(projectDefaults.approvalMode);
+    } else {
+      appliedProjectDefaults.current = false;
+      const firstAvail = info.runtimes?.find((r) => r.available && r.id !== 'pi') ?? info.runtimes?.find((r) => r.available);
+      const nextRt = firstAvail?.id ?? 'pi';
+      setRuntime(nextRt);
+      setModel(firstAvail ? firstAvail.defaultModel : info.defaultModel);
+      setThinking(clampThinkingForRuntime(nextRt, info.defaultThinking));
+    }
+  }, [info, workerId, projectId, allSessions]);
 
   useLayoutEffect(() => {
     const el = ta.current;
@@ -93,9 +133,11 @@ export function NewSessionPage() {
   }, [text]);
 
   const switchRuntime = (next: AgentRuntime) => {
+    userTouchedModel.current = true;
     setRuntime(next);
     const rt = runtimes?.find((r) => r.id === next);
     if (rt) setModel(rt.defaultModel);
+    setThinking((prev) => clampThinkingForRuntime(next, prev));
   };
 
   const canSend = !busy && selectedOnline && (text.trim() !== '' || attachments.length > 0);
@@ -186,7 +228,12 @@ export function NewSessionPage() {
               >
                 <option value="">未分类</option>
                 {projectId && !projects[projectId] && <option value={projectId}>{projectId}</option>}
-                {projectList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {activeProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {archivedProjects.length > 0 && (
+                  <optgroup label="已归档">
+                    {archivedProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </optgroup>
+                )}
               </select>
 
               <span className="hidden text-faint sm:inline">·</span>
@@ -263,8 +310,8 @@ export function NewSessionPage() {
                   model={model}
                   thinking={thinking}
                   approvalMode={approvalMode}
-                  onApprovalChange={setApprovalMode}
-                  onChange={(v) => { setModel(v.model); setThinking(v.thinking); }}
+                  onApprovalChange={(m) => { userTouchedModel.current = true; setApprovalMode(m); }}
+                  onChange={(v) => { userTouchedModel.current = true; setModel(v.model); setThinking(v.thinking); }}
                 />
               </div>
 

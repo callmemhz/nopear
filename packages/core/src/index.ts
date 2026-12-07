@@ -20,7 +20,8 @@ export { groupBoard, canDropOn, dropPatch, type BoardColumns } from './collab';
 export { recentCwds, parentDir, pathCrumbs, joinDir, sessionPlaceLabel, type CwdSuggestion, type CwdSourceState, type SessionPlaceLabel } from './cwd';
 export {
   UNGROUPED, matchesSearch, filterSessions, groupSessions, parseCollapsed, serializeCollapsed, toggleCollapsed, loadCollapsed,
-  saveCollapsed, latestSession, pickProjectTarget, type SessionFilter, type SessionGroup, type SyncStorage,
+  saveCollapsed, latestSession, pickProjectTarget, clampThinkingForRuntime, pickProjectSessionDefaults,
+  type SessionFilter, type SessionGroup, type SyncStorage, type ProjectSessionDefaults,
 } from './sessionGroups';
 export {
   toolCategory, entryState, summarizeTools, buildTurns, sameEntries, sameSegments, isLongText,

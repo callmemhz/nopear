@@ -125,4 +125,37 @@ describe('Sidebar', () => {
     // Sidebar navigates directly to /new without opening a modal dialog
     expect(el.textContent).not.toContain('新建会话');
   });
+
+  it('archives and restores a project via the sidebar archive button and collapsible archived section', async () => {
+    const spy = vi.spyOn(engine, 'updateProject').mockImplementation(async (id, patch) => {
+      const cur = engine.store.getState().projects[id]!;
+      const next = { ...cur, ...patch };
+      engine.store.setState((s) => ({ projects: { ...s.projects, [id]: next } }));
+      return next;
+    });
+
+    // Ungrouped does not have an archive button; Alpha does
+    expect(el.querySelector('button[aria-label="归档项目「未分类」"]')).toBeNull();
+    const archiveAlpha = el.querySelector<HTMLButtonElement>('button[aria-label="归档项目「Alpha」"]')!;
+    await act(async () => { archiveAlpha.click(); });
+    expect(spy).toHaveBeenCalledWith('p1', { archived: true });
+
+    // Alpha moved into the collapsed archived-projects section
+    expect(groupNames()).toEqual(['未分类1', 'Beta1']);
+    const archivedSection = el.querySelector('[data-testid="archived-projects"]')!;
+    expect(archivedSection).not.toBeNull();
+    expect(archivedSection.textContent).toContain('已归档项目');
+
+    // Expanding reveals Alpha and its unarchive button
+    const toggleBtn = archivedSection.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    await act(async () => { toggleBtn.click(); });
+    expect(el.querySelector('[data-group="p1"]')?.getAttribute('data-archived-project')).toBe('true');
+
+    // Unarchiving brings Alpha back to main groups
+    const unarchiveAlpha = el.querySelector<HTMLButtonElement>('button[aria-label="取消归档项目「Alpha」"]')!;
+    await act(async () => { unarchiveAlpha.click(); });
+    expect(spy).toHaveBeenCalledWith('p1', { archived: false });
+    expect(el.querySelector('[data-testid="archived-projects"]')).toBeNull();
+    expect(groupNames()).toEqual(['未分类1', 'Beta1', 'Alpha2']);
+  });
 });

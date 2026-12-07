@@ -27,7 +27,13 @@ function FilterMenu({ filter, setFilter, project, setProject, density, setDensit
 }) {
   const [open, setOpen] = useState(false);
   const projects = useEngine((s) => s.projects);
-  const projectList = useMemo(() => Object.values(projects).sort((a, b) => a.name.localeCompare(b.name)), [projects]);
+  const { activeProjects, archivedProjects } = useMemo(() => {
+    const sorted = Object.values(projects).sort((a, b) => a.name.localeCompare(b.name));
+    return {
+      activeProjects: sorted.filter((p) => !p.archived),
+      archivedProjects: sorted.filter((p) => p.archived),
+    };
+  }, [projects]);
   const active = filter !== 'all' || project !== '';
   return (
     <Popover open={open} onClose={() => setOpen(false)} className="right-0 w-56 space-y-2"
@@ -59,7 +65,12 @@ function FilterMenu({ filter, setFilter, project, setProject, density, setDensit
       <select className="input h-8 py-0 text-xs" title="按项目筛选" value={project} onChange={(e) => setProject(e.target.value)}>
         <option value="">全部项目</option>
         <option value={NO_PROJECT}>无项目</option>
-        {projectList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        {activeProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        {archivedProjects.length > 0 && (
+          <optgroup label="已归档">
+            {archivedProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </optgroup>
+        )}
       </select>
       {active && <button className="btn-ghost w-full justify-center py-1 text-xs" onClick={() => { setFilter('all'); setProject(''); }}>清除筛选</button>}
     </Popover>

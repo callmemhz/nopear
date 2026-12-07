@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { Project, Session } from '@nopear/protocol';
+import type { Project, RuntimeInfo, Session } from '@nopear/protocol';
 import {
-  groupSessions, latestSession, loadCollapsed, matchesSearch, parseCollapsed, pickProjectTarget, saveCollapsed, serializeCollapsed,
-  toggleCollapsed, UNGROUPED,
+  clampThinkingForRuntime, groupSessions, latestSession, loadCollapsed, matchesSearch, parseCollapsed,
+  pickProjectSessionDefaults, pickProjectTarget, saveCollapsed, serializeCollapsed, toggleCollapsed, UNGROUPED,
 } from './sessionGroups';
 
 const T = (n: number) => `2026-10-11T00:00:${String(n).padStart(2, '0')}Z`;
@@ -109,5 +109,95 @@ describe('latestSession', () => {
     const l = [sess('a', 3), sess('b', 7, { archived: true }), sess('c', 5), sess('d', 1)];
     expect(latestSession(l)?.id).toBe('c');
     expect(latestSession([sess('x', 1, { archived: true })])).toBeNull();
+  });
+});
+
+describe('groupSessions archived projects', () => {
+  it('splits archived projects into archivedGroups (including empty ones on default view) and keeps them visible on direct project filter', () => {
+    const projs: Record<string, Project> = {
+      p1: proj('p1', 'Active'),
+      p2: { ...proj('p2', 'Old'), archived: true },
+      p3: { ...proj('p3', 'EmptyOld'), archived: true, updatedAt: T(9) },
+    };
+    const list = [
+      sess('s1', 5, { projectId: 'p1' }),
+      sess('s2', 6, { projectId: 'p2', title: 'legacy fix' }),
+    ];
+    const r = groupSessions(list, projs, { filter: 'all', project: '', query: '' });
+    expect(r.groups.map((g) => g.id)).toEqual(['p1']);
+    expect(r.archivedGroups.map((g) => [g.id, g.sessions.length])).toEqual([['p3', 0], ['p2', 1]]);
+
+    // Searching only includes archived projects with matching sessions
+    const rs = groupSessions(list, projs, { filter: 'all', project: '', query: 'legacy' });
+    expect(rs.groups).toEqual([]);
+    expect(rs.archivedGroups.map((g) => g.id)).toEqual(['p2']);
+
+    // Explicitly filtering by an archived project shows it in main groups
+    const rp = groupSessions(list, projs, { filter: 'all', project: 'p2', query: '' });
+    expect(rp.groups.map((g) => g.id)).toEqual(['p2']);
+    expect(rp.archivedGroups).toEqual([]);
+  });
+});
+
+describe('pickProjectSessionDefaults', () => {
+  const runtimes: RuntimeInfo[] = [
+    { id: 'pi', name: 'Pi', available: true, defaultModel: 'pi/default', models: [{ id: 'pi/default', name: 'Pi Default', reasoning: true }] },
+    {
+      id: 'claude', name: 'Claude Code', available: true, defaultModel: 'claude-sonnet-4-6',
+      models: [
+        { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6', reasoning: true },
+        { id: 'claude-opus-4-6', name: 'Opus 4.6', reasoning: true },
+      ],
+    },
+    {
+      id: 'codex', name: 'Codex', available: false, defaultModel: 'gpt-5',
+      models: [{ id: 'gpt-5', name: 'GPT-5', reasoning: true }],
+    },
+  ];
+
+  it('returns the most recent non-archived session defaults for the project', () => {
+    const list = [
+      sess('a1', 2, { projectId: 'p1', runtime: 'claude', model: 'claude-sonnet-4-6', thinking: 'medium' }),
+      sess('a2', 5, { projectId: 'p1', runtime: 'claude', model: 'claude-opus-4-6', thinking: 'max', approvalMode: 'autoEdits' }),
+      sess('a3', 9, { projectId: 'p1', runtime: 'pi', model: 'pi/default', thinking: 'off', archived: true }),
+      sess('b1', 8, { projectId: 'p2', runtime: 'pi', model: 'pi/default', thinking: 'low' }),
+    ];
+    expect(pickProjectSessionDefaults(list, 'p1', { workerId: 'w1', runtimes })).toEqual({
+      runtime: 'claude',
+      model: 'claude-opus-4-6',
+      thinking: 'max',
+      approvalMode: 'autoEdits',
+    });
+  });
+
+  it('prefers sessions on the target workerId, and skips unavailable runtimes', () => {
+    const list = [
+      sess('w2-new', 10, { workerId: 'w2', projectId: 'p1', runtime: 'claude', model: 'claude-opus-4-6', thinking: 'max' }),
+      sess('w1-unavail', 9, { workerId: 'w1', projectId: 'p1', runtime: 'codex', model: 'gpt-5', thinking: 'high' }),
+      sess('w1-ok', 4, { workerId: 'w1', projectId: 'p1', runtime: 'claude', model: 'claude-sonnet-4-6', thinking: 'low' }),
+    ];
+    expect(pickProjectSessionDefaults(list, 'p1', { workerId: 'w1', runtimes })).toEqual({
+      runtime: 'claude',
+      model: 'claude-sonnet-4-6',
+      thinking: 'low',
+    });
+  });
+
+  it('falls back to runtime defaultModel if previous model is missing and clamps unsupported thinking', () => {
+    const list = [
+      sess('a1', 5, { projectId: 'p1', runtime: 'claude', model: 'claude-removed-model', thinking: 'off' }),
+    ];
+    expect(pickProjectSessionDefaults(list, 'p1', { workerId: 'w1', runtimes })).toEqual({
+      runtime: 'claude',
+      model: 'claude-sonnet-4-6',
+      thinking: 'high',
+    });
+    expect(clampThinkingForRuntime('claude', 'off')).toBe('high');
+    expect(clampThinkingForRuntime('pi', 'off')).toBe('off');
+  });
+
+  it('returns null when project has no sessions or no available runtime', () => {
+    expect(pickProjectSessionDefaults([], 'p1', { workerId: 'w1', runtimes })).toBeNull();
+    expect(pickProjectSessionDefaults([sess('a1', 5, { projectId: 'p1', runtime: 'codex', model: 'gpt-5' })], 'p1', { workerId: 'w1', runtimes })).toBeNull();
   });
 });

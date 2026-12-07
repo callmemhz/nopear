@@ -71,7 +71,7 @@ export interface SaasStore {
     get(userId: string, id: string): Promise<Project | null>;
     create(userId: string, p: { name: string; description: string; paths: Record<string, string> }): Promise<Project>;
     /** `paths` replaces the whole map. */
-    update(userId: string, id: string, patch: { name?: string; description?: string; paths?: Record<string, string> }): Promise<Project | null>;
+    update(userId: string, id: string, patch: { name?: string; description?: string; paths?: Record<string, string>; archived?: boolean }): Promise<Project | null>;
     delete(userId: string, id: string): Promise<boolean>;
     /** Drops `workerId` from every project's paths; returns the projects that changed. */
     removeWorkerPaths(userId: string, workerId: string): Promise<Project[]>;
