@@ -561,6 +561,78 @@ export class AcpSessionHost {
     }
   }
 
+  async rewind(id: string, messageId: string): Promise<string> {
+    const live = await this.ensureLive(id);
+    if (live.running) throw new OpError('conflict', 'session is running');
+    const idx = live.messages.findIndex((m) => m.id === messageId);
+    if (idx < 0 || live.messages[idx]!.role !== 'user') {
+      throw new OpError('bad_request', 'rewind target must be a user message on the active path');
+    }
+    const target = live.messages[idx]!;
+    const editorText = target.blocks
+      .filter((b): b is Extract<Block, { type: 'text' }> => b.type === 'text')
+      .map((b) => b.text)
+      .join('\n');
+    const removedIds = live.messages.slice(idx).map((m) => m.id);
+    const kept = live.messages.slice(0, idx);
+    live.messages = kept;
+    live.lastError = undefined;
+    // Reset ACP session so the next turn creates a clean session seeded with the rewound history.
+    await this.disposeClient(live);
+    const body = kept.length > 0 ? kept.map((m) => JSON.stringify(m)).join('\n') + '\n' : '';
+    await writeFile(live.meta.sessionFile, body, 'utf8');
+    const lastKept = kept[kept.length - 1];
+    const preview = lastKept ? previewOf(lastKept) : '';
+    this.enqueue(live, async () => {
+      await this.deps.meta.patch(id, { preview }, ['cliSessionId', 'cliSessionIds']);
+      live.meta = this.metaOf(id);
+      return { type: 'messages.removed', ids: removedIds };
+    }, 'messages.removed(rewind)');
+    this.deps.notify(id);
+    await live.chain;
+    return editorText;
+  }
+
+  async fork(id: string, messageId?: string): Promise<Session> {
+    const live = await this.ensureLive(id);
+    let end = live.messages.length;
+    if (messageId) {
+      const idx = live.messages.findIndex((m) => m.id === messageId);
+      if (idx < 0) throw new OpError('bad_request', 'fork target not found');
+      end = idx + 1;
+    }
+    const sliced = live.messages.slice(0, end);
+    if (sliced.length === 0) throw new OpError('bad_request', 'nothing to fork');
+    const newId = `cli_${randomId(10)}`;
+    const sessionFile = join(this.deps.config.sessionsDir, `${newId}.cli.jsonl`);
+    const forked = sliced.map((m) => ({ ...m, sessionId: newId }));
+    await writeFile(sessionFile, forked.map((m) => JSON.stringify(m)).join('\n') + '\n', 'utf8');
+    const now = nowIso();
+    const last = forked[forked.length - 1];
+    const meta: SessionMeta = {
+      id: newId,
+      kind: 'chat',
+      runtime: live.meta.runtime,
+      title: `${live.meta.title}（fork）`,
+      cwd: live.meta.cwd,
+      sessionFile,
+      createdAt: now,
+      lastActivityAt: now,
+      preview: last ? previewOf(last) : '',
+      pinned: false,
+      starred: false,
+      archived: false,
+      model: live.meta.model,
+      thinking: live.meta.thinking,
+      approvalMode: live.meta.approvalMode ?? 'yolo',
+      titleSource: 'user',
+      ...(live.meta.projectId ? { projectId: live.meta.projectId } : {}),
+    };
+    await this.deps.meta.put(meta);
+    this.deps.notify(newId);
+    return this.toSession(meta);
+  }
+
   async waitIdle(id: string): Promise<void> {
     const live = this.live.get(id);
     if (!live) return;

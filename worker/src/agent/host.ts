@@ -665,7 +665,11 @@ export class SessionHost {
   }
 
   async rewind(id: string, messageId: string): Promise<string> {
-    if (this.cli.isCliSession(this.metaOf(id))) throw new OpError('bad_request', '当前仅 Pi 会话支持撤回');
+    if (this.cli.isCliSession(this.metaOf(id))) {
+      const text = await this.cli.rewind(id, messageId);
+      this.sessionChanged(id);
+      return text;
+    }
     const live = await this.ensureLive(id);
     if (live.session.isStreaming || live.running) throw new OpError('conflict', 'session is running');
     const branch = live.sm.getBranch() as Entry[];
@@ -698,7 +702,10 @@ export class SessionHost {
   }
 
   async fork(id: string, messageId?: string): Promise<Session> {
-    if (this.cli.isCliSession(this.metaOf(id))) throw new OpError('bad_request', '当前仅 Pi 会话支持分叉');
+    if (this.cli.isCliSession(this.metaOf(id))) {
+      const s = await this.cli.fork(id, messageId);
+      return s;
+    }
     const live = await this.ensureLive(id);
     const leaf = messageId ?? live.sm.getLeafId();
     if (!leaf || !live.sm.getEntry(leaf)) throw new OpError('bad_request', 'nothing to fork');
