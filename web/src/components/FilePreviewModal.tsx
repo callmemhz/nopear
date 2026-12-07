@@ -180,7 +180,7 @@ export function FilePreviewProvider({
           onClick={close}
         >
           <div
-            className="flex h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border panel bg-canvas shadow-2xl"
+            className="flex h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-line bg-elev shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <header className="flex shrink-0 items-center gap-2 border-b border-line px-3.5 py-2.5">
@@ -237,7 +237,7 @@ export function FilePreviewProvider({
                       className="h-full min-h-[70vh] w-full rounded-lg border border-line bg-white"
                     />
                   ) : (
-                    <pre className="overflow-x-auto rounded-lg bg-surface p-3 font-mono text-[12.5px] leading-relaxed text-ink">
+                    <pre className="overflow-x-auto rounded-lg bg-active p-3 font-mono text-[12.5px] leading-relaxed text-ink">
                       {file.text.split('\n').map((line, i) => {
                         const ln = i + 1;
                         const hl = lineRange && ln >= lineRange[0] && ln <= lineRange[1];
