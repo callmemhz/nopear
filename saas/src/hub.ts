@@ -31,7 +31,8 @@ export interface WorkerFrameHandlers {
 
 export type WorkerProxyFrame = Extract<WorkerToSaas, {
   t: 'proxy.res' | 'proxy.res.body' | 'proxy.res.end' | 'proxy.err'
-    | 'proxy.ws.opened' | 'proxy.ws.data' | 'proxy.ws.close' | 'proxy.ws.err';
+    | 'proxy.ws.opened' | 'proxy.ws.data' | 'proxy.ws.close' | 'proxy.ws.err'
+    | 'proxy.ports.res';
 }>;
 
 /** Proxy handlers for preview-subdomain HTTP/WS frames relayed over the worker tunnel. */
@@ -240,6 +241,7 @@ export class WorkerHub {
       case 'proxy.ws.data':
       case 'proxy.ws.close':
       case 'proxy.ws.err':
+      case 'proxy.ports.res':
         this.proxyHandlers?.onProxyFrame(workerId, f);
         return;
       case 'ping':

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { activeTaskCount, emptyTimeline } from '@nopear/core';
-import { sessionKey, type Session } from '@nopear/protocol';
-import { engine, useEngine } from '../engine';
+import { sessionKey, type ListeningPort, type PreviewEntry, type Session } from '@nopear/protocol';
+import { engine, saasClient, useEngine } from '../engine';
 import { MessageList } from '../components/MessageList';
 import { FilePreviewProvider } from '../components/FilePreviewModal';
 import { BtwPanel } from '../components/BtwPanel';
@@ -98,6 +98,8 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
   const isCompact = useIsCompact();
   const [panel, setPanel] = useState<SidePanelTab | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [previews, setPreviews] = useState<PreviewEntry[]>([]);
+  const [listeningPorts, setListeningPorts] = useState<ListeningPort[]>([]);
 
   useEffect(() => {
     engine.openSession(workerId, sessionId);
@@ -113,6 +115,26 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
 
   const offline = !machine?.online || conn === 'offline';
   const running = session?.status === 'running';
+  const onPreviewsChange = useCallback((p: PreviewEntry[], l: ListeningPort[]) => {
+    setPreviews(p);
+    setListeningPorts(l);
+  }, []);
+  useEffect(() => {
+    if (offline) return;
+    let cancelled = false;
+    const load = () => {
+      void saasClient().listPreviews(workerId).then((res) => {
+        if (!cancelled) { setPreviews(res.previews); setListeningPorts(res.listening); }
+      }).catch(() => {});
+    };
+    load();
+    const onChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ workerId?: string }>).detail;
+      if (!detail?.workerId || detail.workerId === workerId) load();
+    };
+    window.addEventListener('nopear:previews-changed', onChanged);
+    return () => { cancelled = true; window.removeEventListener('nopear:previews-changed', onChanged); };
+  }, [workerId, offline]);
   // Stable callbacks so memo(MessageItem) actually skips unchanged items; `running` is read from the store at call time.
   const onRewind = useCallback((messageId: string) => {
     const st = engine.store.getState();
@@ -161,6 +183,33 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
             <Icon name="tasks" size={17} />
             {taskCount > 0 && <span className="absolute right-0.5 top-0.5 md:-right-0.5 md:-top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">{taskCount}</span>}
           </button>
+          <button
+            className={`relative inline-flex items-center justify-center rounded-lg text-subtle hover:bg-hover hover:text-ink ${
+              previews.length > 0 ? 'h-8 gap-1 px-2 text-[12px] font-mono' : 'btn-icon'
+            } ${panel === 'ports' ? 'bg-active text-ink' : ''}`}
+            title={
+              previews.length > 0
+                ? `已代理端口：${previews.map((p) => ':' + p.port).join(', ')}`
+                : listeningPorts.length > 0
+                  ? `端口预览（检测到 ${listeningPorts.length} 个监听端口）`
+                  : '端口预览'
+            }
+            aria-label="端口预览"
+            aria-pressed={panel === 'ports'}
+            onClick={() => togglePanel('ports')}
+          >
+            <Icon name="globe" size={17} className={previews.length > 0 ? 'text-emerald-600 dark:text-emerald-400' : ''} />
+            {previews.length > 0 && (
+              <>
+                <span className="hidden md:inline font-medium text-ink">
+                  :{previews[0]!.port}{previews.length > 1 ? ` +${previews.length - 1}` : ''}
+                </span>
+                <span className="absolute right-0.5 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-emerald-600 px-1 text-[10px] font-semibold text-white md:hidden">
+                  {previews.length}
+                </span>
+              </>
+            )}
+          </button>
           <MoreMenu session={session} workerId={workerId} onFork={() => actions.onFork()} />
         </header>
         <div className="min-h-0 flex-1">
@@ -201,7 +250,19 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
               onChange={(v) => engine.updateSession(workerId, sessionId, v).catch(reportError)} />
           )} />
       </div>
-      {panel && <SidePanel workerId={workerId} sessionId={sessionId} tasks={timeline.tasks} tab={panel} onTab={setPanel} onClose={() => setPanel(null)} />}
+      {panel && (
+        <SidePanel
+          workerId={workerId}
+          sessionId={sessionId}
+          tasks={timeline.tasks}
+          offline={offline}
+          portCount={previews.length}
+          onPreviewsChange={onPreviewsChange}
+          tab={panel}
+          onTab={setPanel}
+          onClose={() => setPanel(null)}
+        />
+      )}
     </div>
     </FilePreviewProvider>
   );

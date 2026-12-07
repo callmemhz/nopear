@@ -1,11 +1,11 @@
 // Session chat: custom top bar (title + project chip + machine, … menu), streaming timeline of turns, composer card
 // with model / thinking chips, Ask / tasks / files / model sheets, rewind / fork, interrupt.
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { sessionKey, THINKING_LEVELS, type Attachment } from '@nopear/protocol';
 import { activeTaskCount, type ViewItem } from '@nopear/core';
-import { engine, errorText, useEngine } from '../../../src/engine';
+import { engine, errorText, saasClient, useEngine } from '../../../src/engine';
 import { modelLabel, sessionHref, sessionTitle } from '../../../src/format';
 import { clearActiveSession, setActiveSession } from '../../../src/notifications';
 import { MessageList } from '../../../src/components/MessageList';
@@ -82,12 +82,38 @@ function SessionScreen({ workerId, sessionId }: { workerId: string; sessionId: s
     } catch (e) { fail('分叉失败')(e); }
   }, [workerId, sessionId]);
 
+  const openPorts = useCallback(async () => {
+    try {
+      const res = await saasClient().listPreviews(workerId);
+      const procByPort = new Map(res.listening.map((l) => [l.port, l.process]));
+      const activeSet = new Set(res.previews.map((p) => p.port));
+      const items = [
+        ...res.previews.map((p) => ({
+          label: `打开 :${p.port}${procByPort.get(p.port) ? ` (${procByPort.get(p.port)})` : ''} · 已代理`,
+          run: () => void saasClient().createPreview(workerId, p.port, '/').then((r) => Linking.openURL(r.url)).catch(fail('打开预览失败')),
+        })),
+        ...res.listening.filter((l) => !activeSet.has(l.port)).map((l) => ({
+          label: `打开 :${l.port}${l.process ? ` (${l.process})` : ''}`,
+          run: () => void saasClient().createPreview(workerId, l.port, '/').then((r) => Linking.openURL(r.url)).catch(fail('打开预览失败')),
+        })),
+      ];
+      if (items.length === 0) {
+        Alert.alert('端口预览', '未检测到已代理或监听中的本地端口');
+        return;
+      }
+      actionMenu('端口预览', items);
+    } catch (e) {
+      fail('获取端口列表失败')(e);
+    }
+  }, [workerId]);
+
   const openMenu = useCallback(() => {
     if (!session) return;
     const tag = session.projectId ? projects[session.projectId]?.name ?? session.projectId : null;
     actionMenu(sessionTitle(session), [
       { label: '文件', run: () => setFilesOpen(true) },
       { label: `后台任务${runningTasks ? `（${runningTasks}）` : ''}`, run: () => setTasksOpen(true) },
+      { label: '端口预览', run: () => void openPorts() },
       ...flagOptions(session).slice(0, 2),
       { label: tag ? `项目标签：${tag}…` : '设置项目标签…', run: () => pickProjectTag(session, projects) },
       { label: '重命名', run: () => renameSession(session) },
@@ -96,7 +122,7 @@ function SessionScreen({ workerId, sessionId }: { workerId: string; sessionId: s
       { label: '模型与思考…', run: () => setModelOpen(true) },
       ...flagOptions(session).slice(2),
     ]);
-  }, [session, projects, runningTasks, workerId, forkAt]);
+  }, [session, projects, runningTasks, workerId, forkAt, openPorts]);
 
   const actions = useMemo(() => ({
     onUserLongPress: (item: ViewItem) => {

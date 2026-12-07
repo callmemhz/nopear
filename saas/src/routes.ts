@@ -277,6 +277,20 @@ export function registerRoutes(app: FastifyInstance, d: RouteDeps): void {
     events.emit(o.u.id, { type: 'machine.updated', machine });
     return { machine };
   });
+  app.get('/api/machines/:workerId/previews', async (req, reply) => {
+    const o = await ownedWorker(req, reply);
+    if (!o) return reply;
+    if (!preview) return { previews: [], listening: [] };
+    return await preview.listSessions(o.u.id, o.w.workerId);
+  });
+  app.delete('/api/machines/:workerId/previews/:port', async (req, reply) => {
+    const o = await ownedWorker(req, reply);
+    if (!o) return reply;
+    const port = Number((req.params as { port: string }).port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return fail(reply, 400, 'bad_request', 'invalid port');
+    const deleted = preview ? preview.deleteSession(o.u.id, o.w.workerId, port) : false;
+    return { ok: true, deleted };
+  });
   app.post('/api/machines/:workerId/preview', async (req, reply) => {
     const o = await ownedWorker(req, reply);
     if (!o) return reply;

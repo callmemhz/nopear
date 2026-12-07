@@ -8,6 +8,9 @@ export async function openRemotePreview(workerId: string, port: number, path = '
   const win = typeof window !== 'undefined' ? window.open('about:blank', '_blank') : null;
   try {
     const res = await saasClient().createPreview(workerId, port, path);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('nopear:previews-changed', { detail: { workerId } }));
+    }
     if (win && !win.closed) {
       try { win.opener = null; } catch { /* cross-origin / restricted */ }
       win.location.href = res.url;

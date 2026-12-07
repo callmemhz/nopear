@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { randomId } from '@nopear/core/crypto';
-import { TUNNEL_MAX_FRAME_BYTES, type PreviewSessionResult } from '@nopear/protocol';
+import { TUNNEL_MAX_FRAME_BYTES, type ListeningPort, type PreviewEntry, type PreviewListResult, type PreviewSessionResult } from '@nopear/protocol';
 import { accountUsable } from './allowlist';
 import type { WorkerHub, WorkerProxyFrame, WorkerProxyHandlers } from './hub';
 import type { SaasStore } from './store';
@@ -181,6 +181,7 @@ export class PreviewGateway implements WorkerProxyHandlers {
   private tickets = new Map<string, PreviewTicket>();
   private pendingHttp = new Map<string, PendingHttp>();
   private pendingWs = new Map<string, PendingWs>();
+  private pendingPorts = new Map<string, { workerId: string; resolve(ports: ListeningPort[]): void; timer: ReturnType<typeof setTimeout> }>();
   private sweepTimer: ReturnType<typeof setInterval>;
 
   constructor(private readonly opts: PreviewGatewayOpts) {
@@ -241,6 +242,48 @@ export class PreviewGateway implements WorkerProxyHandlers {
     const next = sanitizeNextPath(rawPath);
     const url = `${origin}${AUTH_PATH}?t=${encodeURIComponent(ticket)}&next=${encodeURIComponent(next)}`;
     return { id: route.id, url, origin, port };
+  }
+
+  /** List active proxied preview ports + currently listening TCP ports on `workerId`. */
+  async listSessions(userId: string, workerId: string): Promise<PreviewListResult> {
+    const previews: PreviewEntry[] = [];
+    if (this.opts.previewDomain) {
+      for (const r of this.routes.values()) {
+        if (r.userId !== userId || r.workerId !== workerId) continue;
+        const { origin } = this.previewOriginFor(r.id);
+        previews.push({ id: r.id, port: r.port, origin, lastAccessAt: new Date(r.lastAccessAt).toISOString() });
+      }
+      previews.sort((a, b) => a.port - b.port);
+    }
+    const listening = await this.queryListeningPorts(workerId);
+    return { previews, listening };
+  }
+
+  /** Stop/remove an active preview port route for `(userId, workerId, port)`. */
+  deleteSession(userId: string, workerId: string, port: number): boolean {
+    const key = `${userId}\0${workerId}\0${port}`;
+    const id = this.routeKeyToId.get(key);
+    if (!id) return false;
+    this.routeKeyToId.delete(key);
+    this.routes.delete(id);
+    for (const [t, v] of this.tickets) if (v.previewId === id) this.tickets.delete(t);
+    return true;
+  }
+
+  private queryListeningPorts(workerId: string): Promise<ListeningPort[]> {
+    if (!this.opts.hub.isOnline(workerId)) return Promise.resolve([]);
+    const id = randomId(12);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.pendingPorts.delete(id)) resolve([]);
+      }, 2500);
+      this.pendingPorts.set(id, { workerId, resolve, timer });
+      if (!this.opts.hub.sendToWorker(workerId, { t: 'proxy.ports', id })) {
+        this.pendingPorts.delete(id);
+        clearTimeout(timer);
+        resolve([]);
+      }
+    });
   }
 
   private async authenticateRequest(req: IncomingMessage, previewId: string): Promise<PreviewRoute | null> {
@@ -575,6 +618,17 @@ export class PreviewGateway implements WorkerProxyHandlers {
         else rejectUpgrade(p.socket, f.status || 502, 'Bad Gateway');
         return;
       }
+      case 'proxy.ports.res': {
+        const p = this.pendingPorts.get(f.id);
+        if (!p || p.workerId !== workerId) return;
+        this.pendingPorts.delete(f.id);
+        clearTimeout(p.timer);
+        const ports = Array.isArray(f.ports)
+          ? f.ports.filter((x): x is ListeningPort => typeof x?.port === 'number' && Number.isInteger(x.port) && x.port >= 1 && x.port <= 65535)
+          : [];
+        p.resolve(ports);
+        return;
+      }
     }
   }
 
@@ -596,6 +650,12 @@ export class PreviewGateway implements WorkerProxyHandlers {
       } else {
         rejectUpgrade(p.socket, 503, 'Service Unavailable');
       }
+    }
+    for (const [id, p] of [...this.pendingPorts]) {
+      if (p.workerId !== workerId) continue;
+      this.pendingPorts.delete(id);
+      clearTimeout(p.timer);
+      p.resolve([]);
     }
   }
 
@@ -625,6 +685,8 @@ export class PreviewGateway implements WorkerProxyHandlers {
       else p.socket.destroy();
     }
     this.pendingWs.clear();
+    for (const [, p] of this.pendingPorts) { clearTimeout(p.timer); p.resolve([]); }
+    this.pendingPorts.clear();
     this.tickets.clear();
   }
 }

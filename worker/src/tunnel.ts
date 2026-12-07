@@ -15,6 +15,7 @@ import type { WorkerConfig } from './config';
 import { removeEnvKey } from './envfile';
 import type { Gateway } from './gateway';
 import { saveIdentity, type Identity } from './identity';
+import { listListeningPorts } from './ports';
 import { LocalProxy } from './proxy';
 
 /** register got a permanent 4xx (bad bootstrap token, conflict, …): retrying can't help — fail fast. */
@@ -401,6 +402,15 @@ export class TunnelClient implements CollabLink {
         if (this.opts.onUpdate) safe(() => this.opts.onUpdate!());
         else this.send({ t: 'update.state', state: 'failed', message: 'this worker cannot update itself' });
         return;
+      case 'proxy.ports': {
+        if (this.opts.config.e2e === 'required') {
+          this.send({ t: 'proxy.ports.res', id: f.id, ports: [] });
+          return;
+        }
+        const ports = await listListeningPorts();
+        this.send({ t: 'proxy.ports.res', id: f.id, ports });
+        return;
+      }
       case 'proxy.req':
       case 'proxy.req.body':
       case 'proxy.req.end':

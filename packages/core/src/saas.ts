@@ -2,7 +2,7 @@
 import { SSE_STALL_MS } from '@nopear/protocol';
 import type {
   AccessRequest, AccountSettings, AdminMachine, AdminOverview, AdminUser, AllowlistEntry, AllowlistRole, ApiTokenInfo, AutoCompactSettings, Card, CardPatch, CardState, Client, InstallCodeResult, Machine, MemoryDoc, MemoryScope,
-  MeResult, PreviewSessionResult, Project, SaasConfig, SaasEvent, SessionIndexEntry, User,
+  MeResult, PreviewListResult, PreviewSessionResult, Project, SaasConfig, SaasEvent, SessionIndexEntry, User,
 } from '@nopear/protocol';
 import type { Platform } from './platform';
 import { readSse, stallWatchdog } from './sse';
@@ -79,6 +79,12 @@ export class SaasClient {
   async removeMachine(workerId: string): Promise<void> { await this.json('DELETE', `/api/machines/${encodeURIComponent(workerId)}`); }
   createPreview(workerId: string, port: number, path?: string): Promise<PreviewSessionResult> {
     return this.json('POST', `/api/machines/${encodeURIComponent(workerId)}/preview`, path !== undefined ? { port, path } : { port });
+  }
+  listPreviews(workerId: string): Promise<PreviewListResult> {
+    return this.json('GET', `/api/machines/${encodeURIComponent(workerId)}/previews`);
+  }
+  async deletePreview(workerId: string, port: number): Promise<void> {
+    await this.json('DELETE', `/api/machines/${encodeURIComponent(workerId)}/previews/${port}`);
   }
 
   // ---------- login allowlist admin ----------
