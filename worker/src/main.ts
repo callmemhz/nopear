@@ -10,7 +10,9 @@ import { loadOrCreateIdentity } from './identity';
 import { createModelRuntime } from './agent/models';
 import { MetaStore } from './agent/meta-store';
 import { BlobStore } from './agent/blobs';
+import { createBrowserTool } from './agent/browser-tool';
 import { createSendFileTool } from './agent/send-file';
+import { BrowserManager } from './browser';
 import { SessionHost } from './agent/host';
 import { createOps } from './ops';
 import { Gateway } from './gateway';
@@ -37,9 +39,10 @@ async function main(): Promise<void> {
   const blobs = new BlobStore(config.blobsDir);
 
   // Hooks resolve the tunnel lazily: sessions built before attach just see SaaS as unreachable.
+  const browser = new BrowserManager({ home: config.home });
   const collab = createCollab({ config, workerId: identity.workerId });
   const host = new SessionHost({ config, meta, blobs, models, workerId: identity.workerId, ...collab.hooks,
-    extraTools: (m) => [...collab.hooks.extraTools(m), createSendFileTool({ cwd: m.cwd, blobs })] });
+    extraTools: (m) => [...collab.hooks.extraTools(m), createSendFileTool({ cwd: m.cwd, blobs }), createBrowserTool(browser)] });
   await host.init();
 
   let openrouterTimer: ReturnType<typeof setInterval> | undefined;
@@ -64,7 +67,7 @@ async function main(): Promise<void> {
   const { ops, watches } = createOps({ config, host, blobs });
   const gateway = new Gateway({ identity, ops, watches, e2eMode: config.e2e });
   const tunnel = new TunnelClient({
-    config, identity, gateway,
+    config, identity, gateway, browser,
     // Account auto-compaction rides on every authz push; unclaimed (no settings) falls back to the defaults.
     onAuthz: (f) => host.setAutoCompact(f.claimed ? f.autoCompact : undefined),
     onClaimLink: (url) => {
@@ -103,6 +106,7 @@ async function main(): Promise<void> {
       updater?.dispose();
       removePid();
       detach();
+      browser.close();
       await tunnel.stop();
       await host.shutdown();
     } catch (err) {

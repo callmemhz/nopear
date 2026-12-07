@@ -291,6 +291,45 @@ export function registerRoutes(app: FastifyInstance, d: RouteDeps): void {
     const deleted = preview ? preview.deleteSession(o.u.id, o.w.workerId, port) : false;
     return { ok: true, deleted };
   });
+  app.get('/api/machines/:workerId/browser', async (req, reply) => {
+    const o = await ownedWorker(req, reply);
+    if (!o) return reply;
+    if (!preview || !hub.isOnline(o.w.workerId)) {
+      return { available: false, running: false, uiPort: null, cdpPort: null, targets: [] };
+    }
+    try {
+      return await preview.browserAction(o.w.workerId, 'status', 3500);
+    } catch {
+      return { available: false, running: false, uiPort: null, cdpPort: null, targets: [] };
+    }
+  });
+  app.post('/api/machines/:workerId/browser/open', async (req, reply) => {
+    const o = await ownedWorker(req, reply);
+    if (!o) return reply;
+    if (!preview) return fail(reply, 400, 'preview_disabled', 'preview subdomain is not configured');
+    const body = (req.body ?? {}) as { cdpPort?: unknown; targetId?: unknown; url?: unknown };
+    try {
+      return await preview.openBrowser(o.u.id, o.w.workerId, {
+        ...(typeof body.cdpPort === 'number' ? { cdpPort: body.cdpPort } : {}),
+        ...(typeof body.targetId === 'string' ? { targetId: body.targetId } : {}),
+        ...(typeof body.url === 'string' ? { url: body.url } : {}),
+      });
+    } catch (err) {
+      if (err instanceof PreviewError) return fail(reply, err.status, err.code, err.message);
+      throw err;
+    }
+  });
+  app.post('/api/machines/:workerId/browser/stop', async (req, reply) => {
+    const o = await ownedWorker(req, reply);
+    if (!o) return reply;
+    if (!preview) return fail(reply, 400, 'preview_disabled', 'preview subdomain is not configured');
+    try {
+      return await preview.browserAction(o.w.workerId, 'stop', 5000);
+    } catch (err) {
+      if (err instanceof PreviewError) return fail(reply, err.status, err.code, err.message);
+      throw err;
+    }
+  });
   app.post('/api/machines/:workerId/preview', async (req, reply) => {
     const o = await ownedWorker(req, reply);
     if (!o) return reply;

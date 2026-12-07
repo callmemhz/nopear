@@ -15,6 +15,7 @@ import type { WorkerConfig } from './config';
 import { removeEnvKey } from './envfile';
 import type { Gateway } from './gateway';
 import { saveIdentity, type Identity } from './identity';
+import type { BrowserManager } from './browser';
 import { listListeningPorts } from './ports';
 import { LocalProxy } from './proxy';
 
@@ -79,6 +80,8 @@ export interface TunnelOptions {
   selfUpdate?: boolean;
   /** SaaS asked this worker to update itself. */
   onUpdate?(): void;
+  /** Optional managed built-in browser for remote viewing & Agent browser-use. */
+  browser?: BrowserManager;
 }
 
 /** SaaS error body `{error:{message}}` (SaasErrorBody) → message; anything else → undefined. */
@@ -409,6 +412,30 @@ export class TunnelClient implements CollabLink {
         }
         const ports = await listListeningPorts();
         this.send({ t: 'proxy.ports.res', id: f.id, ports });
+        return;
+      }
+      case 'proxy.browser': {
+        if (this.opts.config.e2e === 'required') {
+          this.send({ t: 'proxy.browser.res', id: f.id, error: 'plaintext preview disabled (NOPEAR_E2E=required)' });
+          return;
+        }
+        const b = this.opts.browser;
+        if (!b) {
+          this.send({ t: 'proxy.browser.res', id: f.id, error: 'browser manager unavailable on this worker' });
+          return;
+        }
+        try {
+          if (f.action === 'stop') {
+            b.stopBrowser();
+            this.send({ t: 'proxy.browser.res', id: f.id, status: await b.status() });
+          } else if (f.action === 'ensure') {
+            this.send({ t: 'proxy.browser.res', id: f.id, status: await b.ensure() });
+          } else {
+            this.send({ t: 'proxy.browser.res', id: f.id, status: await b.status() });
+          }
+        } catch (err) {
+          this.send({ t: 'proxy.browser.res', id: f.id, error: (err as Error)?.message ?? String(err) });
+        }
         return;
       }
       case 'proxy.req':

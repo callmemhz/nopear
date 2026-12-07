@@ -84,24 +84,31 @@ function SessionScreen({ workerId, sessionId }: { workerId: string; sessionId: s
 
   const openPorts = useCallback(async () => {
     try {
-      const res = await saasClient().listPreviews(workerId);
+      const [res, browser] = await Promise.all([
+        saasClient().listPreviews(workerId),
+        saasClient().browserStatus(workerId).catch(() => null),
+      ]);
       const procByPort = new Map(res.listening.map((l) => [l.port, l.process]));
       const activeSet = new Set(res.previews.map((p) => p.port));
       const items = [
+        {
+          label: browser?.running ? '打开内置浏览器（运行中）' : '启动并打开内置浏览器',
+          run: () => void saasClient().openBrowser(workerId).then((r) => Linking.openURL(r.url)).catch(fail('打开浏览器失败')),
+        },
+        ...(browser?.targets ?? []).map((t) => ({
+          label: `接管标签页：${(t.title || t.url).slice(0, 32)}`,
+          run: () => void saasClient().openBrowser(workerId, { cdpPort: t.cdpPort, targetId: t.targetId }).then((r) => Linking.openURL(r.url)).catch(fail('接管失败')),
+        })),
         ...res.previews.map((p) => ({
           label: `打开 :${p.port}${procByPort.get(p.port) ? ` (${procByPort.get(p.port)})` : ''} · 已代理`,
           run: () => void saasClient().createPreview(workerId, p.port, '/').then((r) => Linking.openURL(r.url)).catch(fail('打开预览失败')),
         })),
-        ...res.listening.filter((l) => !activeSet.has(l.port)).map((l) => ({
+        ...res.listening.filter((l) => !activeSet.has(l.port) && l.port !== browser?.uiPort).map((l) => ({
           label: `打开 :${l.port}${l.process ? ` (${l.process})` : ''}`,
           run: () => void saasClient().createPreview(workerId, l.port, '/').then((r) => Linking.openURL(r.url)).catch(fail('打开预览失败')),
         })),
       ];
-      if (items.length === 0) {
-        Alert.alert('端口预览', '未检测到已代理或监听中的本地端口');
-        return;
-      }
-      actionMenu('端口预览', items);
+      actionMenu('浏览器与端口预览', items);
     } catch (e) {
       fail('获取端口列表失败')(e);
     }
