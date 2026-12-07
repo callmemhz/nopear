@@ -484,7 +484,7 @@ export class PreviewGateway implements WorkerProxyHandlers {
       `${COOKIE_NAME}=${cookieVal}`,
       'Path=/',
       'HttpOnly',
-      'SameSite=Lax',
+      secure ? 'SameSite=None' : 'SameSite=Lax',
       `Max-Age=${Math.floor(COOKIE_TTL_MS / 1000)}`,
       ...(secure ? ['Secure'] : []),
     ];

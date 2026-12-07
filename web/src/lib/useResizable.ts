@@ -6,6 +6,8 @@ export interface ResizableOptions {
   min: number;
   max: number;
   defaultWidth: number;
+  /** Which edge holds the drag handle: 'right' (left sidebar, default) or 'left' (right-side pane). */
+  edge?: 'right' | 'left';
 }
 
 export function clampWidth(w: number, min: number, max: number): number {
@@ -35,27 +37,31 @@ const ls = (): Storage | undefined => (typeof localStorage === 'undefined' ? und
  */
 export function useResizable(o: ResizableOptions) {
   const [width, setWidth] = useState(() => loadWidth(ls(), o));
+  const [dragging, setDragging] = useState(false);
   const drag = useRef<{ id: number; startX: number; startW: number; w: number } | null>(null);
-  const { storageKey, min, max, defaultWidth } = o;
+  const { storageKey, min, max, defaultWidth, edge = 'right' } = o;
 
   const onPointerDown = useCallback((e: ReactPointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     e.preventDefault(); // no text selection while dragging
     drag.current = { id: e.pointerId, startX: e.clientX, startW: width, w: width };
+    setDragging(true);
     e.currentTarget.setPointerCapture?.(e.pointerId);
   }, [width]);
 
   const onPointerMove = useCallback((e: ReactPointerEvent<HTMLElement>) => {
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
-    d.w = clampWidth(d.startW + e.clientX - d.startX, min, max);
+    const delta = e.clientX - d.startX;
+    d.w = clampWidth(edge === 'left' ? d.startW - delta : d.startW + delta, min, max);
     setWidth(d.w);
-  }, [min, max]);
+  }, [min, max, edge]);
 
   const end = useCallback((e: ReactPointerEvent<HTMLElement>) => {
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
     drag.current = null;
+    setDragging(false);
     if (e.currentTarget.hasPointerCapture?.(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
     if (d.w !== d.startW) saveWidth(ls(), storageKey, d.w);
   }, [storageKey]);
@@ -68,6 +74,7 @@ export function useResizable(o: ResizableOptions) {
 
   return {
     width,
+    dragging,
     reset,
     handleProps: { onPointerDown, onPointerMove, onPointerUp: end, onPointerCancel: end, onDoubleClick: reset },
   };

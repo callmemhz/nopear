@@ -9,12 +9,14 @@ import { BtwPanel } from '../components/BtwPanel';
 import { Composer } from '../components/Composer';
 import { AskCard } from '../components/AskCard';
 import { SidePanel, type SidePanelTab } from '../components/SidePanel';
+import { PreviewPane } from '../components/PreviewPane';
 import { ModelPicker } from '../components/ModelPicker';
 import { StatusDot } from '../components/SessionList';
 import { Icon, type IconName } from '../components/Icons';
 import { Popover } from '../components/Popover';
 import { MobileMenuButton } from '../components/Drawer';
 import { useIsCompact } from '../lib/useMediaQuery';
+import { registerInlinePreviewHandler, type InlinePreviewTarget } from '../lib/preview';
 import { clearActiveSession, setActiveSession } from '../lib/notifications';
 import { reportError } from './root';
 
@@ -100,6 +102,15 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
   const [renaming, setRenaming] = useState<string | null>(null);
   const [previews, setPreviews] = useState<PreviewEntry[]>([]);
   const [listeningPorts, setListeningPorts] = useState<ListeningPort[]>([]);
+  const [previewPane, setPreviewPane] = useState<InlinePreviewTarget | null>(null);
+
+  useEffect(() => {
+    if (isCompact) return;
+    return registerInlinePreviewHandler((target) => {
+      setPreviewPane(target);
+      setPanel(null);
+    });
+  }, [isCompact]);
 
   useEffect(() => {
     engine.openSession(workerId, sessionId);
@@ -262,6 +273,9 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
           onTab={setPanel}
           onClose={() => setPanel(null)}
         />
+      )}
+      {!isCompact && previewPane && (
+        <PreviewPane target={previewPane} onClose={() => setPreviewPane(null)} />
       )}
     </div>
     </FilePreviewProvider>
