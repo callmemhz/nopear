@@ -26,10 +26,39 @@ export interface SessionMeta {
   titleSource?: TitleSource;
 }
 
-interface Shape { version: 1; sessions: Record<string, SessionMeta> }
+interface Shape { version: 1; sessions: Record<string, SessionMeta>; migrations?: string[] }
+
+const LAST_USER_ACTIVITY_MIGRATION = 'lastActivityAtByUserMsg';
+
+/** Scan a session JSONL file (ACP or Pi format) and return the ISO timestamp of its last user message, if any. */
+async function findLastUserMessageTs(filePath: string): Promise<string | null> {
+  if (!filePath || !existsSync(filePath)) return null;
+  let raw: string;
+  try { raw = await readFile(filePath, 'utf8'); } catch { return null; }
+  let last: string | null = null;
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    let e: Record<string, unknown>;
+    try { e = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+    if (!e || typeof e !== 'object') continue;
+    // ACP CLI transcript: { role: 'user', ts: '<ISO>' }
+    if (e.role === 'user' && typeof e.ts === 'string' && !Number.isNaN(Date.parse(e.ts))) {
+      last = e.ts;
+      continue;
+    }
+    // Pi transcript: { type: 'message', timestamp: '<ISO>', message: { role: 'user', ... } }
+    if (e.type === 'message' && e.message && typeof e.message === 'object'
+      && (e.message as { role?: unknown }).role === 'user') {
+      if (typeof e.timestamp === 'string' && !Number.isNaN(Date.parse(e.timestamp))) {
+        last = e.timestamp;
+      }
+    }
+  }
+  return last;
+}
 
 export class MetaStore {
-  private data: Shape = { version: 1, sessions: {} };
+  private data: Shape = { version: 1, sessions: {}, migrations: [LAST_USER_ACTIVITY_MIGRATION] };
   private chain: Promise<void> = Promise.resolve();
   constructor(private readonly path: string) {}
 
@@ -39,14 +68,28 @@ export class MetaStore {
       // Only chat sessions survive: legacy v3 pm/card session metadata is dropped on load.
       if (parsed?.sessions) {
         const sessions = Object.fromEntries(Object.entries(parsed.sessions).filter(([, m]) => m?.kind === 'chat'));
-        this.data = { version: 1, sessions };
+        const migrations = Array.isArray(parsed.migrations) ? parsed.migrations.filter((x): x is string => typeof x === 'string') : [];
+        this.data = { version: 1, sessions, ...(migrations.length ? { migrations } : {}) };
         const migrated = this.migrateLegacyRuntimes();
-        if (this.rebaseMovedFiles() || migrated) await this.flush();
+        const rebased = this.rebaseMovedFiles();
+        const fixedActivity = await this.migrateLastActivityAt();
+        if (rebased || migrated || fixedActivity) await this.flush();
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
       await mkdir(dirname(this.path), { recursive: true });
     }
+  }
+
+  /** One-time backfill: align `lastActivityAt` with each session's last user message timestamp instead of assistant/tool activity. */
+  private async migrateLastActivityAt(): Promise<boolean> {
+    if (this.data.migrations?.includes(LAST_USER_ACTIVITY_MIGRATION)) return false;
+    for (const m of Object.values(this.data.sessions)) {
+      const ts = await findLastUserMessageTs(m.sessionFile);
+      if (ts) m.lastActivityAt = ts;
+    }
+    this.data.migrations = [...(this.data.migrations ?? []), LAST_USER_ACTIVITY_MIGRATION];
+    return true;
   }
 
   /** Migrate legacy `runtime: 'gemini'` → `'agy'` and backfill `cliSessionIds` from `cliSessionId`. */

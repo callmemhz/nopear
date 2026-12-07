@@ -620,7 +620,7 @@ export class SessionHost {
     }
     await this.deps.meta.patch(live.meta.id, { lastActivityAt: nowIso() });
     live.meta = this.metaOf(live.meta.id);
-    if (!queued) this.sessionChanged(live.meta.id);
+    this.sessionChanged(live.meta.id);
     return { queued };
   }
 
@@ -684,12 +684,14 @@ export class SessionHost {
     const after = new Set(afterMsgs.map((m) => m.id));
     const leafId = live.sm.getLeafId() ?? null;
     const preview = previewOfBranch(afterMsgs);
+    const lastUser = [...afterMsgs].reverse().find((m) => m.role === 'user');
+    const lastActivityAt = lastUser?.ts ?? live.meta.createdAt;
     const ids = before.filter((x) => !after.has(x));
     // Patch inside the chain: an upsert producer still queued from the last run must not overwrite the rewound preview.
     // A failed meta write must not swallow the event: clients still need to drop the rewound messages.
     this.enqueue(live, async () => {
       try {
-        await this.deps.meta.patch(id, { leafId, preview });
+        await this.deps.meta.patch(id, { leafId, preview, lastActivityAt });
         live.meta = this.metaOf(id);
       } catch (err) {
         console.warn(`[nopear] rewind meta patch failed (${id}): ${(err as Error)?.message ?? err}`);
@@ -1239,9 +1241,11 @@ export class SessionHost {
         if (!msg) return null;
         const preview = previewOf(msg);
         const patch: Partial<SessionMeta> = {};
+        if (msg.role === 'user') patch.lastActivityAt = msg.ts;
         if (preview && msg.role !== 'tool') patch.preview = preview;
         if (this.deps.meta.get(id)?.leafId !== undefined) patch.leafId = sm.getLeafId() ?? null; // keep a rewound leaf pinned to the tip
         if (Object.keys(patch).length) { await this.deps.meta.patch(id, patch); live.meta = this.metaOf(id); }
+        if (msg.role === 'user') this.notify(id);
         return replaces ? { type: 'message.upsert', message: msg, replaces } : { type: 'message.upsert', message: msg };
       }, `message.upsert(${role})`);
     };

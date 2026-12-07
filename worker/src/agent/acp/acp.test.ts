@@ -284,6 +284,14 @@ describe('AcpSessionHost end-to-end with fake ACP servers', () => {
       assert.equal(agyBack.runtime, 'agy');
       assert.match(JSON.stringify(agyBack.blocks), /AGY:hist=false:delta=true/);
 
+      // 5. lastActivityAt tracks the last user message timestamp (not assistant/tool replies), and rewinds back with it
+      const users = page.messages.filter((m) => m.role === 'user');
+      assert.equal(users.length, 4);
+      const lastUserBeforeRewind = users[users.length - 1]!;
+      assert.equal(meta.get(created.id)!.lastActivityAt, lastUserBeforeRewind.ts);
+      await host.rewind(created.id, lastUserBeforeRewind.id);
+      assert.equal(meta.get(created.id)!.lastActivityAt, users[users.length - 2]!.ts);
+
       await host.shutdown();
     } finally {
       rmSync(dir, { recursive: true, force: true });

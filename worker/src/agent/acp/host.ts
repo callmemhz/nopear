@@ -380,7 +380,10 @@ export class AcpSessionHost {
       }
       if (delivery === 'steer') live.queue.unshift(item);
       else live.queue.push(item);
+      await this.deps.meta.patch(live.meta.id, { lastActivityAt: item.createdAt });
+      live.meta = this.metaOf(live.meta.id);
       this.queueChanged(live);
+      this.sessionChanged(live.meta.id);
       return { queued: true };
     }
 
@@ -583,8 +586,10 @@ export class AcpSessionHost {
     await writeFile(live.meta.sessionFile, body, 'utf8');
     const lastKept = kept[kept.length - 1];
     const preview = lastKept ? previewOf(lastKept) : '';
+    const lastUser = [...kept].reverse().find((m) => m.role === 'user');
+    const lastActivityAt = lastUser?.ts ?? live.meta.createdAt;
     this.enqueue(live, async () => {
-      await this.deps.meta.patch(id, { preview }, ['cliSessionId', 'cliSessionIds']);
+      await this.deps.meta.patch(id, { preview, lastActivityAt }, ['cliSessionId', 'cliSessionIds']);
       live.meta = this.metaOf(id);
       return { type: 'messages.removed', ids: removedIds };
     }, 'messages.removed(rewind)');
@@ -847,14 +852,18 @@ export class AcpSessionHost {
       await appendFile(live.meta.sessionFile, `${JSON.stringify(msg)}\n`, 'utf8');
     }
     const preview = previewOf(msg);
-    const patch: Partial<SessionMeta> = { lastActivityAt: nowIso() };
+    const patch: Partial<SessionMeta> = {};
+    if (msg.role === 'user') patch.lastActivityAt = msg.ts;
     if (preview && msg.role !== 'tool') patch.preview = preview;
-    await this.deps.meta.patch(live.meta.id, patch);
-    live.meta = this.metaOf(live.meta.id);
+    if (Object.keys(patch).length > 0) {
+      await this.deps.meta.patch(live.meta.id, patch);
+      live.meta = this.metaOf(live.meta.id);
+    }
     this.enqueue(live, async () => {
       if (msg.role === 'assistant' && (!replaces || live.pubMsg?.id === replaces)) live.pubMsg = null;
       return replaces ? { type: 'message.upsert', message: msg, replaces } : { type: 'message.upsert', message: msg };
     }, `message.upsert(${msg.role})`);
+    if (msg.role === 'user') this.sessionChanged(live.meta.id);
   }
 
   private ensureLiveAssistant(live: AcpLive): Message {
@@ -1254,7 +1263,6 @@ export class AcpSessionHost {
     live.turnModel = live.meta.model;
     live.toolTracker = createAcpToolTracker();
     live.toolResultChain = Promise.resolve();
-    this.sessionChanged(live.meta.id);
 
     // Snapshot prior messages BEFORE persisting this turn's user message (for cross-agent handoff)
     const priorMessages = [...live.messages];
@@ -1270,6 +1278,8 @@ export class AcpSessionHost {
         clientMsgId: item.id,
       };
       await this.persistMessage(live, userMsg);
+    } else {
+      this.sessionChanged(live.meta.id);
     }
 
     const runtime = live.meta.runtime as CliRuntime;
