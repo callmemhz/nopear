@@ -158,4 +158,36 @@ describe('Sidebar', () => {
     expect(el.querySelector('[data-testid="archived-projects"]')).toBeNull();
     expect(groupNames()).toEqual(['未分类1', 'Beta1', 'Alpha2']);
   });
+
+  it('switches to 按时间 sort mode: flat chronological list without project groups, persisted across remounts', async () => {
+    // Give Alpha an older session (1) and a newer session (7) interleaved with Beta (5) and Loose (9)
+    await act(async () => {
+      engine.store.setState((s) => ({
+        sessions: {
+          w1: {
+            ...s.sessions.w1,
+            a2: sess('a2', 'Alpha new', 7, { projectId: 'p1' }),
+          },
+        },
+      }));
+    });
+    // In project mode: Alpha group has a2 (7) and a1 (1) grouped together ahead of Beta (5)
+    expect(rowTitles()).toEqual(['Pinned one', 'Loose chat', 'Alpha new', 'Alpha old', 'Beta work']);
+
+    // Switch to 按时间
+    await act(async () => { el.querySelector<HTMLButtonElement>('button[aria-label="筛选会话"]')!.click(); });
+    const byTime = Array.from(el.querySelectorAll('button')).find((b) => b.textContent === '按时间')!;
+    await act(async () => { byTime.click(); });
+
+    expect(groups()).toEqual([]);
+    expect(el.querySelector('[data-testid="session-flat-list"]')).not.toBeNull();
+    expect(rowTitles()).toEqual(['Pinned one', 'Loose chat', 'Alpha new', 'Beta work', 'Alpha old']);
+    expect(localStorage.getItem('nopear.sessionSortMode')).toBe('time');
+
+    // Persists across remount
+    await unmount();
+    await mount();
+    expect(groups()).toEqual([]);
+    expect(rowTitles()).toEqual(['Pinned one', 'Loose chat', 'Alpha new', 'Beta work', 'Alpha old']);
+  });
 });

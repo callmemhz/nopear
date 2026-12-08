@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { engine, useEngine } from '../engine';
-import { NO_PROJECT, SessionList, type SessionDensity, type SessionFilter } from './SessionList';
+import { NO_PROJECT, SessionList, type SessionDensity, type SessionFilter, type SessionSortMode } from './SessionList';
 import { Popover } from './Popover';
 import { Icon } from './Icons';
 import { useResizable } from '../lib/useResizable';
@@ -10,7 +10,9 @@ import { pickProjectTarget } from '@nopear/core';
 
 const FILTER_LABEL: Record<SessionFilter, string> = { all: '全部', starred: '星标', archived: '归档' };
 const DENSITY_LABEL: Record<SessionDensity, string> = { compact: '精简', detailed: '详细' };
+const SORT_LABEL: Record<SessionSortMode, string> = { project: '按项目', time: '按时间' };
 const DENSITY_KEY = 'nopear.sessionDensity';
+const SORT_KEY = 'nopear.sessionSortMode';
 
 function loadDensity(): SessionDensity {
   try {
@@ -20,10 +22,19 @@ function loadDensity(): SessionDensity {
   }
 }
 
-function FilterMenu({ filter, setFilter, project, setProject, density, setDensity }: {
+function loadSortMode(): SessionSortMode {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(SORT_KEY) === 'time' ? 'time' : 'project';
+  } catch {
+    return 'project';
+  }
+}
+
+function FilterMenu({ filter, setFilter, project, setProject, density, setDensity, sortMode, setSortMode }: {
   filter: SessionFilter; setFilter: (f: SessionFilter) => void;
   project: string; setProject: (p: string) => void;
   density: SessionDensity; setDensity: (d: SessionDensity) => void;
+  sortMode: SessionSortMode; setSortMode: (m: SessionSortMode) => void;
 }) {
   const [open, setOpen] = useState(false);
   const projects = useEngine((s) => s.projects);
@@ -50,6 +61,15 @@ function FilterMenu({ filter, setFilter, project, setProject, density, setDensit
           {(Object.keys(DENSITY_LABEL) as SessionDensity[]).map((d) => (
             <button key={d} aria-pressed={density === d} onClick={() => setDensity(d)}
               className={`flex-1 rounded-md px-2 py-1 text-xs ${density === d ? 'bg-elev text-ink shadow-sm' : 'text-subtle hover:text-ink'}`}>{DENSITY_LABEL[d]}</button>
+          ))}
+        </div>
+      </div>
+      <div className="space-y-1">
+        <div className="px-0.5 text-[11px] text-subtle">排序</div>
+        <div className="flex gap-1 rounded-lg bg-side p-0.5" role="group" aria-label="排序方式">
+          {(Object.keys(SORT_LABEL) as SessionSortMode[]).map((m) => (
+            <button key={m} aria-pressed={sortMode === m} onClick={() => setSortMode(m)}
+              className={`flex-1 rounded-md px-2 py-1 text-xs ${sortMode === m ? 'bg-elev text-ink shadow-sm' : 'text-subtle hover:text-ink'}`}>{SORT_LABEL[m]}</button>
           ))}
         </div>
       </div>
@@ -119,6 +139,11 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
     setDensityState(d);
     try { if (typeof localStorage !== 'undefined') localStorage.setItem(DENSITY_KEY, d); } catch { /* ignore */ }
   };
+  const [sortMode, setSortModeState] = useState<SessionSortMode>(loadSortMode);
+  const setSortMode = (m: SessionSortMode) => {
+    setSortModeState(m);
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem(SORT_KEY, m); } catch { /* ignore */ }
+  };
   const unreadCount = useUnreadCount();
   const { permission } = useNotificationSettings();
   const navigate = useNavigate();
@@ -171,7 +196,7 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
           <input className="input h-9 md:h-8 bg-transparent py-0 pl-8 text-[14px] md:text-[13px]" type="search" placeholder="搜索会话" aria-label="搜索会话"
             value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setQuery(''); }} />
         </label>
-        <FilterMenu filter={filter} setFilter={setFilter} project={project} setProject={setProject} density={density} setDensity={setDensity} />
+        <FilterMenu filter={filter} setFilter={setFilter} project={project} setProject={setProject} density={density} setDensity={setDensity} sortMode={sortMode} setSortMode={setSortMode} />
       </div>
       {unreadCount > 0 && (
         <div data-testid="unread-bar" className="mx-2 mt-1 flex items-center gap-2 rounded-lg bg-accent-soft px-2.5 py-1.5 text-[11.5px]">
@@ -191,7 +216,7 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
         <div className="px-4 pt-1 text-[11px] text-subtle">只看{FILTER_LABEL[filter]}</div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        <SessionList filter={filter} project={project} query={query} density={density} onNewInProject={newInProject} onSelect={onNavigate} />
+        <SessionList filter={filter} project={project} query={query} density={density} sortMode={sortMode} onNewInProject={newInProject} onSelect={onNavigate} />
       </div>
       <Account onNavigate={onNavigate} />
     </aside>

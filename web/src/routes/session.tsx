@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { activeTaskCount, emptyTimeline } from '@nopear/core';
 import { sessionKey, type ListeningPort, type PreviewEntry, type Session } from '@nopear/protocol';
@@ -100,6 +100,8 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
   const isCompact = useIsCompact();
   const [panel, setPanel] = useState<SidePanelTab | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [pendingTitle, setPendingTitle] = useState<string | null>(null);
+  const renameSkipBlurRef = useRef(false);
   const [previews, setPreviews] = useState<PreviewEntry[]>([]);
   const [listeningPorts, setListeningPorts] = useState<ListeningPort[]>([]);
   const [previewPane, setPreviewPane] = useState<InlinePreviewTarget | null>(null);
@@ -163,10 +165,28 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
     onRetry: (cid: string) => { engine.retrySend(workerId, sessionId, cid).catch(reportError); },
     onReedit: (cid: string) => { engine.setDraft(workerId, sessionId, engine.discardSend(workerId, sessionId, cid)); },
   }), [onRewind, onFork, workerId, sessionId]);
-  const rename = () => {
-    const typed = renaming?.trim();
+  const startRename = () => {
+    renameSkipBlurRef.current = false;
+    setRenaming(pendingTitle ?? session?.title ?? '');
+  };
+  const cancelRename = () => {
+    renameSkipBlurRef.current = true;
     setRenaming(null);
-    if (typed && session && typed !== session.title) engine.updateSession(workerId, sessionId, { title: typed }).catch(reportError);
+  };
+  const commitRename = () => {
+    if (renameSkipBlurRef.current) {
+      renameSkipBlurRef.current = false;
+      return;
+    }
+    const typed = renaming?.trim();
+    renameSkipBlurRef.current = true;
+    setRenaming(null);
+    if (typed && session && typed !== session.title) {
+      setPendingTitle(typed);
+      engine.updateSession(workerId, sessionId, { title: typed })
+        .catch(reportError)
+        .finally(() => setPendingTitle((cur) => (cur === typed ? null : cur)));
+    }
   };
   const togglePanel = (t: SidePanelTab) => setPanel((p) => (p === t ? null : t));
   const taskCount = session?.taskCount ?? activeTaskCount(timeline.tasks);
@@ -179,11 +199,22 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
           <MobileMenuButton />
           {session && <StatusDot status={session.status} taskCount={taskCount} />}
           {renaming !== null ? (
-            <input className="input h-8 min-w-0 flex-1 max-w-sm py-0 text-[16px] md:text-[14px] font-medium" autoFocus aria-label="会话标题" value={renaming} onChange={(e) => setRenaming(e.target.value)}
-              onBlur={rename} onKeyDown={(e) => { if (e.key === 'Enter') rename(); if (e.key === 'Escape') setRenaming(null); }} />
+            <input
+              className="input h-8 min-w-0 flex-1 max-w-sm py-0 text-[16px] md:text-[14px] font-medium"
+              autoFocus
+              aria-label="会话标题"
+              value={renaming}
+              onChange={(e) => setRenaming(e.target.value)}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Enter') { e.preventDefault(); commitRename(); }
+                if (e.key === 'Escape') { e.preventDefault(); cancelRename(); }
+              }}
+            />
           ) : (
-            <button className="min-w-0 truncate rounded-md px-1 py-0.5 text-left text-[14px] font-medium hover:bg-hover" title="点击改名" onClick={() => setRenaming(session?.title ?? '')}>
-              {session?.title || '未命名会话'}
+            <button className="min-w-0 truncate rounded-md px-1 py-0.5 text-left text-[14px] font-medium hover:bg-hover" title="点击改名" onClick={startRename}>
+              {pendingTitle || session?.title || '未命名会话'}
             </button>
           )}
           <div className="flex-1" />

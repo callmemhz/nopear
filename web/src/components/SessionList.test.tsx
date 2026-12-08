@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import type { Session } from '@nopear/protocol';
 import { engine } from '../engine';
-import { SessionList, type SessionDensity } from './SessionList';
+import { SessionList, type SessionDensity, type SessionSortMode } from './SessionList';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 window.scrollTo = () => {};
@@ -19,8 +19,8 @@ const sess = (id: string, title: string, over: Partial<Session>): Session => ({
 let el: HTMLDivElement;
 let root: Root;
 
-async function mount(density: SessionDensity) {
-  const rootRoute = createRootRoute({ component: () => <SessionList filter="all" density={density} /> });
+async function mount(density: SessionDensity, sortMode: SessionSortMode = 'project') {
+  const rootRoute = createRootRoute({ component: () => <SessionList filter="all" density={density} sortMode={sortMode} /> });
   const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: ['/'] }) });
   el = document.createElement('div');
   document.body.appendChild(el);
@@ -70,5 +70,14 @@ describe('SessionList compact vs detailed views', () => {
     expect(detail).not.toBeNull();
     expect(detail.textContent).toContain('Mac Studio');
     expect(detail.textContent).toContain('已完成移动端优化和单元测试');
+  });
+
+  it('time sort mode renders flat list without project groups and shows project name in detailed line', async () => {
+    await mount('detailed', 'time');
+    expect(el.querySelectorAll('[data-testid="session-group"]')).toHaveLength(0);
+    expect(el.querySelector('[data-testid="session-flat-list"]')).not.toBeNull();
+    const detail = row('Tagged').querySelector('[data-testid="session-detail-line"]')!;
+    expect(detail.textContent).toContain('Proj One');
+    expect(detail.textContent).toContain('Mac Studio');
   });
 });

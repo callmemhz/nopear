@@ -5,17 +5,20 @@ import { sessionKey } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { relativeTime } from '../lib/format';
 import { useUnreadMap, type UnreadEntry } from '../lib/notifications';
-import { filterSessions, groupSessions, loadCollapsed, saveCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, UNGROUPED, type SessionActivity, type SessionFilter, type SessionGroup } from '@nopear/core';
+import { filterSessions, groupSessions, loadCollapsed, matchesSearch, saveCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, UNGROUPED, type SessionActivity, type SessionFilter, type SessionGroup } from '@nopear/core';
 import { reportError } from '../routes/root';
 import { Icon } from './Icons';
 
 export type { SessionFilter } from '@nopear/core';
 export type SessionDensity = 'compact' | 'detailed';
+export type SessionSortMode = 'project' | 'time';
 /** Project filter values: '' = any project, NO_PROJECT = untagged sessions, else a project id. */
 export const NO_PROJECT = UNGROUPED;
 const COLLAPSED_KEY = 'nopear.sidebarCollapsed';
 const GROUP_PAGE_SIZE = 10;
 const GROUP_PAGE_STEP = 20;
+const FLAT_PAGE_SIZE = 30;
+const FLAT_PAGE_STEP = 30;
 
 const DOT: Record<SessionActivity, string> = {
   running: 'bg-emerald-500 animate-pulse',
@@ -52,8 +55,8 @@ export function useCollapsedGroups() {
 
 const actionBtn = 'grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-active hover:text-ink';
 
-function Row({ s, density, unread, isChild = false, crossMachine = false, onSelect }: {
-  s: Session; density: SessionDensity; unread?: UnreadEntry; isChild?: boolean; crossMachine?: boolean; onSelect?: () => void;
+function Row({ s, density, unread, isChild = false, crossMachine = false, projectName, onSelect }: {
+  s: Session; density: SessionDensity; unread?: UnreadEntry; isChild?: boolean; crossMachine?: boolean; projectName?: string; onSelect?: () => void;
 }) {
   const params = useParams({ strict: false }) as { sessionId?: string; workerId?: string };
   const label = useEngine((st) => st.machines[s.workerId]?.label ?? s.workerId);
@@ -62,7 +65,7 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, onSele
     e.preventDefault(); e.stopPropagation();
     engine.updateSession(s.workerId, s.id, patch).catch(reportError);
   };
-  const tip = [s.title || '未命名会话', [label, s.preview].filter(Boolean).join(' · ')].filter(Boolean).join('\n');
+  const tip = [s.title || '未命名会话', [projectName, label, s.preview].filter(Boolean).join(' · ')].filter(Boolean).join('\n');
   const previewText = s.preview?.replace(/\s+/g, ' ').trim();
   const detailed = density === 'detailed';
   return (
@@ -116,6 +119,12 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, onSele
       </div>
       {detailed && (
         <div data-testid="session-detail-line" className="mt-0.5 flex items-center gap-1 pl-4 text-[11.5px] text-faint">
+          {projectName && (
+            <>
+              <span className="shrink-0 font-medium text-subtle" title="项目">{projectName}</span>
+              <span className="shrink-0">·</span>
+            </>
+          )}
           <span className="shrink-0 font-medium text-subtle" title="机器">{label}</span>
           {previewText && (
             <>
@@ -177,9 +186,9 @@ function SectionHeader({ name, count, unreadCount = 0, collapsed, archived = fal
   );
 }
 
-/** Sidebar sessions: 「置顶」, then one collapsible group per project (most recent first), 「未分类」 last, plus a collapsible archived-projects section. */
-export function SessionList({ filter, project = '', query = '', density = 'compact', onNewInProject, onSelect }: {
-  filter: SessionFilter; project?: string; query?: string; density?: SessionDensity;
+/** Sidebar sessions: either grouped by project (default) or flat chronological order (`sortMode="time"`). */
+export function SessionList({ filter, project = '', query = '', density = 'compact', sortMode = 'project', onNewInProject, onSelect }: {
+  filter: SessionFilter; project?: string; query?: string; density?: SessionDensity; sortMode?: SessionSortMode;
   onNewInProject?: (projectId: string, recentWorkers: string[]) => void; onSelect?: () => void;
 }) {
   const sessions = useEngine((s) => s.sessions);
@@ -187,16 +196,32 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
   const unread = useUnreadMap();
   const { collapsed, toggle } = useCollapsedGroups();
   const [limits, setLimits] = useState<Record<string, number>>({});
+  const [flatLimit, setFlatLimit] = useState(FLAT_PAGE_SIZE);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
-  const { pinned, groups, archivedGroups } = useMemo(
-    () => groupSessions(Object.values(sessions).flatMap((m) => Object.values(m)), projects, { filter, project, query }),
-    [sessions, projects, filter, project, query]);
+  const allSessions = useMemo(() => Object.values(sessions).flatMap((m) => Object.values(m)), [sessions]);
+  const grouped = useMemo(
+    () => (sortMode === 'project'
+      ? groupSessions(allSessions, projects, { filter, project, query })
+      : { pinned: [] as Session[], groups: [] as SessionGroup[], archivedGroups: [] as SessionGroup[] }),
+    [sortMode, allSessions, projects, filter, project, query]);
+  const flat = useMemo(() => {
+    if (sortMode !== 'time') return { pinned: [] as Session[], rest: [] as Session[] };
+    const list = filterSessions(allSessions, filter, project).filter((s) => matchesSearch(s, query));
+    return {
+      pinned: filter === 'archived' ? [] : list.filter((s) => s.pinned),
+      rest: filter === 'archived' ? list : list.filter((s) => !s.pinned),
+    };
+  }, [sortMode, allSessions, filter, project, query]);
+  const pinned = sortMode === 'time' ? flat.pinned : grouped.pinned;
+  const { groups, archivedGroups } = grouped;
   const { childrenByParent, nestedChildKeys } = useMemo(() => {
-    const all: Session[] = [
-      ...pinned,
-      ...groups.flatMap((g) => g.sessions),
-      ...archivedGroups.flatMap((g) => g.sessions),
-    ];
+    const all: Session[] = sortMode === 'time'
+      ? [...flat.pinned, ...flat.rest]
+      : [
+          ...grouped.pinned,
+          ...grouped.groups.flatMap((g) => g.sessions),
+          ...grouped.archivedGroups.flatMap((g) => g.sessions),
+        ];
     const present = new Set(all.map((s) => sessionKey(s.workerId, s.id)));
     const byParent = new Map<string, Session[]>();
     const nested = new Set<string>();
@@ -211,13 +236,14 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
       nested.add(selfKey);
     }
     return { childrenByParent: byParent, nestedChildKeys: nested };
-  }, [pinned, groups, archivedGroups]);
+  }, [sortMode, flat, grouped]);
   const searching = query.trim() !== '';
   const archivedOpen = searching || showArchivedProjects;
 
   const renderTree = (s: Session, depth = 0, parentWorkerId?: string): React.ReactNode => {
     const k = sessionKey(s.workerId, s.id);
     const kids = depth < 4 ? childrenByParent.get(k) : undefined;
+    const projectName = sortMode === 'time' && s.projectId ? projects[s.projectId]?.name : undefined;
     return (
       <div key={k}>
         <Row
@@ -226,6 +252,7 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
           unread={unread[k]}
           isChild={depth > 0}
           crossMachine={depth > 0 && parentWorkerId !== undefined && parentWorkerId !== s.workerId}
+          projectName={projectName}
           onSelect={onSelect}
         />
         {kids && kids.length > 0 && (
@@ -237,8 +264,41 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
     );
   };
 
-  if (pinned.length + groups.length + archivedGroups.length === 0) {
+  const empty = sortMode === 'time'
+    ? pinned.length + flat.rest.length === 0
+    : pinned.length + groups.length + archivedGroups.length === 0;
+  if (empty) {
     return <p className="muted px-3 py-6 text-center text-xs">{searching ? '没有匹配的会话' : filter === 'archived' ? '没有归档的会话' : filter === 'starred' ? '没有星标会话' : '还没有会话'}</p>;
+  }
+
+  if (sortMode === 'time') {
+    const topLevel = flat.rest.filter((s) => !nestedChildKeys.has(sessionKey(s.workerId, s.id)));
+    const visible = searching ? topLevel : topLevel.slice(0, flatLimit);
+    const remaining = topLevel.length - visible.length;
+    return (
+      <div>
+        {pinned.length > 0 && (
+          <section>
+            <SectionHeader name="置顶" />
+            {pinned.filter((s) => !nestedChildKeys.has(sessionKey(s.workerId, s.id))).map((s) => renderTree(s))}
+          </section>
+        )}
+        {visible.length > 0 && (
+          <section data-testid="session-flat-list" className={pinned.length > 0 ? 'mt-1.5 border-t border-line/60 pt-1.5' : 'pt-1'}>
+            {visible.map((s) => renderTree(s))}
+            {remaining > 0 && (
+              <button
+                type="button"
+                className="flex h-8 md:h-7 w-full items-center gap-1 rounded-lg px-2 text-[12px] text-faint hover:bg-hover hover:text-ink"
+                onClick={() => setFlatLimit((n) => n + FLAT_PAGE_STEP)}
+              >
+                显示更多（还有 {remaining} 条）
+              </button>
+            )}
+          </section>
+        )}
+      </div>
+    );
   }
 
   const renderGroup = (g: SessionGroup, isArchived: boolean) => {

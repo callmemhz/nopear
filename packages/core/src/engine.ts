@@ -269,7 +269,14 @@ export function createNoPearEngine(opts: {
       const sw = sessionWatch.get(sessionKey(workerId, s.id));
       if (s.promptCount > prev.promptCount && (!sw || sw.dead)) notify({ kind: 'prompt', workerId, sessionId: s.id, title: s.title });
     }
-    set((st) => ({ sessions: { ...st.sessions, [workerId]: { ...st.sessions[workerId], [s.id]: s } } }));
+    set((st) => {
+      const key = sessionKey(workerId, s.id);
+      const tl = st.timelines[key];
+      return {
+        sessions: { ...st.sessions, [workerId]: { ...st.sessions[workerId], [s.id]: s } },
+        ...(tl ? { timelines: { ...st.timelines, [key]: { ...tl, session: s } } } : {}),
+      };
+    });
   }
   function updateTimeline(key: string, f: (t: TimelineState) => TimelineState) {
     set((st) => ({ timelines: { ...st.timelines, [key]: f(st.timelines[key] ?? emptyTimeline()) } }));
