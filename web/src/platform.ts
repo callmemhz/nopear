@@ -1,4 +1,8 @@
 import type { KV, Platform } from '@nopear/core';
+import { applyDesktopBootstrapSeedIfNeeded, rewriteDesktopProxyUrl } from './lib/desktop';
+
+// Seed localStorage once on first Electron boot before engine reads storage
+export const desktopDefaultSaasUrl = applyDesktopBootstrapSeedIfNeeded();
 
 function localKV(prefix: string): KV {
   return {
@@ -44,9 +48,20 @@ function idbKV(): KV | undefined {
   };
 }
 
+const rawFetch = window.fetch.bind(window);
+const desktopAwareFetch: typeof fetch = (input, init) => {
+  if (typeof input === 'string') {
+    return rawFetch(rewriteDesktopProxyUrl(input), init);
+  }
+  if (input instanceof URL) {
+    return rawFetch(rewriteDesktopProxyUrl(input.toString()), init);
+  }
+  return rawFetch(input, init);
+};
+
 const bigStorage = idbKV();
 export const platform: Platform = {
-  fetch: window.fetch.bind(window),
+  fetch: desktopAwareFetch,
   storage: localKV(''),
   secureStorage: localKV('nopear.secure.'),
   ...(bigStorage ? { bigStorage } : {}),

@@ -13,6 +13,7 @@ import { ModelPicker } from '../components/ModelPicker';
 import { StatusDot } from '../components/SessionList';
 import { Icon, type IconName } from '../components/Icons';
 import { Popover } from '../components/Popover';
+import { SelectMenu, type SelectOption } from '../components/SelectMenu';
 import { MobileMenuButton } from '../components/Drawer';
 import { useIsCompact } from '../lib/useMediaQuery';
 import { clearActiveSession, setActiveSession } from '../lib/notifications';
@@ -25,18 +26,21 @@ function ProjectTag({ workerId, sessionId, projectId }: { workerId: string; sess
   const projects = useEngine((s) => s.projects);
   const list = useMemo(() => Object.values(projects).sort((a, b) => a.name.localeCompare(b.name)), [projects]);
   const stale = projectId !== null && !projects[projectId];
+  const options = useMemo<SelectOption[]>(() => [
+    { value: '', label: '无项目' },
+    ...(stale && projectId ? [{ value: projectId, label: projectId }] : []),
+    ...list.map((p) => ({ value: p.id, label: p.name })),
+  ], [list, stale, projectId]);
   return (
-    <span className="relative inline-flex shrink-0 items-center">
-      <Icon name="folder" size={12} className="pointer-events-none absolute left-2 text-subtle" />
-      <select className="h-6 max-w-40 cursor-pointer appearance-none truncate rounded-md bg-active py-0 pl-6 pr-5 text-[12px] font-medium text-subtle outline-none hover:text-ink"
-        title="项目标签" aria-label="项目标签" value={projectId ?? ''}
-        onChange={(e) => engine.updateSession(workerId, sessionId, { projectId: e.target.value || null }).catch(reportError)}>
-        <option value="">无项目</option>
-        {stale && <option value={projectId}>{projectId}</option>}
-        {list.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-      </select>
-      <Icon name="chevronDown" size={12} className="pointer-events-none absolute right-1.5 text-subtle" />
-    </span>
+    <SelectMenu
+      variant="chip"
+      leadingIcon="folder"
+      title="项目标签"
+      aria-label="项目标签"
+      value={projectId ?? ''}
+      options={options}
+      onChange={(next) => engine.updateSession(workerId, sessionId, { projectId: next || null }).catch(reportError)}
+    />
   );
 }
 
@@ -49,7 +53,7 @@ function MenuItem({ icon, label, onClick, title }: { icon: IconName; label: stri
 }
 
 /** 「更多」: pin / star / archive / fork / machine memory, plus the working directory. */
-function MoreMenu({ session, workerId, onFork }: { session: Session | undefined; workerId: string; onFork: () => void }) {
+export function SessionMoreMenu({ session, workerId, onFork }: { session: Session | undefined; workerId: string; onFork: () => void }) {
   const [open, setOpen] = useState(false);
   const update = (patch: { pinned?: boolean; starred?: boolean; archived?: boolean }) => {
     setOpen(false);
@@ -87,7 +91,22 @@ export function SessionPage() {
   return <SessionView key={sessionKey(workerId, sessionId)} workerId={workerId} sessionId={sessionId} />;
 }
 
-function SessionView({ workerId, sessionId }: { workerId: string; sessionId: string }) {
+export function SessionView({
+  workerId,
+  sessionId,
+  embedded = false,
+  externalPanel,
+  onExternalPanelChange,
+  onOpenForked,
+}: {
+  workerId: string;
+  sessionId: string;
+  /** When embedded inside a DesktopWorkbench split-pane tab, the 33px group tab bar owns the header controls. */
+  embedded?: boolean;
+  externalPanel?: SidePanelTab | null;
+  onExternalPanelChange?: (next: SidePanelTab | null) => void;
+  onOpenForked?: (workerId: string, newSessionId: string) => void;
+}) {
   const key = sessionKey(workerId, sessionId);
   const timeline = useEngine((s) => s.timelines[key]) ?? EMPTY;
   const listed = useEngine((s) => s.sessions[workerId]?.[sessionId]);
@@ -96,7 +115,9 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
   const session = timeline.session ?? listed;
   const navigate = useNavigate();
   const isCompact = useIsCompact();
-  const [panel, setPanel] = useState<SidePanelTab | null>(null);
+  const [internalPanel, setInternalPanel] = useState<SidePanelTab | null>(null);
+  const panel = externalPanel !== undefined ? externalPanel : internalPanel;
+  const setPanel = onExternalPanelChange ?? setInternalPanel;
   const [renaming, setRenaming] = useState<string | null>(null);
 
   useEffect(() => {
@@ -108,8 +129,8 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
     };
   }, [workerId, sessionId]);
   useEffect(() => {
-    if (!isCompact && (session?.taskCount ?? 0) > 0) setPanel((p) => p ?? 'tasks');
-  }, [session?.taskCount, isCompact]);
+    if (!embedded && !isCompact && (session?.taskCount ?? 0) > 0 && panel === null) setPanel('tasks');
+  }, [session?.taskCount, isCompact, embedded, panel, setPanel]);
 
   const offline = !machine?.online || conn === 'offline';
   const running = session?.status === 'running';
@@ -122,8 +143,13 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
   }, [key, workerId, sessionId]);
   const onFork = useCallback((messageId?: string) => {
     engine.fork(workerId, sessionId, messageId).then(
-      (s) => navigate({ to: '/s/$workerId/$sessionId', params: { workerId, sessionId: s.id } }), reportError);
-  }, [workerId, sessionId, navigate]);
+      (s) => {
+        if (onOpenForked) onOpenForked(workerId, s.id);
+        else void navigate({ to: '/s/$workerId/$sessionId', params: { workerId, sessionId: s.id } });
+      },
+      reportError,
+    );
+  }, [workerId, sessionId, navigate, onOpenForked]);
   const actions = useMemo(() => ({
     onRewind,
     onFork,
@@ -135,34 +161,36 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
     setRenaming(null);
     if (typed && session && typed !== session.title) engine.updateSession(workerId, sessionId, { title: typed }).catch(reportError);
   };
-  const togglePanel = (t: SidePanelTab) => setPanel((p) => (p === t ? null : t));
+  const togglePanel = (t: SidePanelTab) => setPanel(panel === t ? null : t);
   const taskCount = session?.taskCount ?? activeTaskCount(timeline.tasks);
 
   return (
     <FilePreviewProvider workerId={workerId} sessionId={sessionId}>
     <div className="flex h-full">
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="panel safe-top flex min-h-12 shrink-0 items-center gap-1.5 border-b px-2.5 md:gap-2.5 md:px-4">
-          <MobileMenuButton />
-          {session && <StatusDot status={session.status} taskCount={taskCount} />}
-          {renaming !== null ? (
-            <input className="input h-8 min-w-0 flex-1 max-w-sm py-0 text-[16px] md:text-[14px] font-medium" autoFocus aria-label="会话标题" value={renaming} onChange={(e) => setRenaming(e.target.value)}
-              onBlur={rename} onKeyDown={(e) => { if (e.key === 'Enter') rename(); if (e.key === 'Escape') setRenaming(null); }} />
-          ) : (
-            <button className="min-w-0 truncate rounded-md px-1 py-0.5 text-left text-[14px] font-medium hover:bg-hover" title="点击改名" onClick={() => setRenaming(session?.title ?? '')}>
-              {session?.title || '未命名会话'}
+        {!embedded && (
+          <header className="panel safe-top flex min-h-12 shrink-0 items-center gap-1.5 border-b px-2.5 md:gap-2.5 md:px-4">
+            <MobileMenuButton />
+            {session && <StatusDot status={session.status} taskCount={taskCount} />}
+            {renaming !== null ? (
+              <input className="input h-8 min-w-0 flex-1 max-w-sm py-0 text-[16px] md:text-[14px] font-medium" autoFocus aria-label="会话标题" value={renaming} onChange={(e) => setRenaming(e.target.value)}
+                onBlur={rename} onKeyDown={(e) => { if (e.key === 'Enter') rename(); if (e.key === 'Escape') setRenaming(null); }} />
+            ) : (
+              <button className="min-w-0 truncate rounded-md px-1 py-0.5 text-left text-[14px] font-medium hover:bg-hover" title="点击改名" onClick={() => setRenaming(session?.title ?? '')}>
+                {session?.title || '未命名会话'}
+              </button>
+            )}
+            <div className="flex-1" />
+            <button className={`btn-icon ${panel === 'files' ? 'bg-active text-ink' : ''}`} title="文件" aria-label="文件" aria-pressed={panel === 'files'} onClick={() => togglePanel('files')}>
+              <Icon name="folder" size={17} />
             </button>
-          )}
-          <div className="flex-1" />
-          <button className={`btn-icon ${panel === 'files' ? 'bg-active text-ink' : ''}`} title="文件" aria-label="文件" aria-pressed={panel === 'files'} onClick={() => togglePanel('files')}>
-            <Icon name="folder" size={17} />
-          </button>
-          <button className={`btn-icon relative ${panel === 'tasks' ? 'bg-active text-ink' : ''}`} title="后台任务" aria-label="后台任务" aria-pressed={panel === 'tasks'} onClick={() => togglePanel('tasks')}>
-            <Icon name="tasks" size={17} />
-            {taskCount > 0 && <span className="absolute right-0.5 top-0.5 md:-right-0.5 md:-top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">{taskCount}</span>}
-          </button>
-          <MoreMenu session={session} workerId={workerId} onFork={() => actions.onFork()} />
-        </header>
+            <button className={`btn-icon relative ${panel === 'tasks' ? 'bg-active text-ink' : ''}`} title="后台任务" aria-label="后台任务" aria-pressed={panel === 'tasks'} onClick={() => togglePanel('tasks')}>
+              <Icon name="tasks" size={17} />
+              {taskCount > 0 && <span className="absolute right-0.5 top-0.5 md:-right-0.5 md:-top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">{taskCount}</span>}
+            </button>
+            <SessionMoreMenu session={session} workerId={workerId} onFork={() => actions.onFork()} />
+          </header>
+        )}
         <div className="min-h-0 flex-1">
           <MessageList workerId={workerId} sessionId={sessionId} timeline={timeline} actions={actions} />
         </div>
@@ -194,6 +222,7 @@ function SessionView({ workerId, sessionId }: { workerId: string; sessionId: str
             <ModelPicker compact workerId={workerId} runtime={session.runtime ?? 'pi'} model={session.model} thinking={session.thinking}
               approvalMode={session.approvalMode ?? 'yolo'}
               disabled={running}
+              approvalDisabled={offline}
               onRuntimeChange={(runtime, defaultModel) =>
                 engine.updateSession(workerId, sessionId, { runtime, ...(defaultModel ? { model: defaultModel } : {}) }).catch(reportError)}
               onApprovalChange={(approvalMode) =>

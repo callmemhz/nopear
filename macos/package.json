@@ -1,0 +1,22 @@
+{
+  "name": "@nopear/macos",
+  "version": "3.2.0",
+  "private": true,
+  "description": "NoPear macOS Desktop Client (Electron + shared @nopear/web)",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build:main": "node scripts/build-main.mjs",
+    "build:app": "node scripts/build-app.mjs",
+    "start": "npm run build -w @nopear/web && npm run build:main && electron .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --import tsx --test 'src/**/*.test.ts'"
+  },
+  "dependencies": {
+    "@nopear/core": "*",
+    "@nopear/protocol": "*"
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "esbuild": "^0.25.0"
+  }
+}

@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import type { InstallCodeResult, Machine } from '@nopear/protocol';
 import { machineUpdateView, type UpdateTone } from '@nopear/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { engine, saasClient, useEngine } from '../engine';
 import { PageContainer, PageHeader } from '../components/PageHeader';
+import { getDesktopBridge, isDesktopApp, type LocalWorkerSnapshot } from '../lib/desktop';
 import { relativeTime } from '../lib/format';
 import { reportError } from './root';
 import { isForeignSaas, parseClaimLink } from '../lib/claimLink';
@@ -49,7 +50,9 @@ const TONE: Record<UpdateTone, string> = {
 /** Worker version state + one-click update (or the command to run on that machine). */
 export function UpdateLine({ m }: { m: Machine }) {
   const [copied, setCopied] = useState(false);
-  const v = machineUpdateView(m, window.location.origin);
+  const saasUrl = useEngine((s) => s.saasUrl);
+  const origin = isDesktopApp() ? saasUrl : window.location.origin;
+  const v = machineUpdateView(m, origin);
   if (!v) return null;
   return (
     <div className="mt-1 space-y-1 text-[12px]" data-update={m.workerId}>
@@ -68,6 +71,121 @@ export function UpdateLine({ m }: { m: Machine }) {
             {copied ? '已复制' : '复制'}
           </button>
         </div>
+      )}
+    </div>
+  );
+}
+
+function DesktopLocalWorkerCard() {
+  const bridge = getDesktopBridge();
+  const saasUrl = useEngine((s) => s.saasUrl);
+  const machines = useEngine((s) => s.machines);
+  const [snap, setSnap] = useState<LocalWorkerSnapshot | null>(() => bridge?.bootstrapSeed?.localWorker ?? null);
+  const [showLogs, setShowLogs] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!bridge) return;
+    void bridge.localWorker.getState().then(setSnap);
+    return bridge.localWorker.onStateChange(setSnap);
+  }, [bridge]);
+
+  if (!bridge || !snap) return null;
+  const isRunning = snap.status === 'running' || snap.status === 'externalRunning';
+  const isClaimed = Boolean(snap.localWorkerId && machines[snap.localWorkerId]);
+
+  const startOrClaim = async () => {
+    setBusy(true);
+    try {
+      let code: string | undefined;
+      if (!isClaimed) {
+        const minted = await engine.createInstallCode('本机 Mac');
+        code = minted.code;
+      }
+      setSnap(await bridge.localWorker.start(saasUrl, code));
+    } catch (e) {
+      reportError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="card space-y-3 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className={`h-2.5 w-2.5 rounded-full ${isRunning ? 'bg-emerald-500' : snap.status === 'error' ? 'bg-red-500' : 'bg-zinc-400'}`} />
+          <div>
+            <div className="text-sm font-semibold">本机内置 Worker 托管</div>
+            <div className="muted text-xs">
+              {snap.shortLabel}
+              {snap.localWorkerId ? ` · ${snap.localWorkerId}` : ''}
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {snap.status === 'externalRunning' && snap.launchdLabel && (
+            <button
+              className="btn-ghost border panel text-xs"
+              disabled={busy}
+              onClick={() => { setBusy(true); void bridge.localWorker.takeoverLaunchd(saasUrl).then(setSnap).finally(() => setBusy(false)); }}
+            >
+              接管 launchd 服务
+            </button>
+          )}
+          {isRunning ? (
+            <>
+              <button
+                className="btn-ghost border panel text-xs"
+                disabled={busy}
+                onClick={() => { setBusy(true); void bridge.localWorker.restart(saasUrl).then(setSnap).finally(() => setBusy(false)); }}
+              >
+                重启
+              </button>
+              {snap.status === 'running' && (
+                <button
+                  className="btn-ghost border panel text-xs"
+                  disabled={busy}
+                  onClick={() => void bridge.localWorker.stop().then(setSnap)}
+                >
+                  停止
+                </button>
+              )}
+            </>
+          ) : (
+            <button className="btn-primary text-xs" disabled={busy} onClick={() => void startOrClaim()}>
+              {busy ? '启动中…' : '立即启动'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-4 text-xs text-subtle">
+        <label className="inline-flex cursor-pointer items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={snap.autoStartEnabled}
+            onChange={(e) => void bridge.localWorker.setAutoStart(e.target.checked, saasUrl).then(setSnap)}
+          />
+          <span>打开客户端时自动上线本机 Worker</span>
+        </label>
+        <label className="inline-flex cursor-pointer items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={snap.preventSleepEnabled}
+            onChange={(e) => void bridge.localWorker.setPreventSleep(e.target.checked).then(setSnap)}
+          />
+          <span>防休眠保持在线</span>
+        </label>
+        <button className="ml-auto text-accent hover:underline" onClick={() => setShowLogs((v) => !v)}>
+          {showLogs ? '收起日志' : '查看本机日志'}
+        </button>
+      </div>
+
+      {showLogs && (
+        <pre className="max-h-48 overflow-auto rounded-lg border border-line bg-code p-2.5 font-mono text-[11px] leading-5 text-subtle">
+          {snap.recentLogs.length > 0 ? snap.recentLogs.join('\n') : '暂无日志'}
+        </pre>
       )}
     </div>
   );
@@ -99,6 +217,7 @@ export function MachinesPage() {
         actions={<button className="btn-primary text-xs" onClick={() => setAdding(!adding)}>＋ 添加机器</button>}
       />
       <PageContainer className="space-y-6 md:space-y-8">
+        {isDesktopApp() && <DesktopLocalWorkerCard />}
         <section>
           <div className="hidden items-center gap-3 md:flex">
             <div className="flex-1">

@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AccessRequest, AdminMachine, AdminUser, AllowlistEntry, AllowlistRole } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { PageContainer, PageHeader } from '../components/PageHeader';
+import { SelectMenu } from '../components/SelectMenu';
 import { relativeTime } from '../lib/format';
 import { reportError } from './root';
 
@@ -109,10 +110,18 @@ function Users() {
     <div className="space-y-4">
       <form className="card flex gap-2 p-3" onSubmit={(ev) => { ev.preventDefault(); add(); }}>
         <input className="input text-xs" type="text" placeholder="直接加入白名单：someone@example.com" value={email} onChange={(ev) => setEmail(ev.target.value)} />
-        <select className="input w-28 shrink-0 text-xs" value={role} onChange={(ev) => setRole(ev.target.value as AllowlistRole)}>
-          <option value="member">{ROLE_LABEL.member}</option>
-          <option value="admin">{ROLE_LABEL.admin}</option>
-        </select>
+        <SelectMenu
+          className="w-28 shrink-0"
+          aria-label="成员角色"
+          title="成员角色"
+          searchable={false}
+          value={role}
+          options={[
+            { value: 'member', label: ROLE_LABEL.member },
+            { value: 'admin', label: ROLE_LABEL.admin },
+          ]}
+          onChange={(next) => setRole(next as AllowlistRole)}
+        />
         <button type="submit" className="btn-primary shrink-0 text-xs" disabled={busy || !email.trim()}>添加</button>
       </form>
       <div className="card overflow-x-auto">

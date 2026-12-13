@@ -92,6 +92,8 @@ export function markSessionRead(workerId: string, sessionId: string) {
   syncDocumentTitle(next);
 }
 
+export const clearUnreadFor = markSessionRead;
+
 export function clearAllUnread() {
   if (Object.keys(notificationStore.getState().unread).length === 0) return;
   notificationStore.setState({ unread: {} });

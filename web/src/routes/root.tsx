@@ -1,11 +1,15 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
+import { sessionActivity } from '@nopear/core';
 import { engine, useEngine } from '../engine';
 import { Sidebar } from '../components/Sidebar';
 import { OfflineBanner } from '../components/OfflineBanner';
 import { Drawer, MobileNavProvider, useMobileNav } from '../components/Drawer';
+import { getDesktopBridge, isDesktopApp } from '../lib/desktop';
 import { useIsMobile } from '../lib/useMediaQuery';
-import { startWebNotifications } from '../lib/notifications';
+import { startWebNotifications, useUnreadMap } from '../lib/notifications';
+import { DesktopWorkbench } from '../workbench/DesktopWorkbench';
+import { useWorkbench } from '../workbench/splitTree';
 
 export function RootLayout() {
   const error = useEngine((s) => s.error);
@@ -22,28 +26,214 @@ export function RootLayout() {
   );
 }
 
+function DesktopRuntimeSync() {
+  const navigate = useNavigate();
+  const saasUrl = useEngine((s) => s.saasUrl);
+  const token = useEngine((s) => s.token);
+  const syncing = useEngine((s) => s.syncing);
+  const machines = useEngine((s) => s.machines);
+  const sessions = useEngine((s) => s.sessions);
+  const unreadMap = useUnreadMap();
+  const autoBootedRef = useRef(false);
+
+  // 1) Auto-start & auto-claim built-in local worker once authenticated
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge || !token || syncing || autoBootedRef.current) return;
+    autoBootedRef.current = true;
+    void (async () => {
+      try {
+        const st = await bridge.localWorker.getState();
+        if (st.status === 'running' || st.status === 'externalRunning' || !st.autoStartEnabled) return;
+        let installCode: string | undefined;
+        if (!st.localWorkerId || !engine.store.getState().machines[st.localWorkerId]) {
+          try {
+            const minted = await engine.createInstallCode('本机 Mac');
+            installCode = minted.code;
+          } catch {
+            // Proceed without install code if already pinned
+          }
+        }
+        await bridge.localWorker.ensureStarted(saasUrl, installCode);
+      } catch {
+        // Non-fatal
+      }
+    })();
+  }, [token, syncing, saasUrl, machines]);
+
+  // 2) Push live unread / running / prompt counts & top sessions to macOS Menu Bar Tray & Dock Badge
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    const all = Object.values(sessions)
+      .flatMap((byId) => Object.values(byId))
+      .filter((s) => !s.archived);
+    const runningCount = all.filter((s) => s.status === 'running').length;
+    const promptCount = all.reduce((sum, s) => sum + (s.promptCount || 0), 0);
+    const unreadCount = Object.keys(unreadMap).length;
+    const topSessions = [...all]
+      .sort((a, b) => (b.lastActivityAt > a.lastActivityAt ? 1 : -1))
+      .slice(0, 8)
+      .map((s) => ({
+        workerId: s.workerId,
+        sessionId: s.id,
+        title: s.title || '未命名会话',
+        activity: sessionActivity(s),
+      }));
+    bridge.updateTraySnapshot({ unreadCount, runningCount, promptCount, topSessions });
+  }, [sessions, unreadMap]);
+
+  // 3) Native macOS notifications on background completion / prompts / errors
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    return engine.onNotice((n) => {
+      if (!n.sessionId) return;
+      const heading =
+        n.kind === 'prompt' ? '需要你的确认' : n.kind === 'session.error' ? '会话任务出错' : '会话任务已完成';
+      bridge.showNativeNotification({
+        title: heading,
+        body: n.title || '未命名会话',
+        workerId: n.workerId,
+        sessionId: n.sessionId,
+      });
+    });
+  }, []);
+
+  // 4) Menu bar, Tray, and `nopear://` Deep-Link commands
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    return bridge.onCommand((cmd) => {
+      const wb = useWorkbench.getState();
+      switch (cmd.type) {
+        case 'new-session':
+          wb.openNewSessionDraft({ inNewSplit: cmd.inNewSplit });
+          void navigate({ to: '/' });
+          break;
+        case 'new-tab':
+          wb.addDraftTab();
+          void navigate({ to: '/' });
+          break;
+        case 'split':
+          wb.splitPane(undefined, cmd.direction);
+          void navigate({ to: '/' });
+          break;
+        case 'close-tab':
+          wb.closeTab();
+          break;
+        case 'close-pane':
+          wb.closePane();
+          break;
+        case 'toggle-sidebar':
+          wb.toggleSidebar();
+          break;
+        case 'toggle-zoom':
+          wb.toggleZoom();
+          break;
+        case 'cycle-tab':
+          wb.cycleTab(cmd.forward);
+          void navigate({ to: '/' });
+          break;
+        case 'cycle-pane':
+          wb.cyclePane(cmd.forward);
+          void navigate({ to: '/' });
+          break;
+        case 'preset':
+          wb.applyPreset(cmd.preset);
+          void navigate({ to: '/' });
+          break;
+        case 'navigate':
+          void navigate({ href: cmd.path });
+          break;
+        case 'open-session':
+          wb.openSession({ workerId: cmd.workerId, sessionId: cmd.sessionId }, { split: cmd.split });
+          void navigate({ to: '/' });
+          break;
+        case 'deep-link': {
+          const p = cmd.parsed;
+          if (p.kind === 'auth') {
+            void engine.completeLogin(p.token).then(() => navigate({ to: '/' }), reportError);
+          } else if (p.kind === 'claim') {
+            void navigate({ to: '/claim', search: { w: p.workerId, t: p.token } });
+          }
+          break;
+        }
+      }
+    });
+  }, [navigate]);
+
+  return null;
+}
+
 function AppShell() {
+  const desktop = isDesktopApp();
   const isMobile = useIsMobile();
+  const sidebarOpen = useWorkbench((s) => s.sidebarOpen);
   const { open, close } = useMobileNav();
   const navigate = useNavigate();
-  const pathname = useLocation({ select: (l) => l.pathname });
+  const locationObj = useLocation();
+  const pathname = locationObj.pathname;
+
   useEffect(() => { close(); }, [pathname, close]);
   useEffect(() => { if (!isMobile) close(); }, [isMobile, close]);
   useEffect(() => startWebNotifications((workerId, sessionId) => {
-    void navigate({ to: '/s/$workerId/$sessionId', params: { workerId, sessionId } });
-  }), [navigate]);
+    if (desktop) {
+      useWorkbench.getState().openSession({ workerId, sessionId });
+      void navigate({ to: '/' });
+    } else {
+      void navigate({ to: '/s/$workerId/$sessionId', params: { workerId, sessionId } });
+    }
+  }), [navigate, desktop]);
+
+  // If a route inside desktop app jumps to `/s/:w/:id` (e.g. from Board card click) or `/new`, sync into DesktopWorkbench!
+  useEffect(() => {
+    if (!desktop) return;
+    if (pathname.startsWith('/s/')) {
+      const parts = pathname.slice(3).split('/');
+      const w = decodeURIComponent(parts[0] ?? '');
+      const sid = decodeURIComponent(parts[1] ?? '');
+      if (w && sid) {
+        useWorkbench.getState().openSession({ workerId: w, sessionId: sid });
+        void navigate({ to: '/', replace: true });
+      }
+    } else if (pathname === '/new') {
+      const sp = new URLSearchParams(locationObj.searchStr ?? '');
+      useWorkbench.getState().openNewSessionDraft({
+        workerId: sp.get('workerId') ?? undefined,
+        projectId: sp.get('projectId') ?? undefined,
+      });
+      void navigate({ to: '/', replace: true });
+    }
+  }, [desktop, pathname, locationObj.searchStr, navigate]);
+
+  const showWorkbench = desktop && (pathname === '/' || pathname === '/new' || pathname.startsWith('/s/'));
 
   return (
     <div className="flex h-full overflow-hidden">
-      {!isMobile && <Sidebar />}
+      {desktop && <DesktopRuntimeSync />}
+      {!isMobile && (!desktop || sidebarOpen) && <Sidebar />}
       {isMobile && (
         <Drawer open={open} onClose={close} side="left" label="导航菜单">
           <Sidebar mobile onNavigate={close} />
         </Drawer>
       )}
-      <main className="flex min-w-0 flex-1 flex-col bg-app">
+      <main className="relative flex min-w-0 flex-1 flex-col bg-app">
         <OfflineBanner />
-        <div className="min-h-0 flex-1"><Outlet /></div>
+        {desktop ? (
+          <>
+            <div className={showWorkbench ? 'min-h-0 flex-1 overflow-hidden' : 'hidden'}>
+              <DesktopWorkbench />
+            </div>
+            {!showWorkbench && (
+              <div className="min-h-0 flex-1 overflow-hidden">
+                <Outlet />
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="min-h-0 flex-1"><Outlet /></div>
+        )}
       </main>
     </div>
   );

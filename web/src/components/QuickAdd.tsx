@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { engine, useEngine } from '../engine';
 import { reportError } from '../routes/root';
+import { SelectMenu } from './SelectMenu';
 
 /** Top-bar「快速记一条」: Enter → new card in 收件箱 (optionally tagged with a project). */
 export function QuickAdd({ autoFocus }: { autoFocus?: boolean } = {}) {
@@ -23,10 +24,17 @@ export function QuickAdd({ autoFocus }: { autoFocus?: boolean } = {}) {
       <input className="input h-8 min-w-0 flex-1 py-0 text-[13px]" autoFocus={autoFocus} placeholder="快速记一条（回车 → 收件箱）" value={title}
         onChange={(e) => setTitle(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }} />
-      <select className="input h-8 w-36 py-0 text-xs" title="项目" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-        <option value="">无项目</option>
-        {list.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-      </select>
+      <SelectMenu
+        className="w-36 shrink-0"
+        title="项目"
+        aria-label="项目"
+        value={projectId}
+        options={[
+          { value: '', label: '无项目' },
+          ...list.map((p) => ({ value: p.id, label: p.name })),
+        ]}
+        onChange={setProjectId}
+      />
     </div>
   );
 }

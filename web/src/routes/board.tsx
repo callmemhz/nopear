@@ -5,6 +5,7 @@ import type { Card, CardMoveState, CardState, Machine, Project } from '@nopear/p
 import { engine, useEngine } from '../engine';
 import { NO_PROJECT } from '../components/SessionList';
 import { PageHeader } from '../components/PageHeader';
+import { SelectMenu } from '../components/SelectMenu';
 import { reportError } from './root';
 
 
@@ -76,22 +77,27 @@ function CardItem({ c, projects, machines, moveTargets, currentColKey, onMove, o
         {c.workerId && c.sessionId && (
           <Link to="/s/$workerId/$sessionId" params={{ workerId: c.workerId, sessionId: c.sessionId }} className="hover:underline" draggable={false}>会话 →</Link>
         )}
-        <select
+        <SelectMenu
+          variant="ghost"
           aria-label="移动卡片到"
+          title="移动卡片到"
           data-action="move"
-          draggable={false}
+          displayLabel="移动到…"
+          searchable={false}
           value=""
-          onChange={(e) => {
-            const target = moveTargets.find((t) => t.key === e.target.value);
+          options={moveTargets
+            .filter((t) => t.key !== currentColKey)
+            .map((t) => ({
+              value: t.key,
+              label: `${t.title}${t.offline ? '（离线）' : ''}`,
+              dot: t.workerId ? (t.offline ? ('offline' as const) : ('online' as const)) : undefined,
+            }))}
+          onChange={(val) => {
+            const target = moveTargets.find((t) => t.key === val);
             if (target) onMove(c.id, target);
           }}
-          className="ml-auto h-7 md:h-6 cursor-pointer rounded-md border border-line bg-side px-1.5 text-[11px] text-subtle outline-none hover:text-ink md:opacity-0 md:focus:opacity-100 md:group-hover:opacity-100"
-        >
-          <option value="" disabled>移动到…</option>
-          {moveTargets.filter((t) => t.key !== currentColKey).map((t) => (
-            <option key={t.key} value={t.key}>{t.title}{t.offline ? '（离线）' : ''}</option>
-          ))}
-        </select>
+          className="ml-auto h-7 md:h-6 rounded-md border border-line bg-side px-1.5 text-[11px] text-subtle md:opacity-0 md:focus:opacity-100 md:aria-expanded:opacity-100 md:group-hover:opacity-100"
+        />
       </div>
       {c.error && <div className="mt-1 text-red-500">{c.error}</div>}
     </div>
@@ -149,11 +155,19 @@ export function BoardPage() {
         title="看板"
         actions={
           <div className="flex items-center gap-2">
-            <select data-filter="project" className="input h-8 md:h-7 w-36 sm:w-48 py-0 text-xs" value={filter} onChange={(e) => setFilter(e.target.value)}>
-              <option value="">全部项目</option>
-              <option value={NO_PROJECT}>无项目</option>
-              {projectList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
+            <SelectMenu
+              data-filter="project"
+              aria-label="按项目筛选看板"
+              title="按项目筛选看板"
+              className="h-8 md:h-7 w-36 sm:w-48"
+              value={filter}
+              options={[
+                { value: '', label: '全部项目' },
+                { value: NO_PROJECT, label: '无项目' },
+                ...projectList.map((p) => ({ value: p.id, label: p.name })),
+              ]}
+              onChange={setFilter}
+            />
             <span className="muted hidden text-xs lg:inline">拖到某台机器的「待开始」列即由该机器执行</span>
           </div>
         }

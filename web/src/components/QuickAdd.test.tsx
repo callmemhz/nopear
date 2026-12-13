@@ -38,11 +38,10 @@ const created = { id: 'c_1' } as Card;
 describe('QuickAdd', () => {
   it('Enter creates an inbox card with the selected project, then clears', async () => {
     const spy = vi.spyOn(engine, 'createCard').mockResolvedValue(created);
-    const sel = el.querySelector('select')!;
-    await act(async () => {
-      sel.value = 'p_1';
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    const sel = el.querySelector<HTMLButtonElement>('[role="combobox"][title="项目"]')!;
+    await act(async () => { sel.click(); });
+    const opt = document.body.querySelector<HTMLButtonElement>('[role="option"][data-opt-value="p_1"]')!;
+    await act(async () => { opt.click(); });
     const input = el.querySelector('input')!;
     await act(async () => { typeInto(input, '  Buy milk '); });
     await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });

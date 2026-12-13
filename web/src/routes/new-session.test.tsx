@@ -72,9 +72,11 @@ async function mount(initialUrl: string) {
   await act(async () => { await router.load(); });
 }
 
-function setSelect(select: HTMLSelectElement, value: string) {
-  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, value);
-  select.dispatchEvent(new Event('change', { bubbles: true }));
+async function pickOption(trigger: HTMLElement, value: string) {
+  await act(async () => { trigger.click(); });
+  const opt = document.body.querySelector<HTMLButtonElement>(`[role="option"][data-opt-value="${value}"]`);
+  if (!opt) throw new Error(`option ${value} not found`);
+  await act(async () => { opt.click(); });
 }
 
 beforeEach(() => {
@@ -106,26 +108,26 @@ afterEach(async () => {
 describe('NewSessionPage project defaults', () => {
   it('prefills runtime, model, and thinking from the project most recent session and updates when switching project', async () => {
     await mount('/new?projectId=p1&workerId=w1');
-    const rtSelect = () => el.querySelector<HTMLSelectElement>('select[aria-label="引擎"]')!;
-    const modelSelect = () => el.querySelector<HTMLSelectElement>('select[title="模型"]')!;
-    const thinkingSelect = () => el.querySelector<HTMLSelectElement>('select[title="思考强度"]')!;
-    const projectSelect = () => el.querySelector<HTMLSelectElement>('select[aria-label="项目"]')!;
+    const rtSelect = () => el.querySelector<HTMLElement>('[role="combobox"][aria-label="引擎"]')!;
+    const modelSelect = () => el.querySelector<HTMLElement>('[role="combobox"][title="模型"]')!;
+    const thinkingSelect = () => el.querySelector<HTMLElement>('[role="combobox"][title="思考强度"]')!;
+    const projectSelect = () => el.querySelector<HTMLElement>('[role="combobox"][aria-label="项目"]')!;
 
     // Prefilled from p1's newest session (a2)
-    expect(rtSelect().value).toBe('codex');
-    expect(modelSelect().value).toBe('gpt-5-codex');
-    expect(thinkingSelect().value).toBe('xhigh');
+    expect(rtSelect().dataset.value).toBe('codex');
+    expect(modelSelect().dataset.value).toBe('gpt-5-codex');
+    expect(thinkingSelect().dataset.value).toBe('xhigh');
 
     // Switch project to p2 -> updates to p2's newest session (b1)
-    await act(async () => { setSelect(projectSelect(), 'p2'); });
-    expect(rtSelect().value).toBe('claude');
-    expect(modelSelect().value).toBe('claude-opus-4-6');
-    expect(thinkingSelect().value).toBe('max');
+    await act(async () => { await pickOption(projectSelect(), 'p2'); });
+    expect(rtSelect().dataset.value).toBe('claude');
+    expect(modelSelect().dataset.value).toBe('claude-opus-4-6');
+    expect(thinkingSelect().dataset.value).toBe('max');
 
     // Switch project to p3 (no sessions) -> falls back to worker defaults
-    await act(async () => { setSelect(projectSelect(), 'p3'); });
-    expect(rtSelect().value).toBe('claude');
-    expect(modelSelect().value).toBe('claude-sonnet-4-6');
-    expect(thinkingSelect().value).toBe('medium');
+    await act(async () => { await pickOption(projectSelect(), 'p3'); });
+    expect(rtSelect().dataset.value).toBe('claude');
+    expect(modelSelect().dataset.value).toBe('claude-sonnet-4-6');
+    expect(thinkingSelect().dataset.value).toBe('medium');
   });
 });

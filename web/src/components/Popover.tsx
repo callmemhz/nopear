@@ -7,7 +7,11 @@ export function useDismiss(open: boolean, close: () => void) {
   closeRef.current = close;
   useEffect(() => {
     if (!open) return;
-    const down = (e: PointerEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) closeRef.current(); };
+    const down = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (target?.closest?.('[data-nopear-portal]')) return;
+      if (ref.current && (!target || !ref.current.contains(target))) closeRef.current();
+    };
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') closeRef.current(); };
     document.addEventListener('pointerdown', down);
     document.addEventListener('keydown', key);

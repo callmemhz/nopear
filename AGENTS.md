@@ -12,13 +12,13 @@ NoPear 包含 **1 套协议 + 1 套共享核心 + 3 个客户端**（以及 `saa
 | :--- | :--- | :--- |
 | **协议真源** | `packages/protocol/` | 唯一的数据结构、RPC / Watch 目录与常量定义 |
 | **共享核心** | `packages/core/` | 同步引擎 (`createNoPearEngine`)、E2EE 加密、SSE 续传、时间线回合聚合 (`buildTurns` / `summarizeTools`)、会话分组、看板分列 |
-| **网页端** | `web/` | React 19 + Vite + Tailwind v4（单会话主视图路由） |
-| **macOS 客户端** | `macos/` | 原生 SwiftUI / AppKit 界面 + `JavaScriptCore` 直接运行 `@nopear/core`（支持递归 **Split-Pane 多分屏**、菜单栏常驻、内置本机 Worker 托管） |
+| **网页端** | `web/` | React 19 + Vite + Tailwind v4（同时承载浏览器单会话视图与桌面端多标签分屏工作台 `workbench/`） |
+| **macOS 客户端** | `macos/` | Electron 桌面宿主 + 直接复用 `@nopear/web` 界面（支持无标题栏紧凑窗口、递归 **Split-Pane 多分屏 + Group 标签页**、菜单栏常驻 `Tray`、Dock 角标、内置本机 Worker 托管 `LocalWorkerSupervisor`） |
 | **移动端** | `mobile/` | Expo / React Native（iOS & Android，Hermes 运行 `@nopear/core`） |
 
 ### 核心铁律：逻辑必须下沉到 `@nopear/core`
 - **禁止在单一客户端手写通用业务派生逻辑**。凡是涉及：消息流聚合、工具折叠摘要、会话列表过滤/项目分组、项目默认模型/引擎推导、看板拖拽状态流转、后台任务状态文案、机器升级判断，一律写在 `packages/core/src/` 并补单元测试。
-- `macos/bridge/index.ts` 通过 `JavaScriptCore` 直接复用 `@nopear/core`；`macos/bridge/parity.ts` 设有**编译期穷尽门禁**——当 `NoPearEngine`、`EngineState`、`AccountSettings`、`Segment`、`AgentRuntime`、`ApprovalMode` 新增成员而未在 macOS 桥接层显式登记处理时，`npm run typecheck` 会直接编译报错。
+- `macos/` 直接加载 `@nopear/web` 构建产物并通过 `preload` (`window.nopearDesktop`) 注入桌面原生能力（分屏/菜单栏/内置 Worker/OAuth 深链），因此修改 `web/` 的任何业务组件会自动同步到 macOS 客户端，只需在改了 `packages/protocol`、`packages/core`、`web/` 或 `macos/` 后执行 `npm run mac:install` 同步本机 `/Applications/NoPear.app`。
 
 ---
 
@@ -42,7 +42,7 @@ NoPear 包含 **1 套协议 + 1 套共享核心 + 3 个客户端**（以及 `saa
    - 第二块为 **工作区**（`WorkspaceSection`）：支持「快速记一条」卡片到收件箱，以及 **看板 / 项目 / 记忆 / 机器**（管理员含管理后台）磁贴入口。
    - 随后依次为：跨机器派生会话、端到端加密（E2E）、上下文自动压缩、白名单成员、个人 API Token（MCP 配置一键复制）、已授权设备。
 5. **允许的平台专属增强（不反向污染其他端）**
-   - **macOS (`macos/`)**：递归左右/上下 Split-Pane 多分屏同屏监控、`⌘+点击` / 拖拽边缘 5 热区分屏、菜单栏常驻 (`NSStatusItem`)、Dock 角标、内置本机 Worker 自动上线与防休眠 (`LocalWorkerSupervisor`)。
+   - **macOS (`macos/`)**：无顶部系统标题栏留白（红绿灯与 33pt 紧凑标签栏平齐）、递归左右/上下 Split-Pane 多分屏 + 每分屏 Group 多标签页（`⌘T` 新建标签、`⌘W` 关标签、拖拽标签排序/跨组合并/拆出分屏、拖拽分屏组换位与重新停靠）、菜单栏常驻 (`NSStatusItem`)、Dock 角标、内置本机 Worker 自动上线与防休眠 (`LocalWorkerSupervisor`)。
    - **Mobile (`mobile/`)**：侧滑抽屉手势、扫码认领机器、移动端安全区与触控交互。
 
 ---
@@ -51,15 +51,15 @@ NoPear 包含 **1 套协议 + 1 套共享核心 + 3 个客户端**（以及 `saa
 
 每当修改左侧任一模块时，**必须在同一次任务中检查并同步右侧对应文件**（若某端确实不适用，需在提交说明或回复中明确指出原因）：
 
-| 功能域 | Web (`web/src/`) | macOS (`macos/`) | Mobile (`mobile/`) |
+| 功能域 | Web & macOS UI (`web/src/`) | macOS 桌面宿主 (`macos/src/`) | Mobile (`mobile/`) |
 | :--- | :--- | :--- | :--- |
-| **引擎桥接与状态模型** | `engine.ts`, `platform.ts` | `bridge/index.ts`, `bridge/parity.ts`, `Sources/NoPearCoreMac/Models/ProtocolModels.swift`, `Store/AppStore.swift` | `src/engine.ts`, `src/platform.ts` |
-| **登录与 OAuth 回调** | `routes/login.tsx`, `routes/auth-callback.tsx` | `Sources/NoPearMac/Views/Auth/LoginView.swift` | `app/login.tsx` |
-| **极简侧栏与会话列表** | `components/Sidebar.tsx`, `components/SessionList.tsx` | `Sources/NoPearMac/Views/Sidebar/SidebarView.swift` | `src/drawer/`, `app/index.tsx` |
-| **内联新建会话** | `routes/new-session.tsx`, `components/DirPicker.tsx` | `Sources/NoPearMac/Views/Session/NewSessionSheet.swift` (`InlineNewSessionPaneView`) | `app/new.tsx`, `src/dirPicker.ts` |
-| **会话时间线与输入框** | `routes/session.tsx`, `components/{MessageList,AssistantTurn,ToolCard,Composer,ModelPicker,AskCard,BtwPanel,FilePreviewModal}.tsx` | `Sources/NoPearMac/Views/Session/{SessionPaneView,SessionComponentsView,MarkdownBlockView}.swift`, `Views/Workbench/SplitWorkbenchView.swift` | `app/s/`, `src/components/` |
-| **设置、额度与工作区** | `routes/settings.tsx`, `components/UsagePanel.tsx` | `Sources/NoPearMac/Views/Pages/SettingsView.swift` | `app/settings.tsx` |
-| **看板 / 机器 / 项目 / 记忆** | `routes/{board,machines,projects,project,global-memory,memory}.tsx` | `Sources/NoPearMac/Views/Pages/{BoardView,MachinesView,ProjectsAndMemoryView}.swift` | `app/{board,machines,projects,project,collab-memory,memory}.tsx` |
+| **引擎桥接与状态模型** | `engine.ts`, `platform.ts`, `lib/desktop.ts` | `main.ts`, `preload.ts`, `deeplink.ts` | `src/engine.ts`, `src/platform.ts` |
+| **登录与 OAuth 回调** | `routes/login.tsx`, `routes/auth-callback.tsx` | `deeplink.ts`, `main.ts` (`nopear://auth`) | `app/login.tsx` |
+| **极简侧栏与会话列表** | `components/Sidebar.tsx`, `components/SessionList.tsx` | `main.ts` (窗口红绿灯与快捷键 `⌘B`) | `src/drawer/`, `app/index.tsx` |
+| **内联新建会话** | `routes/new-session.tsx`, `components/DirPicker.tsx` | `main.ts` (`⌘N` / `⌘T`) | `app/new.tsx`, `src/dirPicker.ts` |
+| **会话时间线与分屏工作台** | `routes/session.tsx`, `workbench/{DesktopWorkbench,splitTree}.tsx`, `components/{MessageList,AssistantTurn,ToolCard,Composer,ModelPicker,AskCard,BtwPanel,FilePreviewModal}.tsx` | `main.ts` (分屏与标签菜单快捷键) | `app/s/`, `src/components/` |
+| **设置、额度与工作区** | `routes/settings.tsx`, `components/UsagePanel.tsx` | —（直接复用 `web/src/routes/settings.tsx`） | `app/settings.tsx` |
+| **看板 / 机器 / 项目 / 记忆** | `routes/{board,machines,projects,project,global-memory,memory}.tsx` | `local-worker.ts` (内置本机 Worker 托管) | `app/{board,machines,projects,project,collab-memory,memory}.tsx` |
 
 ---
 
@@ -67,17 +67,16 @@ NoPear 包含 **1 套协议 + 1 套共享核心 + 3 个客户端**（以及 `saa
 
 完成功能或 UI 改动后，必须按顺序通过以下检查：
 
-1. **全仓类型与多端契约检查**：
+1. **全仓类型检查**：
    ```bash
    npm run typecheck
    ```
-   （包含 workspaces、`scripts/` 以及 `macos/bridge/parity.ts` 多端接口完备性检查）
 2. **核心与各端单元测试**：
    ```bash
    npm test
    npm run mac:test
    ```
-3. **本机 macOS 客户端同步安装**（凡改动了 `packages/protocol`、`packages/core` 或 `macos/`）：
+3. **本机 macOS 客户端同步安装**（凡改动了 `packages/protocol`、`packages/core`、`web/` 或 `macos/`）：
    ```bash
    npm run mac:install
    ```

@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { SaasError } from '@nopear/core';
 import { engine, saasClient, useEngine } from '../engine';
+import { getDesktopBridge, isDesktopApp } from '../lib/desktop';
 import { issueLoginNonce } from '../lib/loginNonce';
 
 const RETURN_KEY = 'nopear.loginReturn';
@@ -21,15 +22,52 @@ export function LoginPage() {
   const navigate = useNavigate();
   const saasUrl = useEngine((s) => s.saasUrl);
   const config = useQuery({ queryKey: ['saas-config', saasUrl], queryFn: () => saasClient().config() });
+  const desktop = isDesktopApp();
+  const [urlDraft, setUrlDraft] = useState(saasUrl);
   const [email, setEmail] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    setUrlDraft(saasUrl);
+  }, [saasUrl]);
 
   const after = () => {
     // href (not `to`) so the query string of e.g. /claim?w=..&t=.. survives login.
     void navigate({ href: safeReturnPath(search.redirect) });
   };
+
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    return bridge.onCommand((cmd) => {
+      if (cmd.type !== 'deep-link') return;
+      const p = cmd.parsed;
+      if (p.kind === 'auth') {
+        setBusy(true);
+        setErr(null);
+        engine
+          .completeLogin(p.token)
+          .then(() => after(), (e) => setErr(loginError(e)))
+          .finally(() => setBusy(false));
+      } else if (p.kind === 'auth-error') {
+        setErr(p.error === 'access_pending' ? ACCESS_PENDING_MESSAGE : NOT_ALLOWED_MESSAGE);
+      }
+    });
+  }, []);
+
+  const applyCustomSaasUrl = async () => {
+    const cleaned = urlDraft.trim().replace(/\/+$/, '');
+    if (!cleaned || cleaned === saasUrl) return;
+    await engine.setSaasUrl(cleaned);
+  };
+
   const google = () => {
+    if (desktop) {
+      const target = saasClient().googleStartUrl('nopear://auth');
+      void getDesktopBridge()?.openExternal(target);
+      return;
+    }
     const back = safeReturnPath(search.redirect);
     if (back !== '/') sessionStorage.setItem(RETURN_KEY, back);
     const n = issueLoginNonce(); // CSRF guard: callback only accepts a token for a login this tab started
@@ -41,7 +79,8 @@ export function LoginPage() {
   };
 
   return (
-    <div className="flex h-full items-center justify-center bg-zinc-50 p-6 dark:bg-zinc-950">
+    <div className="relative flex h-full items-center justify-center bg-zinc-50 p-6 dark:bg-zinc-950">
+      {desktop && <div className="app-drag fixed inset-x-0 top-0 h-[33px]" />}
       <div className="w-full max-w-sm">
         <div className="mb-8 flex items-center gap-2.5">
           <img src="/favicon.svg" alt="" className="h-9 w-9 shrink-0" />
@@ -52,6 +91,21 @@ export function LoginPage() {
         </div>
         <div className="card space-y-4 p-6 shadow-sm">
           <h1 className="text-base font-semibold">登录</h1>
+          {desktop && (
+            <div className="space-y-1.5">
+              <label className="muted block text-xs">SaaS 服务地址</label>
+              <div className="flex gap-1.5">
+                <input
+                  className="input font-mono text-xs"
+                  value={urlDraft}
+                  onChange={(e) => setUrlDraft(e.target.value)}
+                  onBlur={() => void applyCustomSaasUrl()}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void applyCustomSaasUrl(); }}
+                  placeholder="https://nopear.dev"
+                />
+              </div>
+            </div>
+          )}
           {config.isError && <p className="text-sm text-red-600">无法连接 SaaS：{String(config.error)}</p>}
           {config.data?.googleEnabled && (
             <button className="btn-primary w-full justify-center py-2" onClick={google}>使用 Google 登录</button>

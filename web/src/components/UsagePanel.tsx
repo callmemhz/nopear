@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { QuotaItem, RuntimeQuota, WorkerUsageResult } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { relativeTime } from '../lib/format';
+import { SelectMenu } from './SelectMenu';
 
 function barTone(remainingPct: number): string {
   if (remainingPct <= 15) return 'bg-red-500';
@@ -103,14 +104,15 @@ export function UsagePanel() {
           </p>
         </div>
         {online.length > 1 && (
-          <select
+          <SelectMenu
             aria-label="查询额度的机器"
-            className="input h-8 w-auto py-0 text-xs"
+            title="查询额度的机器"
+            className="w-40"
+            leadingDot="online"
             value={selected}
-            onChange={(e) => setWorkerId(e.target.value)}
-          >
-            {online.map((m) => <option key={m.workerId} value={m.workerId}>{m.label || m.workerId}</option>)}
-          </select>
+            options={online.map((m) => ({ value: m.workerId, label: m.label || m.workerId, dot: 'online' as const }))}
+            onChange={setWorkerId}
+          />
         )}
         <button
           type="button"

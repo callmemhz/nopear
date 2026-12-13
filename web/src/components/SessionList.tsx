@@ -1,12 +1,15 @@
 import { useCallback, useMemo, useState } from 'react';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate, useParams } from '@tanstack/react-router';
 import type { Session } from '@nopear/protocol';
 import { sessionKey } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
+import { isDesktopApp } from '../lib/desktop';
 import { relativeTime } from '../lib/format';
-import { useUnreadMap, type UnreadEntry } from '../lib/notifications';
+import { clearUnreadFor, useUnreadMap, type UnreadEntry } from '../lib/notifications';
 import { filterSessions, groupSessions, loadCollapsed, saveCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, UNGROUPED, type SessionActivity, type SessionFilter, type SessionGroup } from '@nopear/core';
 import { reportError } from '../routes/root';
+import { clearDragEvent, encodeDragEvent } from '../workbench/DesktopWorkbench';
+import { collectLeaves, findLeaf, getActiveTab, sameRef, useWorkbench } from '../workbench/splitTree';
 import { Icon } from './Icons';
 
 export type { SessionFilter } from '@nopear/core';
@@ -55,9 +58,27 @@ const actionBtn = 'grid h-6 w-6 place-items-center rounded-md text-subtle hover:
 function Row({ s, density, unread, isChild = false, crossMachine = false, onSelect }: {
   s: Session; density: SessionDensity; unread?: UnreadEntry; isChild?: boolean; crossMachine?: boolean; onSelect?: () => void;
 }) {
+  const desktop = isDesktopApp();
   const params = useParams({ strict: false }) as { sessionId?: string; workerId?: string };
+  const navigate = useNavigate();
+  const pathname = useLocation({ select: (l) => l.pathname });
+  const wbRoot = useWorkbench((w) => (desktop ? w.root : null));
+  const wbFocusId = useWorkbench((w) => (desktop ? w.focusedPaneId : ''));
   const label = useEngine((st) => st.machines[s.workerId]?.label ?? s.workerId);
-  const active = params.sessionId === s.id && (params.workerId === undefined || params.workerId === s.workerId);
+
+  const ref = { workerId: s.workerId, sessionId: s.id };
+  let active = params.sessionId === s.id && (params.workerId === undefined || params.workerId === s.workerId);
+  let openInOtherPane = false;
+  if (desktop && wbRoot) {
+    const isOnWorkbench = pathname === '/' || pathname === '/new' || pathname.startsWith('/s/');
+    const focusedLeaf = findLeaf(wbRoot, wbFocusId);
+    const focusedRef = focusedLeaf ? getActiveTab(focusedLeaf).session : null;
+    active = isOnWorkbench && sameRef(focusedRef, ref);
+    if (!active) {
+      openInOtherPane = collectLeaves(wbRoot).some((l) => l.tabs.some((t) => sameRef(t.session, ref)));
+    }
+  }
+
   const toggle = (patch: { pinned?: boolean; starred?: boolean; archived?: boolean }) => (e: React.MouseEvent) => {
     e.preventDefault(); e.stopPropagation();
     engine.updateSession(s.workerId, s.id, patch).catch(reportError);
@@ -67,16 +88,28 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, onSele
   const detailed = density === 'detailed';
   return (
     <Link
-      to="/s/$workerId/$sessionId"
-      params={{ workerId: s.workerId, sessionId: s.id }}
-      onClick={onSelect}
+      to={desktop ? '/' : '/s/$workerId/$sessionId'}
+      params={desktop ? undefined : { workerId: s.workerId, sessionId: s.id }}
+      draggable={desktop}
+      onDragStart={desktop ? (e) => encodeDragEvent(e, { kind: 'session', session: ref }) : undefined}
+      onDragEnd={desktop ? clearDragEvent : undefined}
+      onClick={(e) => {
+        if (desktop) {
+          e.preventDefault();
+          clearUnreadFor(s.workerId, s.id);
+          const split = e.metaKey ? 'horizontal' : e.altKey ? 'vertical' : undefined;
+          useWorkbench.getState().openSession(ref, { split, replaceActive: e.shiftKey });
+          if (pathname !== '/') void navigate({ to: '/' });
+        }
+        onSelect?.();
+      }}
       title={tip}
       aria-current={active ? 'page' : undefined}
       data-unread={unread ? unread.kind : undefined}
       data-density={density}
       className={`group/row relative flex flex-col justify-center rounded-lg px-2 text-[14px] md:text-[13.5px] transition-colors ${
         detailed ? 'py-1.5' : 'h-10 md:h-8'
-      } ${active ? 'bg-active text-ink' : unread ? 'text-ink hover:bg-hover' : 'text-ink/85 hover:bg-hover'}`}
+      } ${active ? 'bg-active text-ink' : openInOtherPane ? 'bg-accent-soft/45 text-ink hover:bg-hover' : unread ? 'text-ink hover:bg-hover' : 'text-ink/85 hover:bg-hover'}`}
     >
       <div className="flex w-full items-center gap-2">
         {isChild && <span className="shrink-0 text-[11px] text-faint" aria-hidden="true">↳</span>}

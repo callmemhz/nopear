@@ -60,7 +60,7 @@ describe('SessionPage', () => {
   it('top bar: title + 文件 / 后台任务 / 更多; machine + project chip in composer header', async () => {
     await mount(session());
     expect(q('header button[title="点击改名"]')!.textContent).toBe('Fix the bug');
-    expect(q<HTMLSelectElement>('select[title="项目标签"]')!.value).toBe('p1');
+    expect(q<HTMLElement>('[role="combobox"][title="项目标签"]')!.dataset.value).toBe('p1');
     expect(el.textContent).toContain('box');
     expect(q('button[aria-label="文件"]')).not.toBeNull();
     expect(q('button[aria-label="后台任务"]')).not.toBeNull();
@@ -115,8 +115,8 @@ describe('SessionPage', () => {
     const group = q('[data-testid="tool-group"]')!;
     expect(group.querySelector('button')!.textContent).toBe('运行了 2 条命令（1 条失败）');
     expect(el.textContent).toContain('All done');
-    expect(q('select[title="模型"]')).not.toBeNull();
-    expect(q('select[title="思考强度"]')).not.toBeNull();
+    expect(q('[role="combobox"][title="模型"]')).not.toBeNull();
+    expect(q('[role="combobox"][title="思考强度"]')).not.toBeNull();
     await act(async () => { q('button[aria-label="中断"]')!.click(); });
     expect(interrupt).toHaveBeenCalledWith('w1', 's1');
   });

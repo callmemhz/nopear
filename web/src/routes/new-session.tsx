@@ -8,13 +8,26 @@ import { AttachmentChips, AttachmentPicker } from '../components/Composer';
 import { DirPicker } from '../components/DirPicker';
 import { Icon, Spinner } from '../components/Icons';
 import { PageHeader } from '../components/PageHeader';
+import { SelectMenu, type SelectOption } from '../components/SelectMenu';
 import { usePasteAttachments } from '../lib/usePasteAttachments';
-
-const ghostSelect = 'h-6 max-w-44 cursor-pointer truncate rounded-md bg-transparent px-1.5 text-[12px] text-ink/80 outline-none hover:bg-hover hover:text-ink';
 
 /** Temporary draft chat view for starting a new session without a modal dialog. */
 export function NewSessionPage() {
   const search = useSearch({ strict: false }) as { workerId?: string; projectId?: string };
+  return <NewSessionView initialWorkerId={search.workerId} initialProjectId={search.projectId} />;
+}
+
+export function NewSessionView({
+  initialWorkerId,
+  initialProjectId,
+  embedded = false,
+  onCreated,
+}: {
+  initialWorkerId?: string;
+  initialProjectId?: string;
+  embedded?: boolean;
+  onCreated?: (workerId: string, sessionId: string) => void;
+}) {
   const machines = useEngine((s) => s.machines);
   const conn = useEngine((s) => s.machineConn);
   const infos = useEngine((s) => s.workerInfo);
@@ -37,11 +50,11 @@ export function NewSessionPage() {
     };
   }, [projects]);
 
-  const [projectId, setProjectId] = useState(search.projectId ?? '');
+  const [projectId, setProjectId] = useState(initialProjectId ?? '');
   const projectPath = (w: string, pid = projectId) => (pid && projects[pid]?.paths[w]) || '';
 
   const [workerId, setWorkerId] = useState(() =>
-    (search.workerId && online.some((m) => m.workerId === search.workerId) ? search.workerId : online[0]?.workerId) ?? '');
+    (initialWorkerId && online.some((m) => m.workerId === initialWorkerId) ? initialWorkerId : online[0]?.workerId) ?? '');
   const info = infos[workerId];
   const runtimes = info?.runtimes;
 
@@ -64,16 +77,16 @@ export function NewSessionPage() {
     onError: setErr,
   });
 
-  // Sync URL search params when user clicks "+" on a different project in sidebar while already on /new
+  // Sync URL search params / prefill when user clicks "+" on a different project in sidebar while already on /new
   useEffect(() => {
-    if (search.projectId !== undefined) {
-      setProjectId(search.projectId);
-      const targetWorker = (search.workerId && online.some((m) => m.workerId === search.workerId)) ? search.workerId : workerId;
-      if (search.workerId && online.some((m) => m.workerId === search.workerId)) setWorkerId(search.workerId);
-      const p = targetWorker ? projects[search.projectId]?.paths[targetWorker] : '';
+    if (initialProjectId !== undefined) {
+      setProjectId(initialProjectId);
+      const targetWorker = (initialWorkerId && online.some((m) => m.workerId === initialWorkerId)) ? initialWorkerId : workerId;
+      if (initialWorkerId && online.some((m) => m.workerId === initialWorkerId)) setWorkerId(initialWorkerId);
+      const p = targetWorker ? projects[initialProjectId]?.paths[targetWorker] : '';
       if (p) setCwd(p);
     }
-  }, [search.projectId, search.workerId]);
+  }, [initialProjectId, initialWorkerId]);
 
   const selectedOnline = online.some((m) => m.workerId === workerId);
   useEffect(() => {
@@ -157,7 +170,11 @@ export function NewSessionPage() {
       if (model) args.model = model;
       if (attachments.length) args.attachments = attachments;
       const s = await engine.createSession(workerId, args);
-      void navigate({ to: '/s/$workerId/$sessionId', params: { workerId, sessionId: s.id }, replace: true });
+      if (onCreated) {
+        onCreated(workerId, s.id);
+      } else {
+        void navigate({ to: '/s/$workerId/$sessionId', params: { workerId, sessionId: s.id }, replace: true });
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -167,7 +184,7 @@ export function NewSessionPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <PageHeader title="新会话" />
+      {!embedded && <PageHeader title="新会话" />}
 
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center">
         {online.length === 0 ? (
@@ -194,47 +211,45 @@ export function NewSessionPage() {
           >
             {/* Top metadata bar: pick machine, project, and working directory */}
             <div className="flex flex-wrap items-center gap-1.5 rounded-t-2xl border-b border-line/60 bg-hover/40 px-3 py-1.5 text-[12px] text-subtle">
-              <span className="inline-flex items-center gap-1">
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                <select
-                  className={ghostSelect}
-                  aria-label="机器"
-                  title="选择执行机器"
-                  value={workerId}
-                  onChange={(e) => {
-                    const nextW = e.target.value;
-                    setWorkerId(nextW);
-                    const p = projectPath(nextW);
-                    if (p) setCwd(p);
-                  }}
-                >
-                  {online.map((m) => <option key={m.workerId} value={m.workerId}>{m.label || m.workerId}</option>)}
-                </select>
-              </span>
+              <SelectMenu
+                variant="ghost"
+                className="h-6 text-[12px] text-ink/85"
+                leadingDot="online"
+                aria-label="机器"
+                title="选择执行机器"
+                value={workerId}
+                options={online.map((m): SelectOption => ({
+                  value: m.workerId,
+                  label: m.label || m.workerId,
+                  dot: 'online',
+                }))}
+                onChange={(nextW) => {
+                  setWorkerId(nextW);
+                  const p = projectPath(nextW);
+                  if (p) setCwd(p);
+                }}
+              />
 
               <span className="text-faint">·</span>
 
-              <select
-                className={ghostSelect}
+              <SelectMenu
+                variant="ghost"
+                className="h-6 text-[12px] text-ink/80"
                 aria-label="项目"
                 title="项目分组"
                 value={projectId}
-                onChange={(e) => {
-                  const pid = e.target.value;
+                options={[
+                  { value: '', label: '未分类' },
+                  ...(projectId && !projects[projectId] ? [{ value: projectId, label: projectId }] : []),
+                  ...activeProjects.map((p): SelectOption => ({ value: p.id, label: p.name })),
+                  ...archivedProjects.map((p): SelectOption => ({ value: p.id, label: p.name, group: '已归档' })),
+                ]}
+                onChange={(pid) => {
                   setProjectId(pid);
                   const p = projectPath(workerId, pid);
                   if (p) setCwd(p);
                 }}
-              >
-                <option value="">未分类</option>
-                {projectId && !projects[projectId] && <option value={projectId}>{projectId}</option>}
-                {activeProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                {archivedProjects.length > 0 && (
-                  <optgroup label="已归档">
-                    {archivedProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                  </optgroup>
-                )}
-              </select>
+              />
 
               <span className="hidden text-faint sm:inline">·</span>
 
@@ -289,19 +304,19 @@ export function NewSessionPage() {
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                 <AttachmentPicker compact busy={attach.busy} onFiles={attach.addFiles} />
                 {runtimes && runtimes.length > 0 && (
-                  <select
-                    className="h-8 md:h-7 max-w-[132px] sm:max-w-44 cursor-pointer truncate rounded-md bg-transparent px-1.5 text-[12.5px] text-subtle outline-none hover:bg-hover hover:text-ink"
+                  <SelectMenu
+                    variant="ghost"
                     aria-label="引擎"
                     title="Agent 引擎"
+                    searchable={false}
                     value={runtime}
-                    onChange={(e) => switchRuntime(e.target.value as AgentRuntime)}
-                  >
-                    {runtimes.map((r) => (
-                      <option key={r.id} value={r.id} disabled={!r.available}>
-                        {r.name}{r.available ? '' : '（未安装）'}
-                      </option>
-                    ))}
-                  </select>
+                    options={runtimes.map((r): SelectOption => ({
+                      value: r.id,
+                      label: `${r.name}${r.available ? '' : '（未安装）'}`,
+                      disabled: !r.available,
+                    }))}
+                    onChange={(next) => switchRuntime(next as AgentRuntime)}
+                  />
                 )}
                 <ModelPicker
                   compact

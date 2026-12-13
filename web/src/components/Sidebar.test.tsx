@@ -115,7 +115,7 @@ describe('Sidebar', () => {
     const archived = Array.from(el.querySelectorAll('button')).find((b) => b.textContent === '归档')!;
     await act(async () => { archived.click(); });
     expect(el.textContent).toContain('没有归档的会话');
-    expect(el.querySelector('select[title="按项目筛选"]')).not.toBeNull();
+    expect(el.querySelector('[role="combobox"][title="按项目筛选"]')).not.toBeNull();
   });
 
   it('group ＋ navigates to the inline /new draft page prefilled with the project tag and online machine', async () => {

@@ -154,11 +154,10 @@ describe('BoardPage', () => {
 
   it('project filter limits cards', async () => {
     await render(<BoardPage />);
-    const sel = el.querySelector<HTMLSelectElement>('select[data-filter="project"]')!;
-    await act(async () => {
-      sel.value = 'p_1';
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    const sel = el.querySelector<HTMLButtonElement>('[role="combobox"][data-filter="project"]')!;
+    await act(async () => { sel.click(); });
+    const opt = document.body.querySelector<HTMLButtonElement>('[role="option"][data-opt-value="p_1"]')!;
+    await act(async () => { opt.click(); });
     expect(el.querySelector('[data-card="c_in"]')).not.toBeNull();
     expect(el.querySelector('[data-card="c_rev"]')).not.toBeNull();
     expect(el.querySelector('[data-card="c_q"]')).toBeNull();

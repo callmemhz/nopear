@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react';
+import { isDesktopApp } from '../lib/desktop';
+import { useWorkbench } from '../workbench/splitTree';
 import { MobileMenuButton } from './Drawer';
 
 /**
@@ -21,21 +23,27 @@ export function PageHeader({
   mobileOnly?: boolean;
   className?: string;
 }) {
+  const desktop = isDesktopApp();
+  const sidebarOpen = useWorkbench((s) => s.sidebarOpen);
+  const needsTrafficClearance = desktop && !sidebarOpen;
+
   return (
     <header
       className={`panel safe-top flex min-h-12 shrink-0 items-center gap-2 border-b bg-app/95 px-3 py-1.5 backdrop-blur-sm md:px-4 ${
-        mobileOnly ? 'md:hidden' : ''
-      } ${className}`}
+        desktop ? 'app-drag' : ''
+      } ${needsTrafficClearance ? 'md:pl-[78px]' : ''} ${mobileOnly ? 'md:hidden' : ''} ${className}`}
     >
-      <MobileMenuButton />
-      {leading}
+      <div className="app-no-drag flex items-center gap-2">
+        <MobileMenuButton />
+        {leading}
+      </div>
       {(title !== undefined || subtitle !== undefined) && (
         <div className="min-w-0 flex-1">
           {title !== undefined && <div className="truncate text-sm font-semibold">{title}</div>}
           {subtitle !== undefined && <div className="muted truncate text-[11px]">{subtitle}</div>}
         </div>
       )}
-      {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
+      {actions && <div className="app-no-drag flex shrink-0 items-center gap-1.5">{actions}</div>}
     </header>
   );
 }

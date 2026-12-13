@@ -7,6 +7,7 @@ import { ModelPicker } from './ModelPicker';
 import { AttachmentPicker, AttachmentChips } from './Composer';
 import { CwdField } from './DirPicker';
 import { ResponsiveModal } from './ResponsiveModal';
+import { SelectMenu } from './SelectMenu';
 import { usePasteAttachments } from '../lib/usePasteAttachments';
 
 /** `initial`: prefill from a sidebar project group (its project tag, and a machine that has a path for it). */
@@ -136,38 +137,54 @@ export function NewSessionDialog({ onClose, initial }: { onClose: () => void; in
         ) : (
           <>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              <label className="space-y-1 text-xs"><span className="muted">机器</span>
-                <select className="input" value={workerId} onChange={(e) => setWorkerId(e.target.value)}>
-                  {online.map((m) => <option key={m.workerId} value={m.workerId}>{m.label || m.workerId}</option>)}
-                </select>
-              </label>
-              <label className="space-y-1 text-xs"><span className="muted">项目</span>
-                <select className="input" title="项目标签" value={projectId}
-                  onChange={(e) => { setProjectId(e.target.value); const p = projectPath(workerId, e.target.value); if (p) setCwd(p); }}>
-                  <option value="">无项目</option>
-                  {projectId && !projects[projectId] && <option value={projectId}>{projectId}</option>}
-                  {activeProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                  {archivedProjects.length > 0 && (
-                    <optgroup label="已归档">
-                      {archivedProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                    </optgroup>
-                  )}
-                </select>
-              </label>
-              <label className="space-y-1 text-xs"><span className="muted">标题（可选）</span>
+              <div className="space-y-1 text-xs"><span className="muted block">机器</span>
+                <SelectMenu
+                  aria-label="机器"
+                  title="选择执行机器"
+                  leadingDot="online"
+                  value={workerId}
+                  options={online.map((m) => ({ value: m.workerId, label: m.label || m.workerId, dot: 'online' as const }))}
+                  onChange={setWorkerId}
+                />
+              </div>
+              <div className="space-y-1 text-xs"><span className="muted block">项目</span>
+                <SelectMenu
+                  title="项目标签"
+                  aria-label="项目标签"
+                  value={projectId}
+                  options={[
+                    { value: '', label: '无项目' },
+                    ...(projectId && !projects[projectId] ? [{ value: projectId, label: projectId }] : []),
+                    ...activeProjects.map((p) => ({ value: p.id, label: p.name })),
+                    ...archivedProjects.map((p) => ({ value: p.id, label: p.name, group: '已归档' })),
+                  ]}
+                  onChange={(pid) => {
+                    setProjectId(pid);
+                    const p = projectPath(workerId, pid);
+                    if (p) setCwd(p);
+                  }}
+                />
+              </div>
+              <label className="space-y-1 text-xs"><span className="muted block">标题（可选）</span>
                 <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="自动生成" />
               </label>
             </div>
             <CwdField workerId={workerId} value={cwd} onChange={setCwd} placeholder={info?.defaultCwd} />
             <div className="flex flex-wrap items-center gap-2">
               {runtimes && runtimes.length > 0 && (
-                <select className="input w-auto" aria-label="引擎" title="CLI 引擎" value={runtime} onChange={(e) => switchRuntime(e.target.value as AgentRuntime)}>
-                  {runtimes.map((r) => (
-                    <option key={r.id} value={r.id} disabled={!r.available}>
-                      {r.name}{r.available ? '' : '（未安装）'}
-                    </option>
-                  ))}
-                </select>
+                <SelectMenu
+                  className="w-36"
+                  aria-label="引擎"
+                  title="CLI 引擎"
+                  searchable={false}
+                  value={runtime}
+                  options={runtimes.map((r) => ({
+                    value: r.id,
+                    label: `${r.name}${r.available ? '' : '（未安装）'}`,
+                    disabled: !r.available,
+                  }))}
+                  onChange={(next) => switchRuntime(next as AgentRuntime)}
+                />
               )}
               <div className="min-w-0 flex-1">
                 <ModelPicker

@@ -9,6 +9,7 @@ COPY saas/package.json saas/
 COPY worker/package.json worker/
 COPY web/package.json web/
 COPY mobile/package.json mobile/
+COPY macos/package.json macos/
 RUN npm ci --workspace=@nopear/saas --workspace=@nopear/web --include-workspace-root --no-audit --no-fund
 COPY . .
 RUN npm run build -w @nopear/web
@@ -22,7 +23,7 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages ./packages
 COPY --from=build /app/saas ./saas
 COPY --from=build /app/web/dist ./web/dist
-# registerInstall 的 readPiVersion 读 worker/package.json（repoRoot = saas/src/../.. = /app）
+# 保留 worker/package.json 以便运行时工作区元数据完整
 COPY --from=build /app/worker/package.json ./worker/package.json
 COPY --from=build /app/worker.tgz ./worker.tgz
 RUN mkdir -p /data && chown node:node /data

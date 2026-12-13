@@ -33,4 +33,9 @@ export {
 } from './tasks';
 export { machineUpdateView, updateCommand, type MachineUpdateView, type UpdateTone } from './machineUpdate';
 export { parseLoopbackUrl, type LoopbackTarget } from './loopback';
+export {
+  THINKING_LABEL, RUNTIME_THINKING_LEVELS, RUNTIME_APPROVAL_OPTIONS, PROVIDER_GROUP_LABEL,
+  modelProviderOf, shortModelName, matchesModelQuery, groupModels, filterAndGroupModels,
+  type ApprovalOption, type ModelGroup,
+} from './modelPicker';
 export { createNoPearEngine, type EngineNotice, type EngineState, type NoPearEngine, type MachineConn } from './engine';

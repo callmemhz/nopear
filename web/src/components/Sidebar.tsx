@@ -4,9 +4,12 @@ import { engine, useEngine } from '../engine';
 import { NO_PROJECT, SessionList, type SessionDensity, type SessionFilter } from './SessionList';
 import { Popover } from './Popover';
 import { Icon } from './Icons';
+import { SelectMenu } from './SelectMenu';
 import { useResizable } from '../lib/useResizable';
 import { clearAllUnread, requestNotificationPermission, useNotificationSettings, useUnreadCount } from '../lib/notifications';
 import { pickProjectTarget } from '@nopear/core';
+import { isDesktopApp } from '../lib/desktop';
+import { useWorkbench } from '../workbench/splitTree';
 
 const FILTER_LABEL: Record<SessionFilter, string> = { all: '全部', starred: '星标', archived: '归档' };
 const DENSITY_LABEL: Record<SessionDensity, string> = { compact: '精简', detailed: '详细' };
@@ -62,16 +65,18 @@ function FilterMenu({ filter, setFilter, project, setProject, density, setDensit
           ))}
         </div>
       </div>
-      <select className="input h-8 py-0 text-xs" title="按项目筛选" value={project} onChange={(e) => setProject(e.target.value)}>
-        <option value="">全部项目</option>
-        <option value={NO_PROJECT}>无项目</option>
-        {activeProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        {archivedProjects.length > 0 && (
-          <optgroup label="已归档">
-            {archivedProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </optgroup>
-        )}
-      </select>
+      <SelectMenu
+        title="按项目筛选"
+        aria-label="按项目筛选"
+        value={project}
+        options={[
+          { value: '', label: '全部项目' },
+          { value: NO_PROJECT, label: '无项目' },
+          ...activeProjects.map((p) => ({ value: p.id, label: p.name })),
+          ...archivedProjects.map((p) => ({ value: p.id, label: p.name, group: '已归档' })),
+        ]}
+        onChange={setProject}
+      />
       {active && <button className="btn-ghost w-full justify-center py-1 text-xs" onClick={() => { setFilter('all'); setProject(''); }}>清除筛选</button>}
     </Popover>
   );
@@ -130,9 +135,16 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
     const p = st.projects[projectId];
     const online = new Set(Object.values(st.machines).filter((m) => m.online && st.machineConn[m.workerId] !== 'offline').map((m) => m.workerId));
     const target = p ? pickProjectTarget(p, { current: params.workerId, recent, online }) : {};
-    void navigate({ to: '/new', search: { projectId, workerId: target.workerId } });
+    if (isDesktopApp()) {
+      useWorkbench.getState().openNewSessionDraft({ projectId, workerId: target.workerId });
+      void navigate({ to: '/' });
+    } else {
+      void navigate({ to: '/new', search: { projectId, workerId: target.workerId } });
+    }
     onNavigate?.();
   };
+
+  const desktop = isDesktopApp() && !mobile;
 
   return (
     <aside
@@ -145,19 +157,39 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
           <div className="mx-auto h-full w-0.5 transition-colors group-hover:bg-line-strong group-active:bg-subtle" />
         </div>
       )}
-      <div className="flex items-center gap-1 px-3 pb-2 pt-3">
-        <Link to="/" onClick={onNavigate} className="flex min-w-0 flex-1 items-center gap-2 rounded-md" title="NoPear">
-          <img src="/favicon.svg" alt="" className="h-6 w-6 shrink-0" />
-          <span className="truncate text-[14px] font-semibold">NoPear</span>
+      <div
+        className={
+          desktop
+            ? 'app-drag flex h-[33px] shrink-0 items-center gap-1 border-b border-line pl-[74px] pr-2'
+            : 'flex items-center gap-1 px-3 pb-2 pt-3'
+        }
+      >
+        <Link
+          to="/"
+          onClick={onNavigate}
+          className={`app-no-drag flex min-w-0 items-center gap-2 rounded-md ${desktop ? '' : 'flex-1'}`}
+          title="NoPear"
+        >
+          <img src="/favicon.svg" alt="" className={desktop ? 'h-4.5 w-4.5 shrink-0' : 'h-6 w-6 shrink-0'} />
+          <span className={`truncate font-semibold ${desktop ? 'text-[13px]' : 'text-[14px]'}`}>NoPear</span>
         </Link>
+        {desktop && <div className="h-full flex-1" />}
         <button
           type="button"
-          className="btn-icon h-8 w-8"
+          className={`app-no-drag btn-icon ${desktop ? 'h-6 w-6' : 'h-8 w-8'}`}
           aria-label="新会话"
-          title="新会话"
-          onClick={() => { void navigate({ to: '/new', search: { workerId: undefined, projectId: undefined } }); onNavigate?.(); }}
+          title={desktop ? '新建标签页 (⌘T · 按住 ⌘ 点击在新分屏打开)' : '新会话'}
+          onClick={(e) => {
+            if (desktop) {
+              useWorkbench.getState().openNewSessionDraft({ inNewSplit: e.metaKey });
+              void navigate({ to: '/' });
+            } else {
+              void navigate({ to: '/new', search: { workerId: undefined, projectId: undefined } });
+            }
+            onNavigate?.();
+          }}
         >
-          <Icon name="plus" size={17} />
+          <Icon name="plus" size={desktop ? 14 : 17} />
         </button>
         {mobile && onNavigate && (
           <button type="button" className="btn-icon h-8 w-8" aria-label="关闭导航菜单" title="关闭导航菜单" onClick={onNavigate}>
