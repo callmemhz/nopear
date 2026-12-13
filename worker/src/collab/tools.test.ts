@@ -27,7 +27,7 @@ const exec = (t: unknown): Exec => (t as { execute: Exec }).execute;
 test('createCollabTools yields one tool per TOOL_CATALOG entry with the catalog schema', () => {
   const tools = createCollabTools(() => undefined, 's1');
   assert.deepEqual(tools.map((t) => t.name), TOOL_CATALOG.map((d) => d.name));
-  assert.equal(tools.length, 15);
+  assert.equal(tools.length, TOOL_CATALOG.length);
   for (const [i, t] of tools.entries()) {
     const def = TOOL_CATALOG[i]!;
     assert.equal(t.description, def.description);

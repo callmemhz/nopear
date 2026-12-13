@@ -9,7 +9,7 @@ import { COLUMN_MAX, usePalette } from '../theme';
 const column = { width: '100%', maxWidth: COLUMN_MAX, alignSelf: 'center', paddingHorizontal: 16 } as const;
 
 export function MessageList(props: {
-  timeline: TimelineState | undefined; workerId: string; actions: MessageActions;
+  timeline: TimelineState | undefined; workerId: string; sessionId?: string; actions: MessageActions;
   loadingEarlier: boolean; onLoadEarlier: () => void; running: boolean;
 }) {
   const c = usePalette();
@@ -24,7 +24,7 @@ export function MessageList(props: {
         <View style={column}>
           {t.kind === 'message'
             ? <MessageItem item={t.item} workerId={props.workerId} actions={props.actions} />
-            : <AssistantTurn segments={t.segments} workerId={props.workerId} live={props.running && index === 0} />}
+            : <AssistantTurn segments={t.segments} workerId={props.workerId} sessionId={props.sessionId} live={props.running && index === 0} />}
         </View>
       )}
       onEndReached={() => { if (hasMore && !props.loadingEarlier && turns.length > 0) props.onLoadEarlier(); }}

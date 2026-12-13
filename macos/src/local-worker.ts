@@ -134,6 +134,7 @@ export class LocalWorkerSupervisor {
     managedInstallDir?: string;
     prefsFile?: string;
     devRepoRoot?: string | null;
+    defaultSaasUrl?: string;
     startMonitor?: boolean;
     onPreventSleepChange?: (enabled: boolean) => void;
   }) {
@@ -142,6 +143,7 @@ export class LocalWorkerSupervisor {
     this.managedInstallDir = opts?.managedInstallDir ?? join(home, '.nopear-worker');
     this.prefsFile = opts?.prefsFile ?? join(this.nopearHomeDir, 'desktop-supervisor.json');
     this.devRepoRoot = opts?.devRepoRoot ?? null;
+    this.currentSaasUrl = (opts?.defaultSaasUrl ?? '').trim().replace(/\/+$/, '');
     this.onPreventSleepChange = opts?.onPreventSleepChange;
 
     this.prefs = this.loadPrefs();
@@ -246,6 +248,9 @@ export class LocalWorkerSupervisor {
         const parsed = JSON.parse(readFileSync(idFile, 'utf8')) as { workerId?: unknown; saasUrl?: unknown };
         if (typeof parsed.workerId === 'string' && parsed.workerId) {
           this.localWorkerId = parsed.workerId;
+        }
+        if (!this.currentSaasUrl && typeof parsed.saasUrl === 'string' && parsed.saasUrl.trim()) {
+          this.currentSaasUrl = parsed.saasUrl.trim().replace(/\/+$/, '');
         }
       } catch {
         // Ignore
@@ -433,8 +438,8 @@ export class LocalWorkerSupervisor {
 
     const tsxLoader = resolve(workerRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs');
     const args = existsSync(tsxLoader)
-      ? ['--import', tsxLoader, 'src/main.ts']
-      : ['--import', 'tsx', 'src/main.ts'];
+      ? ['--env-file-if-exists=.env', '--import', tsxLoader, 'src/main.ts']
+      : ['--env-file-if-exists=.env', '--import', 'tsx', 'src/main.ts'];
 
     const env: NodeJS.ProcessEnv = {
       ...process.env,

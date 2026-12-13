@@ -6,7 +6,7 @@ import { createNoPearEngine, SaasClient, type EngineState } from '@nopear/core';
 import { platform } from './platform';
 
 const extra = (Constants.expoConfig?.extra ?? {}) as { saasUrl?: string };
-export const DEFAULT_SAAS_URL = extra.saasUrl ?? 'http://localhost:8790';
+export const DEFAULT_SAAS_URL = extra.saasUrl ?? 'https://nopear.dev';
 
 export const engine = createNoPearEngine({
   platform,

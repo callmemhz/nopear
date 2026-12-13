@@ -83,6 +83,7 @@ describe('noticeTarget', () => {
     vi.doMock('expo-notifications', () => ({}));
     vi.doMock('expo-router', () => ({ router: { push: () => {} } }));
     vi.doMock('./engine', () => ({ engine: { onNotice: () => () => {} } }));
+    vi.doMock('./platform', () => ({ platform: { storage: { get: async () => null, set: async () => {} } } }));
     const { noticeTarget } = await import('./notifications');
     expect(noticeTarget({ kind: 'session.idle', workerId: 'w/1', sessionId: 's 1', title: 't' })).toBe('/s/w%2F1/s%201');
     expect(noticeTarget({ kind: 'prompt', workerId: 'w', title: 't' })).toBeNull();
@@ -115,5 +116,114 @@ describe('modelLabel', () => {
     expect(modelLabel('provider/claude-opus', [])).toBe('claude-opus');
     expect(modelLabel('plain')).toBe('plain');
     expect(modelLabel('')).toBe('默认模型');
+  });
+});
+
+describe('fileLink (file:// markdown URLs & preview classification)', () => {
+  it('parses file:// URLs with optional #L line ranges and URL-encoded paths', async () => {
+    const { parseFileUrl } = await import('./fileLink');
+    expect(parseFileUrl('file:///Users/zhaohe/src/nopear/host.ts#L10-L20')).toEqual({
+      path: '/Users/zhaohe/src/nopear/host.ts',
+      name: 'host.ts',
+      startLine: 10,
+      endLine: 20,
+    });
+    expect(parseFileUrl('file:///Users/zhaohe/my%20dir/app.tsx#L42')).toEqual({
+      path: '/Users/zhaohe/my dir/app.tsx',
+      name: 'app.tsx',
+      startLine: 42,
+      endLine: 42,
+    });
+    expect(parseFileUrl('file://localhost/etc/hosts')).toEqual({
+      path: '/etc/hosts',
+      name: 'hosts',
+    });
+    expect(parseFileUrl('https://nopear.dev/settings')).toBeNull();
+    expect(parseFileUrl('http://localhost:3000/test')).toBeNull();
+  });
+
+  it('infers previewable file kinds for code, markdown, images, and text samples', async () => {
+    const { inferWorkspaceFileKind } = await import('./fileLink');
+    expect(inferWorkspaceFileKind('application/octet-stream', '/src/host.ts')).toBe('text');
+    expect(inferWorkspaceFileKind('application/octet-stream', '/src/AGENTS.md')).toBe('markdown');
+    expect(inferWorkspaceFileKind('application/octet-stream', '/assets/logo.png')).toBe('image');
+    expect(inferWorkspaceFileKind(undefined, '/unknown/custom', new Uint8Array([104, 101, 108, 108, 111]))).toBe('text');
+    expect(inferWorkspaceFileKind(undefined, '/unknown/bin', new Uint8Array([0, 255, 10]))).toBe('other');
+  });
+});
+
+describe('runtimePicker (multi-runtime model, thinking, and approval switching)', () => {
+  it('switches runtime, picks runtime default model, clamps thinking, and validates approval mode', async () => {
+    const { approvalLabel, modelsForRuntime, pickNextRuntimeState } = await import('./runtimePicker');
+    const runtimes = [
+      {
+        id: 'pi' as const,
+        name: 'NoPear (API)',
+        available: true,
+        defaultModel: 'xmax-claude/claude-sonnet-4-6',
+        models: [{ id: 'xmax-claude/claude-sonnet-4-6', name: 'Claude Sonnet 4.6', reasoning: true, group: 'X-Max · Claude' }],
+      },
+      {
+        id: 'agy' as const,
+        name: 'Antigravity',
+        available: true,
+        defaultModel: 'gemini-2.5-pro',
+        models: [{ id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', reasoning: true }],
+      },
+      {
+        id: 'grok' as const,
+        name: 'Grok',
+        available: true,
+        defaultModel: 'grok-4',
+        models: [],
+      },
+    ];
+
+    expect(modelsForRuntime('agy', [], runtimes)).toHaveLength(1);
+    expect(approvalLabel('pi', 'yolo')).toBeNull();
+    expect(approvalLabel('agy', 'yolo')).toBe('Turbo');
+    expect(approvalLabel('claude', 'autoEdits')).toBe('Auto Edits');
+
+    const toAgy = pickNextRuntimeState({
+      nextRuntime: 'agy',
+      currentModel: 'xmax-claude/claude-sonnet-4-6',
+      currentThinking: 'off',
+      currentApproval: 'yolo',
+      fallbackModels: [],
+      runtimes,
+    });
+    expect(toAgy).toEqual({
+      runtime: 'agy',
+      model: 'gemini-2.5-pro',
+      thinking: 'high',
+      approvalMode: 'yolo',
+    });
+
+    const toGrok = pickNextRuntimeState({
+      nextRuntime: 'grok',
+      currentModel: 'gemini-2.5-pro',
+      currentThinking: 'max',
+      currentApproval: 'plan',
+      fallbackModels: [],
+      runtimes,
+    });
+    expect(toGrok.approvalMode).toBe('yolo');
+    expect(toGrok.thinking).toBe('high');
+  });
+});
+
+describe('apiChannelForm (native iOS API channel & MCP helpers)', () => {
+  it('slugifies channel ids, parses/serializes model specs, and builds MCP JSON config', async () => {
+    const { mcpConfigJson, parseModelsInput, serializeModelsInput, slugifyChannelId } = await import('./apiChannelForm');
+    expect(slugifyChannelId('X-Max · Claude ')).toBe('x-max-claude');
+    const parsed = parseModelsInput('claude-opus-4-6 | Claude Opus 4.6\ndeepseek-r1');
+    expect(parsed).toEqual([
+      { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', reasoning: true, input: ['text', 'image'] },
+      { id: 'deepseek-r1', reasoning: true, input: ['text'] },
+    ]);
+    expect(serializeModelsInput(parsed)).toBe('claude-opus-4-6 | Claude Opus 4.6\ndeepseek-r1');
+    const mcp = JSON.parse(mcpConfigJson('https://nopear.dev/', 'tok_123'));
+    expect(mcp.mcpServers.nopear.url).toBe('https://nopear.dev/mcp');
+    expect(mcp.mcpServers.nopear.headers.Authorization).toBe('Bearer tok_123');
   });
 });

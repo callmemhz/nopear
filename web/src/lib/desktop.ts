@@ -31,7 +31,8 @@ export interface TrayStatusPayload {
 export type DesktopDeepLink =
   | { kind: 'auth'; token: string }
   | { kind: 'auth-error'; error: string }
-  | { kind: 'claim'; workerId: string; token: string };
+  | { kind: 'claim'; workerId: string; token: string }
+  | { kind: 'session'; workerId: string; sessionId: string };
 
 export type DesktopMenuCommand =
   | { type: 'new-session'; inNewSplit?: boolean }
@@ -46,6 +47,7 @@ export type DesktopMenuCommand =
   | { type: 'preset'; preset: WorkbenchPreset }
   | { type: 'navigate'; path: string }
   | { type: 'open-session'; workerId: string; sessionId: string; split?: SplitDirection }
+  | { type: 'open-browser'; url?: string; split?: SplitDirection }
   | { type: 'deep-link'; parsed: DesktopDeepLink };
 
 export interface NoPearDesktopBridge {
@@ -60,6 +62,10 @@ export interface NoPearDesktopBridge {
   updateTraySnapshot(payload: TrayStatusPayload): void;
   showNativeNotification(payload: { title: string; body: string; workerId?: string; sessionId?: string }): void;
   windowZoom(): void;
+  browser?: {
+    captureScreenshot(webContentsId?: number): Promise<{ dataUrl: string; title: string; url: string } | null>;
+    getConsoleLogs(webContentsId?: number): Promise<Array<{ level: string; message: string; source?: string; line?: number; ts: string }>>;
+  };
   localWorker: {
     getState(): Promise<LocalWorkerSnapshot>;
     ensureStarted(saasUrl: string, installCode?: string): Promise<LocalWorkerSnapshot>;

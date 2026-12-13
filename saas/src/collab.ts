@@ -1,8 +1,8 @@
 // Collab service — SaaS collaboration hub logic shared by REST, MCP, /api/tools and tunnel frames.
 // The store does not cascade; every cascade (delete project, unbind machine) and every dispatch lives here.
 import {
-  CARD_MOVE_STATES, CARD_STATES, MEMORY_MAX_BYTES,
-  type AccountSettings, type AutoCompactSettings, type Card, type CardPatch, type CardState, type MemoryDoc, type MemoryScope, type Project,
+  applyApiProviderPatches, CARD_MOVE_STATES, CARD_STATES, MEMORY_MAX_BYTES,
+  type AccountApiProviderPatch, type AccountSettings, type AutoCompactSettings, type Card, type CardPatch, type CardState, type MemoryDoc, type MemoryScope, type Project,
   type RpcOp, type SaasEvent, type SaasToWorker, type SessionIndexEntry, type ToolErrorCode, type ToolOutcome,
   type WorkerToSaas,
 } from '@nopear/protocol';
@@ -250,7 +250,15 @@ export class Collab {
     return this.store.settings.get(userId);
   }
 
-  async setSettings(userId: string, s: { e2e?: boolean; crossMachineSpawn?: boolean; autoCompact?: Partial<AutoCompactSettings> }): Promise<AccountSettings> {
+  async setSettings(
+    userId: string,
+    s: {
+      e2e?: boolean;
+      crossMachineSpawn?: boolean;
+      autoCompact?: Partial<AutoCompactSettings>;
+      apiProviders?: AccountApiProviderPatch[];
+    },
+  ): Promise<AccountSettings> {
     const cur = await this.store.settings.get(userId);
     // PATCH semantics: an absent field keeps its current value; present fields are validated here (the store only
     // normalizes ranges).
@@ -266,6 +274,17 @@ export class Collab {
         const v = ac[k];
         if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v))) throw new CollabError('bad_request', `autoCompact.${k} must be a number`);
       }
+    }
+    if (s?.apiProviders !== undefined) {
+      if (!Array.isArray(s.apiProviders)) throw new CollabError('bad_request', 'apiProviders must be an array');
+      const existingSecrets = await this.store.settings.getApiProviders(userId);
+      let nextSecrets;
+      try {
+        nextSecrets = applyApiProviderPatches(existingSecrets, s.apiProviders);
+      } catch (err) {
+        throw new CollabError('bad_request', err instanceof Error ? err.message : String(err));
+      }
+      await this.store.settings.putApiProviders(userId, nextSecrets);
     }
     const next: AccountSettings = {
       e2e: s?.e2e ?? cur.e2e,

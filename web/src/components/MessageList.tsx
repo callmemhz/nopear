@@ -5,8 +5,8 @@ import { MessageItem, type MessageActions } from './MessageItem';
 import { AssistantTurn } from './AssistantTurn';
 import { reportError } from '../routes/root';
 
-export function MessageList({ workerId, sessionId, timeline, actions }: {
-  workerId: string; sessionId: string; timeline: TimelineState; actions: MessageActions;
+export function MessageList({ workerId, sessionId, timeline, actions, bottomInset }: {
+  workerId: string; sessionId: string; timeline: TimelineState; actions: MessageActions; bottomInset?: number;
 }) {
   const items = useMemo(() => selectMessages(timeline), [timeline]);
   const turns = useMemo(() => buildTurns(items), [items]);
@@ -25,7 +25,7 @@ export function MessageList({ workerId, sessionId, timeline, actions }: {
     if (!el) return;
     if (prevHeight.current !== null) { el.scrollTop += el.scrollHeight - prevHeight.current; prevHeight.current = null; }
     else if (stick.current) el.scrollTop = el.scrollHeight;
-  }, [items]);
+  }, [items, bottomInset]);
   useEffect(() => { stick.current = true; }, [sessionId]);
 
   const earlier = async () => {
@@ -36,7 +36,10 @@ export function MessageList({ workerId, sessionId, timeline, actions }: {
 
   return (
     <div ref={box} onScroll={onScroll} className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-[720px] px-3.5 pb-4 pt-3 md:px-6 md:pb-6 md:pt-4">
+      <div
+        className="mx-auto max-w-[720px] px-3.5 pb-4 pt-3 md:px-6 md:pb-6 md:pt-4"
+        style={bottomInset !== undefined ? { paddingBottom: `${bottomInset}px` } : undefined}
+      >
         {timeline.hasMore && timeline.messages.length > 0 && (
           <div className="flex justify-center pb-2">
             <button className="btn-ghost text-xs" disabled={loading} onClick={() => void earlier()}>{loading ? '加载中…' : '加载更早的消息'}</button>

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { activeTaskCount, emptyTimeline } from '@nopear/core';
+import { activeTaskCount, buildSessionUrl, emptyTimeline } from '@nopear/core';
 import { sessionKey, type Session } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { MessageList } from '../components/MessageList';
@@ -11,6 +11,7 @@ import { AskCard } from '../components/AskCard';
 import { SidePanel, type SidePanelTab } from '../components/SidePanel';
 import { ModelPicker } from '../components/ModelPicker';
 import { StatusDot } from '../components/SessionList';
+import { writeClipboard } from '../components/CopyButton';
 import { Icon, type IconName } from '../components/Icons';
 import { Popover } from '../components/Popover';
 import { SelectMenu, type SelectOption } from '../components/SelectMenu';
@@ -52,15 +53,44 @@ function MenuItem({ icon, label, onClick, title }: { icon: IconName; label: stri
   );
 }
 
-/** 「更多」: pin / star / archive / fork / machine memory, plus the working directory. */
-export function SessionMoreMenu({ session, workerId, onFork }: { session: Session | undefined; workerId: string; onFork: () => void }) {
+/** 「更多」: copy session link / pin / star / archive / fork / machine memory, plus the working directory. */
+export function SessionMoreMenu({
+  session,
+  workerId,
+  sessionId,
+  onFork,
+}: {
+  session: Session | undefined;
+  workerId: string;
+  sessionId?: string;
+  onFork: () => void;
+}) {
   const [open, setOpen] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const resolvedSessionId = sessionId ?? session?.id;
   const update = (patch: { pinned?: boolean; starred?: boolean; archived?: boolean }) => {
     setOpen(false);
     if (session) engine.updateSession(workerId, session.id, patch).catch(reportError);
   };
+  const copyLink = () => {
+    if (!resolvedSessionId) return;
+    const url = buildSessionUrl({
+      saasUrl: engine.store.getState().saasUrl,
+      windowOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
+      workerId,
+      sessionId: resolvedSessionId,
+    });
+    void writeClipboard(url).then((ok) => {
+      if (!ok) return;
+      setCopiedLink(true);
+      setTimeout(() => {
+        setCopiedLink(false);
+        setOpen(false);
+      }, 650);
+    });
+  };
   return (
-    <Popover open={open} onClose={() => setOpen(false)} className="right-0 w-56"
+    <Popover open={open} onClose={() => { setOpen(false); setCopiedLink(false); }} className="right-0 w-56"
       trigger={
         <button className={`btn-icon ${open ? 'bg-active text-ink' : ''}`} title="更多" aria-label="更多" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
           <Icon name="more" size={18} />
@@ -68,6 +98,14 @@ export function SessionMoreMenu({ session, workerId, onFork }: { session: Sessio
       }>
       <div role="menu">
         {session?.cwd && <div className="truncate px-2 pb-1.5 pt-0.5 font-mono text-[11px] text-faint" title={session.cwd}>{session.cwd}</div>}
+        {resolvedSessionId && (
+          <MenuItem
+            icon={copiedLink ? 'check' : 'copy'}
+            label={copiedLink ? '已复制对话链接' : '复制对话链接'}
+            title="复制此会话的网页/调试链接"
+            onClick={copyLink}
+          />
+        )}
         {session && (
           <>
             <MenuItem icon="pin" label={session.pinned ? '取消置顶' : '置顶'} onClick={() => update({ pinned: !session.pinned })} />
@@ -95,6 +133,7 @@ export function SessionView({
   workerId,
   sessionId,
   embedded = false,
+  dimComposer = false,
   externalPanel,
   onExternalPanelChange,
   onOpenForked,
@@ -103,6 +142,8 @@ export function SessionView({
   sessionId: string;
   /** When embedded inside a DesktopWorkbench split-pane tab, the 33px group tab bar owns the header controls. */
   embedded?: boolean;
+  /** When true (unfocused split pane in multi-pane mode), floats & fades the composer to ~9% opacity so messages fill the full pane unobstructed. */
+  dimComposer?: boolean;
   externalPanel?: SidePanelTab | null;
   onExternalPanelChange?: (next: SidePanelTab | null) => void;
   onOpenForked?: (workerId: string, newSessionId: string) => void;
@@ -119,6 +160,31 @@ export function SessionView({
   const panel = externalPanel !== undefined ? externalPanel : internalPanel;
   const setPanel = onExternalPanelChange ?? setInternalPanel;
   const [renaming, setRenaming] = useState<string | null>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
+  const promptsRef = useRef<HTMLDivElement>(null);
+  const composerWrapRef = useRef<HTMLDivElement>(null);
+  const composerTaRef = useRef<HTMLTextAreaElement>(null);
+  const [dockHeight, setDockHeight] = useState(160);
+  const [promptsHeight, setPromptsHeight] = useState(0);
+
+  useEffect(() => {
+    if (!embedded || typeof ResizeObserver === 'undefined') return;
+    const dockEl = dockRef.current;
+    const promptsEl = promptsRef.current;
+    const ro = new ResizeObserver(() => {
+      if (dockEl) setDockHeight(Math.ceil(dockEl.getBoundingClientRect().height));
+      if (promptsEl) setPromptsHeight(Math.ceil(promptsEl.getBoundingClientRect().height));
+    });
+    if (dockEl) {
+      setDockHeight(Math.ceil(dockEl.getBoundingClientRect().height) || 160);
+      ro.observe(dockEl);
+    }
+    if (promptsEl) {
+      setPromptsHeight(Math.ceil(promptsEl.getBoundingClientRect().height));
+      ro.observe(promptsEl);
+    }
+    return () => ro.disconnect();
+  }, [embedded, timeline.prompts.length, timeline.btw?.length]);
 
   useEffect(() => {
     engine.openSession(workerId, sessionId);
@@ -188,47 +254,136 @@ export function SessionView({
               <Icon name="tasks" size={17} />
               {taskCount > 0 && <span className="absolute right-0.5 top-0.5 md:-right-0.5 md:-top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">{taskCount}</span>}
             </button>
-            <SessionMoreMenu session={session} workerId={workerId} onFork={() => actions.onFork()} />
+            <SessionMoreMenu session={session} workerId={workerId} sessionId={sessionId} onFork={() => actions.onFork()} />
           </header>
         )}
-        <div className="min-h-0 flex-1">
-          <MessageList workerId={workerId} sessionId={sessionId} timeline={timeline} actions={actions} />
-        </div>
-        <BtwPanel workerId={workerId} sessionId={sessionId} items={timeline.btw ?? []} />
-        {timeline.prompts.length > 0 && (
-          <div className="max-h-[50%] overflow-y-auto px-2.5 md:px-4">
-            {timeline.prompts.map((p) => <AskCard key={p.id} workerId={workerId} prompt={p} />)}
+        {embedded ? (
+          <div
+            className="relative min-h-0 flex-1"
+            onMouseDownCapture={(e) => {
+              if (!dimComposer) return;
+              const rect = composerWrapRef.current?.getBoundingClientRect();
+              if (!rect) return;
+              const insideComposer =
+                e.clientX >= rect.left &&
+                e.clientX <= rect.right &&
+                e.clientY >= rect.top &&
+                e.clientY <= rect.bottom;
+              if (!insideComposer) return;
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('a, button, input, textarea, pre, code, p, li, h1, h2, h3, h4, table, [data-testid="tool-group"]')) {
+                return;
+              }
+              requestAnimationFrame(() => composerTaRef.current?.focus());
+            }}
+          >
+            <MessageList
+              workerId={workerId}
+              sessionId={sessionId}
+              timeline={timeline}
+              actions={actions}
+              bottomInset={dimComposer ? Math.max(28, promptsHeight + 24) : Math.max(148, dockHeight + 4)}
+            />
+            <div ref={dockRef} className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex flex-col">
+              <div ref={promptsRef} className="pointer-events-auto">
+                <BtwPanel workerId={workerId} sessionId={sessionId} items={timeline.btw ?? []} />
+                {timeline.prompts.length > 0 && (
+                  <div className="max-h-[45vh] overflow-y-auto px-2.5 md:px-4">
+                    {timeline.prompts.map((p) => <AskCard key={p.id} workerId={workerId} prompt={p} />)}
+                  </div>
+                )}
+              </div>
+              <div
+                ref={composerWrapRef}
+                data-testid="composer-dock"
+                data-dimmed={dimComposer ? 'true' : 'false'}
+                className={
+                  dimComposer
+                    ? 'pointer-events-none select-none opacity-[0.09] transition-opacity duration-200'
+                    : 'pointer-events-auto bg-gradient-to-t from-app via-app/95 to-transparent pt-3 opacity-100 transition-opacity duration-150'
+                }
+              >
+                <Composer
+                  workerId={workerId}
+                  sessionId={sessionId}
+                  running={running}
+                  disabled={offline}
+                  dimmed={dimComposer}
+                  textareaRef={composerTaRef}
+                  header={session && (
+                    <>
+                      <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-ink/80" title={`执行机器：${machine?.label || workerId}`}>
+                        <span className={`inline-block h-1.5 w-1.5 rounded-full ${offline ? 'bg-zinc-400' : 'bg-emerald-500'}`} />
+                        <span className="max-w-28 truncate md:max-w-none">{machine?.label || workerId}</span>
+                        {offline && <span className="text-amber-600 dark:text-amber-400">· 离线</span>}
+                      </span>
+                      <span className="text-faint">·</span>
+                      <ProjectTag workerId={workerId} sessionId={sessionId} projectId={session.projectId ?? null} />
+                      {session.cwd && (
+                        <>
+                          <span className="hidden text-faint sm:inline">·</span>
+                          <span className="hidden min-w-0 truncate font-mono text-[11px] text-faint sm:inline" title={session.cwd}>{session.cwd}</span>
+                        </>
+                      )}
+                    </>
+                  )}
+                  toolbar={session && (
+                    <ModelPicker compact workerId={workerId} runtime={session.runtime ?? 'pi'} model={session.model} thinking={session.thinking}
+                      approvalMode={session.approvalMode ?? 'yolo'}
+                      disabled={running}
+                      approvalDisabled={offline}
+                      onRuntimeChange={(runtime, defaultModel) =>
+                        engine.updateSession(workerId, sessionId, { runtime, ...(defaultModel ? { model: defaultModel } : {}) }).catch(reportError)}
+                      onApprovalChange={(approvalMode) =>
+                        engine.updateSession(workerId, sessionId, { approvalMode }).catch(reportError)}
+                      onChange={(v) => engine.updateSession(workerId, sessionId, v).catch(reportError)} />
+                  )}
+                />
+              </div>
+            </div>
           </div>
-        )}
-        <Composer workerId={workerId} sessionId={sessionId} running={running} disabled={offline}
-          header={session && (
-            <>
-              <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-ink/80" title={`执行机器：${machine?.label || workerId}`}>
-                <span className={`inline-block h-1.5 w-1.5 rounded-full ${offline ? 'bg-zinc-400' : 'bg-emerald-500'}`} />
-                <span className="max-w-28 truncate md:max-w-none">{machine?.label || workerId}</span>
-                {offline && <span className="text-amber-600 dark:text-amber-400">· 离线</span>}
-              </span>
-              <span className="text-faint">·</span>
-              <ProjectTag workerId={workerId} sessionId={sessionId} projectId={session.projectId ?? null} />
-              {session.cwd && (
+        ) : (
+          <>
+            <div className="min-h-0 flex-1">
+              <MessageList workerId={workerId} sessionId={sessionId} timeline={timeline} actions={actions} />
+            </div>
+            <BtwPanel workerId={workerId} sessionId={sessionId} items={timeline.btw ?? []} />
+            {timeline.prompts.length > 0 && (
+              <div className="max-h-[50%] overflow-y-auto px-2.5 md:px-4">
+                {timeline.prompts.map((p) => <AskCard key={p.id} workerId={workerId} prompt={p} />)}
+              </div>
+            )}
+            <Composer workerId={workerId} sessionId={sessionId} running={running} disabled={offline}
+              header={session && (
                 <>
-                  <span className="hidden text-faint sm:inline">·</span>
-                  <span className="hidden min-w-0 truncate font-mono text-[11px] text-faint sm:inline" title={session.cwd}>{session.cwd}</span>
+                  <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-ink/80" title={`执行机器：${machine?.label || workerId}`}>
+                    <span className={`inline-block h-1.5 w-1.5 rounded-full ${offline ? 'bg-zinc-400' : 'bg-emerald-500'}`} />
+                    <span className="max-w-28 truncate md:max-w-none">{machine?.label || workerId}</span>
+                    {offline && <span className="text-amber-600 dark:text-amber-400">· 离线</span>}
+                  </span>
+                  <span className="text-faint">·</span>
+                  <ProjectTag workerId={workerId} sessionId={sessionId} projectId={session.projectId ?? null} />
+                  {session.cwd && (
+                    <>
+                      <span className="hidden text-faint sm:inline">·</span>
+                      <span className="hidden min-w-0 truncate font-mono text-[11px] text-faint sm:inline" title={session.cwd}>{session.cwd}</span>
+                    </>
+                  )}
                 </>
               )}
-            </>
-          )}
-          toolbar={session && (
-            <ModelPicker compact workerId={workerId} runtime={session.runtime ?? 'pi'} model={session.model} thinking={session.thinking}
-              approvalMode={session.approvalMode ?? 'yolo'}
-              disabled={running}
-              approvalDisabled={offline}
-              onRuntimeChange={(runtime, defaultModel) =>
-                engine.updateSession(workerId, sessionId, { runtime, ...(defaultModel ? { model: defaultModel } : {}) }).catch(reportError)}
-              onApprovalChange={(approvalMode) =>
-                engine.updateSession(workerId, sessionId, { approvalMode }).catch(reportError)}
-              onChange={(v) => engine.updateSession(workerId, sessionId, v).catch(reportError)} />
-          )} />
+              toolbar={session && (
+                <ModelPicker compact workerId={workerId} runtime={session.runtime ?? 'pi'} model={session.model} thinking={session.thinking}
+                  approvalMode={session.approvalMode ?? 'yolo'}
+                  disabled={running}
+                  approvalDisabled={offline}
+                  onRuntimeChange={(runtime, defaultModel) =>
+                    engine.updateSession(workerId, sessionId, { runtime, ...(defaultModel ? { model: defaultModel } : {}) }).catch(reportError)}
+                  onApprovalChange={(approvalMode) =>
+                    engine.updateSession(workerId, sessionId, { approvalMode }).catch(reportError)}
+                  onChange={(v) => engine.updateSession(workerId, sessionId, v).catch(reportError)} />
+              )} />
+          </>
+        )}
       </div>
       {panel && <SidePanel workerId={workerId} sessionId={sessionId} tasks={timeline.tasks} tab={panel} onTab={setPanel} onClose={() => setPanel(null)} />}
     </div>

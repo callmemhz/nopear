@@ -20,6 +20,11 @@ test('parseNoPearDeepLink: handles OAuth token, OAuth errors, and worker claim d
     workerId: 'w_mac1',
     token: 'sec_999',
   });
+  assert.deepEqual(parseNoPearDeepLink('nopear://s/w_mac1/38e89948-e836'), {
+    kind: 'session',
+    workerId: 'w_mac1',
+    sessionId: '38e89948-e836',
+  });
   assert.equal(parseNoPearDeepLink('https://example.com/auth#token=x'), null);
 });
 

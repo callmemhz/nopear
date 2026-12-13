@@ -98,6 +98,12 @@ test('project tools', async () => {
   assert.equal((await errCode(asUser, 'project_update', { projectId: project.id, path: '/x' })).code, 'bad_request');
   const up2 = (await ok(asUser, 'project_update', { projectId: project.id, description: 'dd' })).project;
   assert.equal(up2.description, 'dd');
+  // MCP/user caller with explicit workerId sets path for that owned machine
+  const pExt = (await ok(asUser, 'project_create', { name: 'Ext', path: '/ext/a', workerId: 'w_a' })).project;
+  assert.deepEqual(pExt.paths, { w_a: '/ext/a' });
+  const pExtUp = (await ok(asUser, 'project_update', { projectId: pExt.id, path: '/ext/b', workerId: 'w_b' })).project;
+  assert.deepEqual(pExtUp.paths, { w_a: '/ext/a', w_b: '/ext/b' });
+  assert.equal((await errCode(asUser, 'project_create', { name: 'Forbidden', path: '/x', workerId: 'w_o' })).code, 'forbidden');
 });
 
 test('card tools', async () => {
@@ -213,6 +219,24 @@ test('session_start and session_tag', async () => {
   assert.deepEqual(await ok(asUser, 'session_tag', { workerId: 'w_b', sessionId: 's-new', projectId: null }), { ok: true });
   assert.deepEqual(hub.rpcs.at(-1)!.args, { sessionId: 's-new', projectId: null });
   assert.equal((await errCode(asUser, 'session_tag', { workerId: 'w_b', sessionId: 's', projectId: 'p_nope' })).code, 'not_found');
+
+  // session_send, session_stop, session_wait
+  hub.outcomes.set('messages.send', { ok: true, result: { queued: true } });
+  assert.deepEqual(await ok(asUser, 'session_send', { workerId: 'w_b', sessionId: 's-new', prompt: 'fix edge case', delivery: 'followUp' }), { queued: true });
+  assert.equal(hub.rpcs.at(-1)!.op, 'messages.send');
+
+  hub.outcomes.set('sessions.get', { ok: true, result: { session: session('s-new', { status: 'running' }) } });
+  hub.outcomes.set('sessions.interrupt', { ok: true, result: {} });
+  assert.deepEqual(await ok(asUser, 'session_stop', { workerId: 'w_b', sessionId: 's-new' }), { ok: true, stopped: true, status: 'idle' });
+
+  hub.outcomes.set('sessions.get', { ok: true, result: { session: session('s-new', { status: 'idle', preview: 'done!' }) } });
+  hub.outcomes.set('messages.page', { ok: true, result: { messages: [
+    { id: 'm1', sessionId: 's-new', role: 'assistant', ts: '2026-01-01T00:00:01Z', status: 'complete', blocks: [{ type: 'text', text: 'done!' }] },
+  ], hasMore: false } });
+  const waited = await ok(asUser, 'session_wait', { workerId: 'w_b', sessionId: 's-new', timeoutMs: 500 });
+  assert.equal(waited.settled, true);
+  assert.equal(waited.status, 'idle');
+  assert.equal(waited.messages[0].text, 'done!');
 });
 
 test('session-class tool gates', async () => {

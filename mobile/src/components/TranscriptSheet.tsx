@@ -61,7 +61,7 @@ export function TranscriptSheet(props: {
             <View style={column}>
               {t.kind === 'message'
                 ? <MessageItem item={t.item} workerId={workerId} actions={NO_ACTIONS} />
-                : <AssistantTurn segments={t.segments} workerId={workerId} live={live && index === 0} />}
+                : <AssistantTurn segments={t.segments} workerId={workerId} sessionId={sessionId} live={live && index === 0} />}
             </View>
           )}
           contentContainerStyle={{ paddingVertical: 12, flexGrow: 1 }}

@@ -18,7 +18,7 @@ describe('modelPicker helpers', () => {
 
   it('groups models by provider and preserves unknown currentModel when present', () => {
     const groups = filterAndGroupModels(SAMPLE, '', { currentModel: 'custom/local-llama' });
-    expect(groups.map((g) => g.group)).toEqual(['custom', 'Anthropic', 'OpenAI', 'OpenRouter Free']);
+    expect(groups.map((g) => g.group)).toEqual(['custom', 'Claude / Anthropic', 'GPT / OpenAI', 'OpenRouter Free']);
     expect(groups[3]!.items).toHaveLength(2);
 
     const filtered = filterAndGroupModels(SAMPLE, 'deepseek', {});

@@ -1,7 +1,7 @@
 // Pure translation helpers between ACP (Agent Client Protocol) events/requests and nopear protocol types.
 import { randomId } from '@nopear/core/crypto';
-import type { AskOption, Prompt } from '@nopear/protocol';
-import type { AcpPermissionRequest, AcpSessionUpdate } from './client';
+import type { ApprovalMode, AskOption, Prompt } from '@nopear/protocol';
+import type { AcpPermissionOption, AcpPermissionRequest, AcpSessionUpdate } from './client';
 
 export interface AcpStreamCallbacks {
   onDelta(kind: 'text' | 'thinking', text: string): void;
@@ -121,11 +121,55 @@ const KIND_DESC: Record<string, string> = {
   reject_always: '始终拒绝同类操作',
 };
 
+/** Read-only ACP toolCall kinds that never mutate files or execute commands. */
+const READ_ONLY_KINDS = new Set(['read', 'search', 'fetch', 'think']);
+/** ACP toolCall kinds auto-approved in `plan` mode (read-only + shell inspection like grep/ls/find). */
+const PLAN_AUTO_APPROVE_KINDS = new Set(['read', 'search', 'fetch', 'think', 'execute']);
+/** Non-specific kinds that should not get a blanket "always allow" session rule. */
+const NON_CACHEABLE_KINDS = new Set(['switch_mode', 'other']);
+
+export function findAllowOption(options: readonly AcpPermissionOption[] | undefined): AcpPermissionOption | undefined {
+  const opts = options ?? [];
+  return opts.find((o) => o.kind === 'allow_always')
+    ?? opts.find((o) => o.kind === 'allow_once');
+}
+
+/**
+ * Decide whether an ACP `session/request_permission` should be auto-approved under the
+ * session's `ApprovalMode` and any user-granted session-level kind allowances.
+ */
+export function shouldAutoApprovePermission(
+  mode: ApprovalMode,
+  req: AcpPermissionRequest,
+  sessionAllowedKinds?: ReadonlySet<string>,
+): AcpPermissionOption | undefined {
+  const opts = req.options ?? [];
+  if (opts.length === 0) return undefined;
+  if (mode === 'yolo') {
+    return findAllowOption(opts) ?? opts[0];
+  }
+  const kind = req.toolCall?.kind?.trim().toLowerCase();
+  if (!kind) return undefined;
+  if (sessionAllowedKinds?.has(kind)) {
+    return findAllowOption(opts);
+  }
+  if (mode === 'plan' && PLAN_AUTO_APPROVE_KINDS.has(kind)) {
+    return findAllowOption(opts);
+  }
+  if (mode === 'autoEdits' && READ_ONLY_KINDS.has(kind)) {
+    return findAllowOption(opts);
+  }
+  return undefined;
+}
+
 export interface MappedPermissionPrompt {
   prompt: Prompt;
   questionKey: string;
   /** Maps rendered option label → native ACP optionId. */
   optionByLabel: Map<string, string>;
+  /** Synthetic session-level "always allow this tool kind" option label, when offered. */
+  sessionAllowLabel?: string;
+  sessionAllowKind?: string;
 }
 
 /** Map an ACP `session/request_permission` payload into a standard nopear `Prompt`. */
@@ -165,6 +209,21 @@ export function mapPermissionToPrompt(
     options.push(desc ? { label, description: desc } : { label });
   }
 
+  let sessionAllowLabel: string | undefined;
+  let sessionAllowKind: string | undefined;
+  const rawKind = tc?.kind?.trim().toLowerCase();
+  const hasNativeAllowAlways = (req.options ?? []).some((o) => o.kind === 'allow_always');
+  const allowOpt = findAllowOption(req.options);
+  if (rawKind && !NON_CACHEABLE_KINDS.has(rawKind) && !hasNativeAllowAlways && allowOpt) {
+    let label = `始终允许 ${rawKind}`;
+    if (usedLabels.has(label)) label = `${label} (本会话)`;
+    usedLabels.add(label);
+    optionByLabel.set(label, allowOpt.optionId);
+    options.push({ label, description: '本会话内同类操作自动允许' });
+    sessionAllowLabel = label;
+    sessionAllowKind = rawKind;
+  }
+
   if (options.length === 0) {
     options.push({ label: '拒绝' });
   }
@@ -181,5 +240,5 @@ export function mapPermissionToPrompt(
     createdAt: new Date().toISOString(),
   };
 
-  return { prompt, questionKey: question, optionByLabel };
+  return { prompt, questionKey: question, optionByLabel, sessionAllowLabel, sessionAllowKind };
 }

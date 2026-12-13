@@ -6,6 +6,7 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import type { Project, Session } from '@nopear/protocol';
 import { engine } from '../engine';
 import { Sidebar } from './Sidebar';
+import { collectLeaves, createLeaf, useWorkbench } from '../workbench/splitTree';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 window.scrollTo = () => {};
@@ -157,5 +158,54 @@ describe('Sidebar', () => {
     expect(spy).toHaveBeenCalledWith('p1', { archived: false });
     expect(el.querySelector('[data-testid="archived-projects"]')).toBeNull();
     expect(groupNames()).toEqual(['未分类1', 'Beta1', 'Alpha2']);
+  });
+
+  it('opens desktop right-click context menu on sidebar sessions for opening in new tab or new Group', async () => {
+    await unmount();
+    const w = window as unknown as { nopearDesktop?: unknown };
+    w.nopearDesktop = { isDesktop: true };
+    const base = createLeaf({ session: { workerId: 'w1', sessionId: 'a1' } });
+    useWorkbench.setState({
+      groups: [
+        {
+          id: 'grp_test_1',
+          name: 'Group 1',
+          root: base,
+          focusedPaneId: base.id,
+          lastChatPaneId: base.id,
+          zoomedPaneId: null,
+        },
+      ],
+      activeGroupId: 'grp_test_1',
+      root: base,
+      focusedPaneId: base.id,
+      lastChatPaneId: base.id,
+      zoomedPaneId: null,
+      flash: null,
+    });
+    try {
+      await mount();
+      const targetRow = Array.from(el.querySelectorAll('a')).find((a) => a.textContent?.includes('Beta work'))!;
+      await act(async () => {
+        targetRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 }));
+      });
+      const menu = document.body.querySelector('[data-testid="sidebar-session-context-menu"]')!;
+      expect(menu).not.toBeNull();
+      expect(menu.textContent).toContain('在新标签页打开');
+      expect(menu.textContent).toContain('在右侧新建面板打开');
+      expect(menu.textContent).toContain('在新的 Group 打开');
+
+      const newGroupBtn = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((b) =>
+        b.textContent?.includes('在新的 Group 打开'),
+      )!;
+      await act(async () => { newGroupBtn.click(); });
+
+      expect(useWorkbench.getState().groups).toHaveLength(2);
+      expect(useWorkbench.getState().groups[1]!.name).toBe('Group 2');
+      const activeLeaves = collectLeaves(useWorkbench.getState().root);
+      expect(activeLeaves[0]!.tabs[0]!.session).toEqual({ workerId: 'w1', sessionId: 'b1' });
+    } finally {
+      delete w.nopearDesktop;
+    }
   });
 });

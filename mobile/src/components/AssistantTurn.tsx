@@ -55,13 +55,13 @@ export const ToolGroup = memo(function ToolGroup({ entries, workerId, live }: { 
   );
 }, (p, n) => p.workerId === n.workerId && p.live === n.live && sameEntries(p.entries, n.entries));
 
-function AssistantTurnImpl({ segments, workerId, live }: { segments: Segment[]; workerId: string; live: boolean }) {
+function AssistantTurnImpl({ segments, workerId, sessionId, live }: { segments: Segment[]; workerId: string; sessionId?: string; live: boolean }) {
   const c = usePalette();
   return (
     <View style={{ paddingVertical: 8, gap: 6 }}>
       {segments.map((seg) => {
         switch (seg.kind) {
-          case 'text': return <Markdown key={seg.key} text={seg.text} workerId={workerId} />;
+          case 'text': return <Markdown key={seg.key} text={seg.text} workerId={workerId} sessionId={sessionId} />;
           case 'thinking': return <ThinkingCard key={seg.key} text={seg.text} streaming={seg.streaming} />;
           case 'tools': return <ToolGroup key={seg.key} entries={seg.entries} workerId={workerId} live={live} />;
           case 'image': return (
@@ -87,4 +87,4 @@ function AssistantTurnImpl({ segments, workerId, live }: { segments: Segment[]; 
 }
 
 export const AssistantTurn = memo(AssistantTurnImpl, (p, n) =>
-  p.workerId === n.workerId && p.live === n.live && sameSegments(p.segments, n.segments));
+  p.workerId === n.workerId && p.sessionId === n.sessionId && p.live === n.live && sameSegments(p.segments, n.segments));

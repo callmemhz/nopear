@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate, useParams } from '@tanstack/react-router';
 import type { Session } from '@nopear/protocol';
 import { sessionKey } from '@nopear/protocol';
@@ -6,10 +7,10 @@ import { engine, useEngine } from '../engine';
 import { isDesktopApp } from '../lib/desktop';
 import { relativeTime } from '../lib/format';
 import { clearUnreadFor, useUnreadMap, type UnreadEntry } from '../lib/notifications';
-import { filterSessions, groupSessions, loadCollapsed, saveCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, UNGROUPED, type SessionActivity, type SessionFilter, type SessionGroup } from '@nopear/core';
+import { buildSessionUrl, filterSessions, groupSessions, loadCollapsed, saveCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, UNGROUPED, type SessionActivity, type SessionFilter, type SessionGroup } from '@nopear/core';
 import { reportError } from '../routes/root';
 import { clearDragEvent, encodeDragEvent } from '../workbench/DesktopWorkbench';
-import { collectLeaves, findLeaf, getActiveTab, sameRef, useWorkbench } from '../workbench/splitTree';
+import { collectLeaves, getActiveTab, resolveChatTargetLeaf, sameRef, useWorkbench } from '../workbench/splitTree';
 import { Icon } from './Icons';
 
 export type { SessionFilter } from '@nopear/core';
@@ -62,43 +63,135 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, onSele
   const params = useParams({ strict: false }) as { sessionId?: string; workerId?: string };
   const navigate = useNavigate();
   const pathname = useLocation({ select: (l) => l.pathname });
+  const wbGroups = useWorkbench((w) => (desktop ? w.groups : null));
+  const wbActiveGroupId = useWorkbench((w) => (desktop ? w.activeGroupId : ''));
   const wbRoot = useWorkbench((w) => (desktop ? w.root : null));
   const wbFocusId = useWorkbench((w) => (desktop ? w.focusedPaneId : ''));
+  const wbLastChatId = useWorkbench((w) => (desktop ? w.lastChatPaneId : null));
+  const saasUrl = useEngine((st) => st.saasUrl);
   const label = useEngine((st) => st.machines[s.workerId]?.label ?? s.workerId);
+  const [ctxPos, setCtxPos] = useState<{ x: number; y: number } | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!ctxPos) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (!ctxMenuRef.current?.contains(ev.target as Node | null)) setCtxPos(null);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setCtxPos(null);
+    };
+    const onDismiss = () => setCtxPos(null);
+    window.addEventListener('mousedown', onPointerDown, true);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', onDismiss);
+    window.addEventListener('resize', onDismiss);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', onDismiss);
+      window.removeEventListener('resize', onDismiss);
+    };
+  }, [ctxPos]);
 
   const ref = { workerId: s.workerId, sessionId: s.id };
   let active = params.sessionId === s.id && (params.workerId === undefined || params.workerId === s.workerId);
   let openInOtherPane = false;
-  if (desktop && wbRoot) {
+  let ownerGroupName: string | null = null;
+  let ownerIsActiveGroup = false;
+  const activeGroupName = useMemo(
+    () => wbGroups?.find((g) => g.id === wbActiveGroupId)?.name ?? 'Group 1',
+    [wbGroups, wbActiveGroupId],
+  );
+  const allLeaves = useMemo(() => (desktop && wbRoot ? collectLeaves(wbRoot) : []), [desktop, wbRoot]);
+
+  if (desktop && wbRoot && allLeaves.length > 0) {
     const isOnWorkbench = pathname === '/' || pathname === '/new' || pathname.startsWith('/s/');
-    const focusedLeaf = findLeaf(wbRoot, wbFocusId);
-    const focusedRef = focusedLeaf ? getActiveTab(focusedLeaf).session : null;
-    active = isOnWorkbench && sameRef(focusedRef, ref);
-    if (!active) {
-      openInOtherPane = collectLeaves(wbRoot).some((l) => l.tabs.some((t) => sameRef(t.session, ref)));
+    const targetLeaf = resolveChatTargetLeaf(wbRoot, wbFocusId, wbLastChatId);
+    const targetRef = getActiveTab(targetLeaf).session;
+    active = isOnWorkbench && sameRef(targetRef, ref);
+    if (isOnWorkbench) {
+      const visibleIdx = allLeaves.findIndex((l) => sameRef(getActiveTab(l).session, ref));
+      if (!active && visibleIdx >= 0 && allLeaves[visibleIdx]!.id !== targetLeaf.id) {
+        openInOtherPane = true;
+      }
+      if (wbGroups && wbGroups.length > 1) {
+        const activeGrpHit = allLeaves.some((l) => l.tabs.some((t) => sameRef(t.session, ref)));
+        if (activeGrpHit) {
+          ownerGroupName = activeGroupName;
+          ownerIsActiveGroup = true;
+        } else {
+          const otherGrp = wbGroups.find(
+            (g) =>
+              g.id !== wbActiveGroupId &&
+              collectLeaves(g.root).some((l) => l.tabs.some((t) => sameRef(t.session, ref))),
+          );
+          if (otherGrp) ownerGroupName = otherGrp.name;
+        }
+      }
     }
   }
+
+  const commitInlineRename = () => {
+    const typed = renaming?.trim();
+    setRenaming(null);
+    if (typed && typed !== s.title) {
+      engine.updateSession(s.workerId, s.id, { title: typed }).catch(reportError);
+    }
+  };
+
+  const openInWorkbench = (opts?: {
+    split?: 'horizontal' | 'vertical';
+    targetPaneId?: string;
+    newTab?: boolean;
+    moveFromOtherPanes?: boolean;
+  }) => {
+    setCtxPos(null);
+    clearUnreadFor(s.workerId, s.id);
+    useWorkbench.getState().openSession(ref, opts);
+    if (pathname !== '/') void navigate({ to: '/' });
+    onSelect?.();
+  };
 
   const toggle = (patch: { pinned?: boolean; starred?: boolean; archived?: boolean }) => (e: React.MouseEvent) => {
     e.preventDefault(); e.stopPropagation();
     engine.updateSession(s.workerId, s.id, patch).catch(reportError);
   };
-  const tip = [s.title || '未命名会话', [label, s.preview].filter(Boolean).join(' · ')].filter(Boolean).join('\n');
+  const baseTip = [s.title || '未命名会话', [label, s.preview].filter(Boolean).join(' · ')].filter(Boolean).join('\n');
+  const tip = desktop
+    ? `${baseTip}\n(右键菜单 · 单击在当前面板打开 · ⌥单击新标签 · ⌘单击分屏 · 也可直接拖进顶部 Group)`
+    : baseTip;
   const previewText = s.preview?.replace(/\s+/g, ' ').trim();
   const detailed = density === 'detailed';
   return (
+    <>
     <Link
       to={desktop ? '/' : '/s/$workerId/$sessionId'}
       params={desktop ? undefined : { workerId: s.workerId, sessionId: s.id }}
-      draggable={desktop}
+      draggable={desktop && renaming === null}
       onDragStart={desktop ? (e) => encodeDragEvent(e, { kind: 'session', session: ref }) : undefined}
       onDragEnd={desktop ? clearDragEvent : undefined}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const menuW = 224;
+        const menuH = desktop ? 340 : 220;
+        const x = typeof window !== 'undefined' ? Math.min(e.clientX, Math.max(8, window.innerWidth - menuW - 8)) : e.clientX;
+        const y = typeof window !== 'undefined' ? Math.min(e.clientY, Math.max(8, window.innerHeight - menuH - 8)) : e.clientY;
+        setCtxPos({ x, y });
+      }}
       onClick={(e) => {
+        if (renaming !== null) {
+          e.preventDefault();
+          return;
+        }
         if (desktop) {
           e.preventDefault();
           clearUnreadFor(s.workerId, s.id);
-          const split = e.metaKey ? 'horizontal' : e.altKey ? 'vertical' : undefined;
-          useWorkbench.getState().openSession(ref, { split, replaceActive: e.shiftKey });
+          const split = e.metaKey ? (e.altKey ? 'vertical' : 'horizontal') : undefined;
+          const newTab = !e.metaKey && e.altKey;
+          useWorkbench.getState().openSession(ref, { split, newTab });
           if (pathname !== '/') void navigate({ to: '/' });
         }
         onSelect?.();
@@ -109,7 +202,7 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, onSele
       data-density={density}
       className={`group/row relative flex flex-col justify-center rounded-lg px-2 text-[14px] md:text-[13.5px] transition-colors ${
         detailed ? 'py-1.5' : 'h-10 md:h-8'
-      } ${active ? 'bg-active text-ink' : openInOtherPane ? 'bg-accent-soft/45 text-ink hover:bg-hover' : unread ? 'text-ink hover:bg-hover' : 'text-ink/85 hover:bg-hover'}`}
+      } ${active ? 'bg-active font-medium text-ink before:absolute before:inset-y-1.5 before:left-0 before:w-[2.5px] before:rounded-full before:bg-accent' : openInOtherPane ? 'bg-accent-soft/40 text-ink hover:bg-hover' : unread ? 'text-ink hover:bg-hover' : 'text-ink/85 hover:bg-hover'}`}
     >
       <div className="flex w-full items-center gap-2">
         {isChild && <span className="shrink-0 text-[11px] text-faint" aria-hidden="true">↳</span>}
@@ -124,7 +217,40 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, onSele
             {label}
           </span>
         )}
-        <span className={`min-w-0 flex-1 truncate ${unread ? 'font-semibold' : ''}`}>{s.title || '未命名会话'}</span>
+        {renaming !== null ? (
+          <input
+            autoFocus
+            value={renaming}
+            onChange={(e) => setRenaming(e.target.value)}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onBlur={commitInlineRename}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitInlineRename();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setRenaming(null);
+              }
+            }}
+            className="min-w-0 flex-1 rounded bg-elev px-1.5 py-0.5 text-[13px] text-ink outline-none ring-1 ring-accent"
+          />
+        ) : (
+          <span className={`min-w-0 flex-1 truncate ${unread ? 'font-semibold' : ''}`}>{s.title || '未命名会话'}</span>
+        )}
+        {ownerGroupName !== null && (
+          <span
+            className={`max-w-[68px] shrink-0 truncate rounded px-1 py-0.2 text-[9.5px] font-semibold group-hover/row:hidden ${
+              ownerIsActiveGroup ? 'bg-accent/15 text-accent' : 'bg-hover text-subtle'
+            }`}
+            title={`位于 ${ownerGroupName}`}
+          >
+            {ownerGroupName}
+          </span>
+        )}
         {s.promptCount > 0 && <span className="chip bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">待答 {s.promptCount}</span>}
         {unread && (
           <span
@@ -159,6 +285,187 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, onSele
         </div>
       )}
     </Link>
+    {ctxPos &&
+      typeof document !== 'undefined' &&
+      createPortal(
+        <div
+          ref={ctxMenuRef}
+          role="menu"
+          data-testid="sidebar-session-context-menu"
+          style={{ left: ctxPos.x, top: ctxPos.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+          className="fixed z-[90] w-56 rounded-xl border border-line bg-elev p-1 text-[12.5px] text-ink shadow-[0_10px_28px_rgba(0,0,0,0.18)]"
+        >
+          {desktop ? (
+            <>
+              <div className="px-2.5 py-1 text-[10.5px] font-medium text-faint">
+                当前 Group：{activeGroupName}
+              </div>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const targetLeaf = wbRoot ? resolveChatTargetLeaf(wbRoot, wbFocusId, wbLastChatId) : undefined;
+                  openInWorkbench({
+                    targetPaneId: targetLeaf?.id,
+                    moveFromOtherPanes: true,
+                  });
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+              >
+                <span>在当前面板打开</span>
+                <span className="text-[11px] text-faint">单击</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const targetLeaf = wbRoot ? resolveChatTargetLeaf(wbRoot, wbFocusId, wbLastChatId) : undefined;
+                  openInWorkbench({
+                    targetPaneId: targetLeaf?.id,
+                    newTab: true,
+                    moveFromOtherPanes: true,
+                  });
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+              >
+                <span>在新标签页打开</span>
+                <span className="text-[11px] text-faint">⌥单击</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => openInWorkbench({ split: 'horizontal' })}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+              >
+                <span>在右侧新建面板打开</span>
+                <span className="text-[11px] text-faint">⌘单击</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => openInWorkbench({ split: 'vertical' })}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+              >
+                <span>在下方新建面板打开</span>
+                <span className="text-[11px] text-faint">⌘⌥单击</span>
+              </button>
+
+              <div className="my-1 h-px bg-line" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setCtxPos(null);
+                  clearUnreadFor(s.workerId, s.id);
+                  useWorkbench.getState().openSessionInNewGroup(ref, { moveFromCurrent: false });
+                  if (pathname !== '/') void navigate({ to: '/' });
+                  onSelect?.();
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium text-accent hover:bg-hover"
+              >
+                <span>在新的 Group 打开</span>
+              </button>
+              {wbGroups &&
+                wbGroups
+                  .filter((g) => g.id !== wbActiveGroupId)
+                  .map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setCtxPos(null);
+                        clearUnreadFor(s.workerId, s.id);
+                        useWorkbench.getState().moveSessionToGroup(ref, g.id);
+                        if (pathname !== '/') void navigate({ to: '/' });
+                        onSelect?.();
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                    >
+                      <span className="truncate">放入 {g.name}</span>
+                    </button>
+                  ))}
+            </>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setCtxPos(null);
+                window.open(`/s/${encodeURIComponent(s.workerId)}/${encodeURIComponent(s.id)}`, '_blank', 'noopener');
+              }}
+              className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+            >
+              在新浏览器标签页打开
+            </button>
+          )}
+
+          <div className="my-1 h-px bg-line" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setCtxPos(null);
+              setRenaming(s.title ?? '');
+            }}
+            className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+          >
+            重命名会话…
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setCtxPos(null);
+              const url = buildSessionUrl({ saasUrl, workerId: s.workerId, sessionId: s.id });
+              void navigator.clipboard?.writeText(url);
+            }}
+            className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+          >
+            复制对话链接
+          </button>
+
+          <div className="my-1 h-px bg-line" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setCtxPos(null);
+              engine.updateSession(s.workerId, s.id, { pinned: !s.pinned }).catch(reportError);
+            }}
+            className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+          >
+            {s.pinned ? '取消置顶' : '置顶会话'}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setCtxPos(null);
+              engine.updateSession(s.workerId, s.id, { starred: !s.starred }).catch(reportError);
+            }}
+            className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+          >
+            {s.starred ? '取消星标' : '设为星标'}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setCtxPos(null);
+              engine.updateSession(s.workerId, s.id, { archived: !s.archived }).catch(reportError);
+            }}
+            className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+          >
+            {s.archived ? '取消归档' : '归档会话'}
+          </button>
+        </div>,
+        document.body,
+      )}
+    </>
   );
 }
 

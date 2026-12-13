@@ -45,7 +45,7 @@
       "expo-video"
     ],
     "extra": {
-      "saasUrl": "http://localhost:8790"
+      "saasUrl": "https://nopear.dev"
     }
   }
 }

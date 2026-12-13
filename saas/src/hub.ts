@@ -339,14 +339,16 @@ export class WorkerHub {
     let clients: ClientAuthz[] = [];
     let e2e = false;
     let autoCompact: AutoCompactSettings = DEFAULT_AUTO_COMPACT;
+    let apiProviders: Awaited<ReturnType<SaasStore['settings']['getApiProviders']>> = [];
     if (w.userId) {
       clients = (await this.store.clients.list(w.userId)).map((c) => ({ clientPub: c.clientPub, label: c.label, sig: c.sig }));
       const st = await this.store.settings.get(w.userId);
       e2e = st.e2e;
       autoCompact = st.autoCompact;
+      apiProviders = await this.store.settings.getApiProviders(w.userId);
     }
     this.send(conn, w.userId
-      ? { t: 'authz', claimed: true, userId: w.userId, clients, e2e, autoCompact }
+      ? { t: 'authz', claimed: true, userId: w.userId, clients, e2e, autoCompact, apiProviders }
       : { t: 'authz', claimed: false, clients: [], e2e: false });
   }
 

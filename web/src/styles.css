@@ -92,9 +92,11 @@ button, a, select, input, textarea, [role="button"] { touch-action: manipulation
 .no-scrollbar { scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
 
-/* Electron borderless macOS window drag regions: ONLY `.app-drag` moves the window, tabs/controls are `.app-no-drag`. */
+/* Electron borderless macOS window drag regions: ONLY `.app-drag` moves the window, tabs/controls are `.app-no-drag`.
+   While an HTML5 workbench drag is active, disable `-webkit-app-region: drag` so tab bars accept drops everywhere! */
 .app-drag { -webkit-app-region: drag; }
 .app-no-drag { -webkit-app-region: no-drag; }
+body.workbench-dragging .app-drag { -webkit-app-region: no-drag !important; }
 
 @utility safe-top { padding-top: env(safe-area-inset-top); }
 @utility safe-bottom { padding-bottom: env(safe-area-inset-bottom); }

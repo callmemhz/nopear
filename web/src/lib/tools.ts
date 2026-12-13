@@ -13,6 +13,11 @@ export function toolSummary(name: string, input: unknown): string {
     case 'grep': case 'find': return clip([str(i.pattern), path].filter(Boolean).join(' · '));
     case 'ask_user_question': return `${Array.isArray(i.questions) ? i.questions.length : 0} 个问题`;
     case 'subagent': return clip([str(i.agent), str(i.task) || str(i.goal)].filter(Boolean).join(' · '));
+    case 'browser': {
+      const act = str(i.action);
+      const target = str(i.url) || str(i.ref) || str(i.selector) || str(i.key);
+      return clip([act, target].filter(Boolean).join(' · '));
+    }
     default: {
       const first = Object.values(i).find((v) => typeof v === 'string') as string | undefined;
       return first ? clip(first.replace(/\s+/g, ' ')) : '';

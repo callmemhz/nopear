@@ -2,8 +2,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { AccessRequest, AccessRequestStatus, AccountSettings, AllowlistRole, Card, CardState, MemoryDoc, MemoryScope, Project, SessionIndexEntry, SessionStatus } from '@nopear/protocol';
-import { DEFAULT_AUTO_COMPACT, normalizeAutoCompact } from '@nopear/protocol';
+import type {
+  AccessRequest, AccessRequestStatus, AccountApiProviderSecret, AccountApiProviderView,
+  AccountSettings, AllowlistRole, Card, CardState, MemoryDoc, MemoryScope, Project, SessionIndexEntry, SessionStatus,
+} from '@nopear/protocol';
+import { DEFAULT_AUTO_COMPACT, normalizeAutoCompact, toApiProviderView } from '@nopear/protocol';
 import type { AllowlistRow, ApiTokenRow, ClientRow, InstallCodeRow, RegisterWithCodeResult, SaasStore, UserRow, WorkerRow } from './store';
 
 type Row = Record<string, unknown>;
@@ -80,6 +83,10 @@ ALTER TABLE projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE settings ADD COLUMN cross_machine_spawn INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE session_index ADD COLUMN parent_session_id TEXT;
 ALTER TABLE session_index ADD COLUMN parent_worker_id TEXT;
+`,
+  // 8: account-level NoPear API model providers & keys (pushed to claimed workers via authz; masked in /api/settings).
+  `
+ALTER TABLE settings ADD COLUMN api_providers_json TEXT NOT NULL DEFAULT '[]';
 `,
 ];
 /** Target schema version = number of migrations applied. */
@@ -656,7 +663,15 @@ export class SqliteSaasStore implements SaasStore {
 
   settings = {
     get: async (userId: string): Promise<AccountSettings> => {
-      const r = this.one('SELECT e2e, auto_compact_enabled, auto_compact_threshold_tokens, auto_compact_keep_recent_tokens, cross_machine_spawn FROM settings WHERE user_id = ?', userId);
+      const r = this.one(
+        'SELECT e2e, auto_compact_enabled, auto_compact_threshold_tokens, auto_compact_keep_recent_tokens, cross_machine_spawn, api_providers_json FROM settings WHERE user_id = ?',
+        userId,
+      );
+      let secrets: AccountApiProviderSecret[] = [];
+      if (r && typeof r.api_providers_json === 'string' && r.api_providers_json) {
+        try { secrets = JSON.parse(r.api_providers_json) as AccountApiProviderSecret[]; } catch { secrets = []; }
+      }
+      const views = Array.isArray(secrets) ? secrets.map(toApiProviderView) : [];
       return {
         e2e: r ? Number(r.e2e) !== 0 : false,
         crossMachineSpawn: r ? Number(r.cross_machine_spawn) !== 0 : false,
@@ -667,6 +682,7 @@ export class SqliteSaasStore implements SaasStore {
             keepRecentTokens: Number(r.auto_compact_keep_recent_tokens),
           })
           : { ...DEFAULT_AUTO_COMPACT },
+        ...(views.length > 0 ? { apiProviders: views } : {}),
       };
     },
     put: async (userId: string, s: AccountSettings): Promise<AccountSettings> => {
@@ -679,7 +695,26 @@ export class SqliteSaasStore implements SaasStore {
         + 'auto_compact_keep_recent_tokens = excluded.auto_compact_keep_recent_tokens, cross_machine_spawn = excluded.cross_machine_spawn',
         userId, s.e2e ? 1 : 0, a.enabled ? 1 : 0, a.thresholdTokens, a.keepRecentTokens, cms ? 1 : 0,
       );
-      return { e2e: s.e2e, crossMachineSpawn: cms, autoCompact: a };
+      return this.settings.get(userId);
+    },
+    getApiProviders: async (userId: string): Promise<AccountApiProviderSecret[]> => {
+      const r = this.one('SELECT api_providers_json FROM settings WHERE user_id = ?', userId);
+      if (!r || typeof r.api_providers_json !== 'string' || !r.api_providers_json) return [];
+      try {
+        const parsed = JSON.parse(r.api_providers_json);
+        return Array.isArray(parsed) ? (parsed as AccountApiProviderSecret[]) : [];
+      } catch {
+        return [];
+      }
+    },
+    putApiProviders: async (userId: string, list: AccountApiProviderSecret[]): Promise<AccountApiProviderView[]> => {
+      const json = JSON.stringify(list);
+      this.run(
+        'INSERT INTO settings (user_id, api_providers_json) VALUES (?, ?) '
+        + 'ON CONFLICT(user_id) DO UPDATE SET api_providers_json = excluded.api_providers_json',
+        userId, json,
+      );
+      return list.map(toApiProviderView);
     },
   };
 

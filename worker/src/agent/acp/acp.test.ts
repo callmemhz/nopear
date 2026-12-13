@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -9,8 +10,8 @@ import { BlobStore } from '../blobs';
 import { MetaStore } from '../meta-store';
 import { formatHandoffContext } from './flavors';
 import { AcpSessionHost } from './host';
-import { createAcpToolTracker, handleAcpUpdate, mapPermissionToPrompt } from './mapping';
-import { LocalMcpBridge } from './mcp-bridge';
+import { createAcpToolTracker, handleAcpUpdate, mapPermissionToPrompt, shouldAutoApprovePermission } from './mapping';
+import { LocalMcpBridge, matchesToolFilter } from './mcp-bridge';
 
 function makeFakeAcpScript(dir: string, name: string, tag: string): string {
   const path = join(dir, name);
@@ -131,7 +132,7 @@ describe('ACP mapping & handoff helpers', () => {
     ]);
   });
 
-  it('maps ACP permission request into nopear Prompt with option lookup', () => {
+  it('maps ACP permission request into nopear Prompt with option lookup and synthetic session-allow', () => {
     const mapped = mapPermissionToPrompt('s1', {
       toolCall: { title: 'rm -rf /tmp/foo', kind: 'execute', rawInput: { command: 'rm -rf /tmp/foo' } },
       options: [
@@ -141,9 +142,37 @@ describe('ACP mapping & handoff helpers', () => {
     });
     assert.equal(mapped.prompt.sessionId, 's1');
     assert.equal(mapped.prompt.questions.length, 1);
-    assert.equal(mapped.prompt.questions[0]!.options.length, 2);
+    assert.equal(mapped.prompt.questions[0]!.options.length, 3);
     assert.equal(mapped.optionByLabel.get('Allow'), 'allow');
     assert.equal(mapped.optionByLabel.get('Deny'), 'deny');
+    assert.equal(mapped.sessionAllowLabel, '始终允许 execute');
+    assert.equal(mapped.sessionAllowKind, 'execute');
+    assert.equal(mapped.optionByLabel.get('始终允许 execute'), 'allow');
+  });
+
+  it('auto-approves read/search/execute in plan mode, read-only in autoEdits, and respects sessionAllowedKinds', () => {
+    const opts = [
+      { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+    ];
+    // plan mode: read/search/fetch/think/execute auto-approved; edit/delete/switch_mode still prompt
+    assert.equal(shouldAutoApprovePermission('plan', { toolCall: { kind: 'read' }, options: opts })?.optionId, 'allow');
+    assert.equal(shouldAutoApprovePermission('plan', { toolCall: { kind: 'search' }, options: opts })?.optionId, 'allow');
+    assert.equal(shouldAutoApprovePermission('plan', { toolCall: { kind: 'execute' }, options: opts })?.optionId, 'allow');
+    assert.equal(shouldAutoApprovePermission('plan', { toolCall: { kind: 'edit' }, options: opts }), undefined);
+    assert.equal(shouldAutoApprovePermission('plan', { toolCall: { kind: 'delete' }, options: opts }), undefined);
+    assert.equal(shouldAutoApprovePermission('plan', { toolCall: { kind: 'switch_mode' }, options: opts }), undefined);
+
+    // autoEdits mode: read-only auto-approved; execute still prompts
+    assert.equal(shouldAutoApprovePermission('autoEdits', { toolCall: { kind: 'read' }, options: opts })?.optionId, 'allow');
+    assert.equal(shouldAutoApprovePermission('autoEdits', { toolCall: { kind: 'execute' }, options: opts }), undefined);
+
+    // ask mode: prompts by default, auto-approves once kind is in sessionAllowedKinds
+    assert.equal(shouldAutoApprovePermission('ask', { toolCall: { kind: 'execute' }, options: opts }), undefined);
+    assert.equal(
+      shouldAutoApprovePermission('ask', { toolCall: { kind: 'execute' }, options: opts }, new Set(['execute']))?.optionId,
+      'allow',
+    );
   });
 
   it('formats full history and delta handoff contexts', () => {
@@ -329,6 +358,134 @@ describe('LocalMcpBridge', () => {
       assert.deepEqual(calls, [{ name: 'session_list', args: { limit: 5 }, sessionId: 'cli_test_123' }]);
     } finally {
       await bridge.close();
+    }
+  });
+
+  it('proxies remote HTTP MCP servers with includeTools/excludeTools filtering (JSON and SSE)', async () => {
+    assert.equal(matchesToolFilter('verno_write_doc_markdown', { excludeTools: ['*agent*', '*bot*'] }), true);
+    assert.equal(matchesToolFilter('verno_create_agent', { excludeTools: ['*agent*', '*bot*'] }), false);
+    assert.equal(matchesToolFilter('verno_create_doc', { includeTools: ['verno_*_doc*'], excludeTools: ['verno_delete_*'] }), true);
+    assert.equal(matchesToolFilter('verno_delete_doc', { includeTools: ['verno_*_doc*'], excludeTools: ['verno_delete_*'] }), false);
+
+    let sseMode = false;
+    let lastAuth = '';
+    let lastSessionId = '';
+    const upstream = createServer((req, res) => {
+      lastAuth = String(req.headers.authorization ?? '');
+      lastSessionId = String(req.headers['mcp-session-id'] ?? '');
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const rpc = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id: number; method: string; params?: { name?: string } };
+        if (rpc.method === 'initialize') {
+          res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'up-sid-42' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} } } }));
+          return;
+        }
+        if (rpc.method === 'tools/list') {
+          const payload = {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              tools: [
+                { name: 'verno_create_doc', description: 'create doc' },
+                { name: 'verno_create_agent', description: 'create agent' },
+                { name: 'verno_list_bots', description: 'list bots' },
+                { name: 'verno_write_doc_markdown', description: 'write markdown' },
+              ],
+            },
+          };
+          if (sseMode) {
+            res.writeHead(200, { 'content-type': 'text/event-stream', 'mcp-session-id': 'up-sid-42' });
+            res.end(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
+          } else {
+            res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'up-sid-42' });
+            res.end(JSON.stringify(payload));
+          }
+          return;
+        }
+        if (rpc.method === 'tools/call') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: `called:${rpc.params?.name}` }] } }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', () => resolve()));
+    const upAddr = upstream.address() as { port: number };
+    const bridge = new LocalMcpBridge();
+    await bridge.start();
+    try {
+      const spec = bridge.registerProxy({
+        name: 'listy',
+        url: `http://127.0.0.1:${upAddr.port}/api/mcp`,
+        headers: { Authorization: 'Bearer upstream-secret' },
+        excludeTools: ['*agent*', '*bot*'],
+      });
+      const authHeader = spec.headers?.[0]?.value ?? '';
+
+      // Initialize preserves mcp-session-id and injects upstream Authorization
+      const initRes = await fetch(spec.url!, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: authHeader },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+      });
+      assert.equal(initRes.status, 200);
+      assert.equal(initRes.headers.get('mcp-session-id'), 'up-sid-42');
+      assert.equal(lastAuth, 'Bearer upstream-secret');
+
+      // JSON tools/list filters excluded tools and forwards mcp-session-id
+      const listJsonRes = await fetch(spec.url!, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: authHeader, 'mcp-session-id': 'up-sid-42' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      });
+      assert.equal(lastSessionId, 'up-sid-42');
+      const listJson = (await listJsonRes.json()) as { result: { tools: Array<{ name: string }> } };
+      assert.deepEqual(
+        listJson.result.tools.map((t) => t.name),
+        ['verno_create_doc', 'verno_write_doc_markdown'],
+      );
+
+      // SSE tools/list also filters excluded tools
+      sseMode = true;
+      const listSseRes = await fetch(spec.url!, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: authHeader, 'mcp-session-id': 'up-sid-42' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
+      });
+      const sseText = await listSseRes.text();
+      const dataLine = sseText.split('\n').find((l) => l.startsWith('data:'));
+      assert.ok(dataLine);
+      const sseJson = JSON.parse(dataLine!.slice(5).trim()) as { result: { tools: Array<{ name: string }> } };
+      assert.deepEqual(
+        sseJson.result.tools.map((t) => t.name),
+        ['verno_create_doc', 'verno_write_doc_markdown'],
+      );
+
+      // Allowed tools/call passes through
+      const okCall = await fetch(spec.url!, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: authHeader },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'verno_write_doc_markdown', arguments: {} } }),
+      });
+      const okJson = (await okCall.json()) as { result: { content: Array<{ text: string }> } };
+      assert.equal(okJson.result.content[0]!.text, 'called:verno_write_doc_markdown');
+
+      // Excluded tools/call is blocked locally
+      const blockedCall = await fetch(spec.url!, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: authHeader },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'verno_create_agent', arguments: {} } }),
+      });
+      const blockedJson = (await blockedCall.json()) as { error: { code: number; message: string } };
+      assert.equal(blockedJson.error.code, -32602);
+    } finally {
+      await bridge.close();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
   });
 });

@@ -36,7 +36,8 @@ function DesktopRuntimeSync() {
   const unreadMap = useUnreadMap();
   const autoBootedRef = useRef(false);
 
-  // 1) Auto-start & auto-claim built-in local worker once authenticated
+  // 1) Auto-start & auto-claim built-in local worker once authenticated (and always sync saasUrl into supervisor
+  //    so if an external worker exits later, periodicHealthCheck knows the saasUrl to respawn it immediately!)
   useEffect(() => {
     const bridge = getDesktopBridge();
     if (!bridge || !token || syncing || autoBootedRef.current) return;
@@ -44,9 +45,10 @@ function DesktopRuntimeSync() {
     void (async () => {
       try {
         const st = await bridge.localWorker.getState();
-        if (st.status === 'running' || st.status === 'externalRunning' || !st.autoStartEnabled) return;
+        if (!st.autoStartEnabled) return;
         let installCode: string | undefined;
-        if (!st.localWorkerId || !engine.store.getState().machines[st.localWorkerId]) {
+        const alreadyRunning = st.status === 'running' || st.status === 'externalRunning';
+        if (!alreadyRunning && (!st.localWorkerId || !engine.store.getState().machines[st.localWorkerId])) {
           try {
             const minted = await engine.createInstallCode('本机 Mac');
             installCode = minted.code;
@@ -150,12 +152,19 @@ function DesktopRuntimeSync() {
           wb.openSession({ workerId: cmd.workerId, sessionId: cmd.sessionId }, { split: cmd.split });
           void navigate({ to: '/' });
           break;
+        case 'open-browser':
+          wb.openBrowser(cmd.url ?? 'about:blank', { split: cmd.split ?? 'horizontal', reuseExisting: true });
+          void navigate({ to: '/' });
+          break;
         case 'deep-link': {
           const p = cmd.parsed;
           if (p.kind === 'auth') {
             void engine.completeLogin(p.token).then(() => navigate({ to: '/' }), reportError);
           } else if (p.kind === 'claim') {
             void navigate({ to: '/claim', search: { w: p.workerId, t: p.token } });
+          } else if (p.kind === 'session') {
+            wb.openSession({ workerId: p.workerId, sessionId: p.sessionId });
+            void navigate({ to: '/' });
           }
           break;
         }

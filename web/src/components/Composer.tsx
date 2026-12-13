@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { parseBtw, sessionKey, type Attachment } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { attachmentBytes } from '../lib/compress';
@@ -66,13 +66,21 @@ export function AttachmentChips({ items, onRemove }: { items: Attachment[]; onRe
 
 /** Bottom input card: queued messages (QueueList), auto-growing textarea, attachments (📎 / paste / drop), `toolbar`
  *  (model pickers), send / stop. While running: Enter / ➤ = 发送（排队）, ⌘/Ctrl+Enter / 「插队发送」 = steer. */
-export function Composer({ workerId, sessionId, running, disabled, header, toolbar }: {
-  workerId: string; sessionId: string; running: boolean; disabled?: boolean; header?: ReactNode; toolbar?: ReactNode;
+export function Composer({ workerId, sessionId, running, disabled, dimmed, textareaRef, header, toolbar }: {
+  workerId: string;
+  sessionId: string;
+  running: boolean;
+  disabled?: boolean;
+  dimmed?: boolean;
+  textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  header?: ReactNode;
+  toolbar?: ReactNode;
 }) {
   const key = sessionKey(workerId, sessionId);
   const draft = useEngine((s) => s.drafts[key] ?? '');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const ta = useRef<HTMLTextAreaElement>(null);
+  const internalTa = useRef<HTMLTextAreaElement>(null);
+  const ta = textareaRef ?? internalTa;
   const attach = usePasteAttachments({
     current: attachments,
     onAdd: (a) => setAttachments((prev) => [...prev, ...a]),
@@ -114,9 +122,15 @@ export function Composer({ workerId, sessionId, running, disabled, header, toolb
     <div className="px-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-1 md:px-4 md:pb-4">
       <QueueList workerId={workerId} sessionId={sessionId} />
       <div data-testid="attach-drop" data-dragging={attach.dragging} {...attach.dropProps}
-        className={`mx-auto max-w-[720px] rounded-2xl border border-line bg-elev shadow-[0_2px_12px_rgba(31,30,29,0.05)] transition-colors focus-within:border-line-strong ${attach.dragging ? 'ring-2 ring-accent/40' : ''}`}>
+        className={`mx-auto max-w-[720px] rounded-2xl border transition-colors focus-within:border-line-strong ${
+          dimmed
+            ? 'border-line/50 bg-transparent shadow-none'
+            : 'border-line bg-elev shadow-[0_2px_12px_rgba(31,30,29,0.05)]'
+        } ${attach.dragging ? 'ring-2 ring-accent/40' : ''}`}>
         {header && (
-          <div className="flex items-center gap-2 rounded-t-2xl border-b border-line/60 bg-hover/40 px-3 py-1.5 text-[11.5px] text-subtle md:px-3.5">
+          <div className={`flex items-center gap-2 rounded-t-2xl border-b px-3 py-1.5 text-[11.5px] text-subtle md:px-3.5 ${
+            dimmed ? 'border-line/30 bg-transparent' : 'border-line/60 bg-hover/40'
+          }`}>
             {header}
           </div>
         )}

@@ -7,7 +7,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Router
 import { emptyTimeline } from '@nopear/core';
 import type { Message, Session } from '@nopear/protocol';
 import { engine } from '../engine';
-import { SessionPage } from './session';
+import { SessionPage, SessionView } from './session';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 window.scrollTo = () => {};
@@ -92,14 +92,21 @@ describe('SessionPage', () => {
     expect(q('[role="tablist"]')).toBeNull();
   });
 
-  it('更多 menu holds pin / star / archive / fork', async () => {
+  it('更多 menu holds copy link / pin / star / archive / fork', async () => {
     const spy = vi.spyOn(engine, 'updateSession').mockResolvedValue();
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    engine.store.setState({ saasUrl: 'https://nopear.dev' });
     await mount(session());
     await act(async () => { q('button[aria-label="更多"]')!.click(); });
     const item = (label: string) => Array.from(el.querySelectorAll('[role="menuitem"]')).find((b) => b.textContent === label) as HTMLElement;
+    expect(item('复制对话链接')).toBeTruthy();
     expect(item('分叉')).toBeTruthy();
     expect(item('机器记忆')).toBeTruthy();
     expect(el.textContent).toContain('/src/app');
+    await act(async () => { item('复制对话链接').click(); });
+    expect(writeText).toHaveBeenCalledWith('https://nopear.dev/s/w1/s1');
+    expect(item('已复制对话链接')).toBeTruthy();
     await act(async () => { item('星标').click(); });
     expect(spy).toHaveBeenCalledWith('w1', 's1', { starred: true });
   });
@@ -119,5 +126,40 @@ describe('SessionPage', () => {
     expect(q('[role="combobox"][title="思考强度"]')).not.toBeNull();
     await act(async () => { q('button[aria-label="中断"]')!.click(); });
     expect(interrupt).toHaveBeenCalledWith('w1', 's1');
+  });
+
+  it('floats & fades composer to near-invisible in unfocused embedded split panes so messages fill full height', async () => {
+    const s = session();
+    engine.store.setState({
+      machines: { w1: { workerId: 'w1', label: 'box', workerPub: '', online: true, lastSeenAt: null, version: '3.1.0' } },
+      machineConn: {},
+      projects: { p1: { id: 'p1', name: 'Alpha', description: '', paths: {}, createdAt: T, updatedAt: T } },
+      sessions: { w1: { s1: s } },
+      timelines: { 'w1/s1': { ...emptyTimeline(), session: s, messages: [msg('u1', 'user', [{ type: 'text', text: 'hello' }])], cursor: 'c1' } },
+    });
+    el = document.createElement('div');
+    document.body.appendChild(el);
+    root = createRoot(el);
+    const qc = new QueryClient();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <SessionView workerId="w1" sessionId="s1" embedded dimComposer />
+        </QueryClientProvider>,
+      );
+    });
+    const dock = q('[data-testid="composer-dock"]')!;
+    expect(dock.dataset.dimmed).toBe('true');
+    expect(dock.className).toContain('pointer-events-none');
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <SessionView workerId="w1" sessionId="s1" embedded dimComposer={false} />
+        </QueryClientProvider>,
+      );
+    });
+    expect(q('[data-testid="composer-dock"]')!.dataset.dimmed).toBe('false');
+    expect(q('[data-testid="composer-dock"]')!.className).toContain('pointer-events-auto');
   });
 });

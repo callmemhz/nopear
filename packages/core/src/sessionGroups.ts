@@ -172,3 +172,22 @@ export function pickProjectSessionDefaults(
   }
   return null;
 }
+
+/**
+ * Canonical shareable / debuggable web URL for a session (`https://<host>/s/<workerId>/<sessionId>`).
+ * Prefers explicit `http(s)` `saasUrl` (essential inside Electron `nopear-app://app` and Mobile),
+ * falls back to browser `windowOrigin` when `saasUrl` is relative `''`, and defaults to `https://nopear.dev`.
+ */
+export function buildSessionUrl(opts: {
+  saasUrl?: string;
+  windowOrigin?: string;
+  workerId: string;
+  sessionId: string;
+}): string {
+  const pickHttpOrigin = (raw?: string): string | null => {
+    const trimmed = (raw ?? '').trim().replace(/\/+$/, '');
+    return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+  };
+  const base = pickHttpOrigin(opts.saasUrl) ?? pickHttpOrigin(opts.windowOrigin) ?? 'https://nopear.dev';
+  return `${base}/s/${encodeURIComponent(opts.workerId)}/${encodeURIComponent(opts.sessionId)}`;
+}

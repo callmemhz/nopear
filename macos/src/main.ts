@@ -14,6 +14,7 @@ import {
 } from 'electron';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
+import { DesktopBrowserBridge } from './browser-bridge';
 import { parseNoPearDeepLink, readBootstrapSeed } from './deeplink';
 import { LocalWorkerSupervisor } from './local-worker';
 import type { DesktopMenuCommand, TrayStatusPayload } from './preload';
@@ -100,7 +101,14 @@ function setSleepBlocker(enabled: boolean): void {
 
 const localWorker = new LocalWorkerSupervisor({
   devRepoRoot: resolveDevRepoRoot(),
+  defaultSaasUrl: seed.defaultSaasUrl,
   onPreventSleepChange: setSleepBlocker,
+});
+
+const browserBridge = new DesktopBrowserBridge({
+  requestOpenBrowserPane: (url) => {
+    sendCommand({ type: 'open-browser', url, split: 'horizontal' });
+  },
 });
 
 function sendCommand(cmd: DesktopMenuCommand): void {
@@ -267,6 +275,11 @@ function installAppMenu(): void {
           label: '在当前组新建标签页',
           accelerator: 'CmdOrCtrl+T',
           click: () => sendCommand({ type: 'new-tab' }),
+        },
+        {
+          label: '打开内置浏览器分屏',
+          accelerator: 'CmdOrCtrl+Shift+B',
+          click: () => sendCommand({ type: 'open-browser', url: 'http://localhost:5173', split: 'horizontal' }),
         },
         {
           label: '在新分屏开启新会话',
@@ -467,7 +480,16 @@ function createMainWindow(): void {
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
+      webviewTag: true,
     },
+  });
+
+  // Security: strip any preload / Node access from embedded `<webview>` guest pages!
+  win.webContents.on('will-attach-webview', (_event, webPreferences) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
   });
 
   mainWindow = win;
@@ -572,6 +594,13 @@ ipcMain.handle('nopear:worker:set-preventsleep', (_ev, enabled: boolean) =>
   localWorker.setPreventSleep(Boolean(enabled)),
 );
 
+ipcMain.handle('nopear:browser:screenshot', (_ev, webContentsId?: number) =>
+  browserBridge.captureActiveWebviewPng(typeof webContentsId === 'number' ? webContentsId : undefined),
+);
+ipcMain.handle('nopear:browser:logs', (_ev, webContentsId?: number) =>
+  browserBridge.getLogsForWebview(typeof webContentsId === 'number' ? webContentsId : undefined),
+);
+
 localWorker.onChange((state) => {
   rebuildTrayAndDock();
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -588,6 +617,19 @@ app.on('open-url', (event, url) => {
   dispatchDeepLink(url);
 });
 
+app.on('web-contents-created', (_ev, contents) => {
+  if (contents.getType() === 'webview') {
+    browserBridge.registerWebview(contents);
+    // Allow OAuth/Target=_blank links inside embedded browser to navigate in-place rather than spawning loose windows
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) {
+        void contents.loadURL(url);
+      }
+      return { action: 'deny' };
+    });
+  }
+});
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -602,6 +644,7 @@ if (!gotLock) {
     app.setAsDefaultProtocolClient('nopear');
     registerCustomProtocol();
     installAppMenu();
+    void browserBridge.start();
 
     tray = new Tray(createTrayTemplateImage());
     tray.setToolTip('NoPear');
@@ -618,6 +661,7 @@ if (!gotLock) {
 app.on('before-quit', () => {
   isQuitting = true;
   setSleepBlocker(false);
+  browserBridge.stop();
   localWorker.shutdownOnAppQuit();
 });
 

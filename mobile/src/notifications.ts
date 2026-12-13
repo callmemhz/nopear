@@ -1,14 +1,56 @@
-// Local notifications (local only, no APNs). Engine notices → OS notifications; tap → open session.
+// Local notifications (local only, no APNs) + unread session state shared with DrawerContent.
 import * as Notifications from 'expo-notifications';
 import { router } from 'expo-router';
+import { useStore } from 'zustand';
+import { createStore } from 'zustand/vanilla';
 import { sessionKey } from '@nopear/protocol';
 import type { EngineNotice } from '@nopear/core';
 import { engine } from './engine';
+import { platform } from './platform';
+
+const UNREAD_KEY = 'nopear.unread.v1';
+export interface UnreadEntry {
+  kind: EngineNotice['kind'];
+  at: number;
+}
+
+export const unreadStore = createStore<{ unread: Record<string, UnreadEntry> }>(() => ({ unread: {} }));
+
+function persistUnread(next: Record<string, UnreadEntry>) {
+  void platform.storage.set(UNREAD_KEY, JSON.stringify(next)).catch(() => {});
+}
+
+export function useUnreadMap(): Record<string, UnreadEntry> {
+  return useStore(unreadStore, (s) => s.unread);
+}
+
+export function markSessionUnread(workerId: string, sessionId: string, kind: EngineNotice['kind']) {
+  const key = sessionKey(workerId, sessionId);
+  const next = { ...unreadStore.getState().unread, [key]: { kind, at: Date.now() } };
+  unreadStore.setState({ unread: next });
+  persistUnread(next);
+}
+
+export function markSessionRead(workerId: string, sessionId: string) {
+  const key = sessionKey(workerId, sessionId);
+  const cur = unreadStore.getState().unread;
+  if (!cur[key]) return;
+  const next = { ...cur };
+  delete next[key];
+  unreadStore.setState({ unread: next });
+  persistUnread(next);
+}
+
+export function clearAllUnread() {
+  unreadStore.setState({ unread: {} });
+  persistUnread({});
+}
 
 let activeKey: string | null = null;
-/** The session currently on screen never triggers a notification. */
+/** The session currently on screen never triggers a notification and is marked read. */
 export function setActiveSession(workerId: string | null, sessionId: string | null) {
   activeKey = workerId && sessionId ? sessionKey(workerId, sessionId) : null;
+  if (workerId && sessionId) markSessionRead(workerId, sessionId);
 }
 /** Clear the active session only if it is still this one (a newer focused screen may own it). */
 export function clearActiveSession(workerId: string, sessionId: string) {
@@ -31,6 +73,16 @@ let started = false;
 export function startNotifications(): () => void {
   if (started) return () => {};
   started = true;
+  void platform.storage.get(UNREAD_KEY).then((raw) => {
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        unreadStore.setState({ unread: parsed as Record<string, UnreadEntry> });
+      }
+    } catch { /* ignore */ }
+  }).catch(() => {});
+
   Notifications.setNotificationHandler({
     handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false }),
   });
@@ -40,6 +92,7 @@ export function startNotifications(): () => void {
 
   const offNotice = engine.onNotice((n) => {
     if (n.sessionId && activeKey === sessionKey(n.workerId, n.sessionId)) return;
+    if (n.sessionId) markSessionUnread(n.workerId, n.sessionId, n.kind);
     const url = noticeTarget(n);
     void Notifications.scheduleNotificationAsync({
       content: { title: TITLES[n.kind], body: n.title, data: url ? { url } : {} },

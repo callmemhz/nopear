@@ -272,6 +272,24 @@ test('settings', async () => {
     { enabled: true, thresholdTokens: 500_000, keepRecentTokens: 20_000 });
   assert.equal((await collab.getSettings(u)).e2e, true);
   assert.equal((await collab.setSettings(u, { autoCompact: { enabled: false } })).autoCompact.enabled, false);
+  // Account API providers: masks keys in AccountSettings, preserves existing key when apiKey is omitted, pushes authz
+  hub.authz = [];
+  const withOr = await collab.setSettings(u, {
+    apiProviders: [{ id: 'openrouter', apiKey: 'sk-or-v1-secret9876' }],
+  });
+  assert.equal(withOr.apiProviders?.length, 1);
+  assert.equal(withOr.apiProviders?.[0]?.hasKey, true);
+  assert.equal(withOr.apiProviders?.[0]?.keyHint.includes('9876'), true);
+  assert.equal((withOr.apiProviders?.[0] as unknown as { apiKey?: string })?.apiKey, undefined);
+  assert.deepEqual(hub.authz.sort(), ['w_a', 'w_b']);
+  const secrets = await collab['store'].settings.getApiProviders(u);
+  assert.equal(secrets[0]?.apiKey, 'sk-or-v1-secret9876');
+  // Updating models without sending apiKey preserves secret
+  const updatedModels = await collab.setSettings(u, {
+    apiProviders: [{ id: 'openrouter', models: [{ id: 'openai/gpt-4.1', name: 'GPT-4.1' }] }],
+  });
+  assert.equal(updatedModels.apiProviders?.[0]?.hasKey, true);
+  assert.equal((await collab['store'].settings.getApiProviders(u))[0]?.apiKey, 'sk-or-v1-secret9876');
   await assert.rejects(collab.setSettings(u, { autoCompact: { thresholdTokens: 'big' as unknown as number } }), /thresholdTokens/);
   await assert.rejects(collab.setSettings(u, { autoCompact: null as unknown as object }), /autoCompact/);
 });

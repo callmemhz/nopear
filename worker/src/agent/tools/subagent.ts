@@ -16,6 +16,7 @@ import { normalizeImageBlocks } from '../image-normalize';
 import { resolveModel, type LlmContentPart, type LlmMessage, type ModelRuntime, type RegisteredModel } from '../models';
 import type { EventBus, RunStatus, StepStatus } from '../tasks';
 import { writeNativeTranscript } from '../transcript';
+import { createBrowserTool } from './browser';
 import { createCoreCodingTools } from './builtin';
 import { defineTool, type ToolDefinition } from './types';
 
@@ -142,6 +143,7 @@ export class SubagentCoordinator {
   constructor(
     private readonly opts: {
       sessionId: string;
+      nopearHome?: string;
       agentDir?: string;
       getSessionFile: () => string;
       getCwd: () => string;
@@ -1118,7 +1120,7 @@ export class SubagentCoordinator {
     const model = this.pickSubagentModel(cfg.modelOverride ?? profile?.model);
     const thinking = this.opts.getThinking();
 
-    const tools = createCoreCodingTools(cwd);
+    const tools = [...createCoreCodingTools(cwd), createBrowserTool({ nopearHome: this.opts.nopearHome })];
     const toolByName = new Map(tools.map((t) => [t.name, t]));
     const llmTools = tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
     const roleSection = profile

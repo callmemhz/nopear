@@ -202,7 +202,7 @@ export interface QueueItem {
   createdAt: string;
 }
 
-export interface ModelInfo { id: string; name: string; reasoning: boolean }
+export interface ModelInfo { id: string; name: string; reasoning: boolean; group?: string }
 export interface RuntimeInfo {
   id: AgentRuntime;
   name: string;
@@ -296,7 +296,191 @@ export function normalizeAutoCompact(v: Partial<AutoCompactSettings> | null | un
     keepRecentTokens: num(v?.keepRecentTokens, DEFAULT_AUTO_COMPACT.keepRecentTokens, AUTO_COMPACT_KEEP_MIN, AUTO_COMPACT_KEEP_MAX),
   };
 }
-export interface AccountSettings { e2e: boolean; autoCompact: AutoCompactSettings; crossMachineSpawn?: boolean }   // e2e / crossMachineSpawn 默认 false
+export type ApiProviderProtocol = 'anthropic-messages' | 'openai-completions' | 'openai-responses';
+export interface ApiProviderModelConfig {
+  id: string;
+  name?: string;
+  reasoning?: boolean;
+  input?: Array<'text' | 'image'>;
+  contextWindow?: number;
+  maxTokens?: number;
+}
+/** Stored on SaaS per user account and pushed to the user's claimed workers via `authz` (never returned raw to clients). */
+export interface AccountApiProviderSecret {
+  id: string;
+  name: string;
+  api: ApiProviderProtocol;
+  baseUrl: string;
+  apiKey: string;
+  enabled: boolean;
+  models: ApiProviderModelConfig[];
+}
+/** Client-visible masked representation inside `AccountSettings.apiProviders`. */
+export interface AccountApiProviderView {
+  id: string;
+  name: string;
+  api: ApiProviderProtocol;
+  baseUrl: string;
+  hasKey: boolean;
+  keyHint: string;
+  enabled: boolean;
+  models: ApiProviderModelConfig[];
+}
+/** PATCH mutation payload for one provider in `PATCH /api/settings { apiProviders }`. */
+export interface AccountApiProviderPatch {
+  id: string;
+  name?: string;
+  api?: ApiProviderProtocol;
+  baseUrl?: string;
+  /** Omitted = keep existing secret key; '' = clear key; non-empty = set new secret key. */
+  apiKey?: string;
+  enabled?: boolean;
+  models?: ApiProviderModelConfig[];
+  remove?: boolean;
+}
+export interface ApiProviderPreset {
+  id: string;
+  name: string;
+  api: ApiProviderProtocol;
+  baseUrl: string;
+  placeholder: string;
+  hint: string;
+  defaultModels: ApiProviderModelConfig[];
+}
+export const BUILTIN_API_PROVIDER_PRESETS: readonly ApiProviderPreset[] = [
+  {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    api: 'openai-completions',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    placeholder: 'sk-or-v1-...',
+    hint: '配置后自动解锁 OpenRouter 全部免费模型（openrouter-free/*）及下方已选付费模型',
+    defaultModels: [
+      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', reasoning: true, input: ['text', 'image'] },
+      { id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro', reasoning: true, input: ['text', 'image'] },
+      { id: 'openai/gpt-4.1', name: 'GPT-4.1', reasoning: false, input: ['text', 'image'] },
+      { id: 'deepseek/deepseek-chat-v3-0324', name: 'DeepSeek V3', reasoning: false, input: ['text'] },
+      { id: 'deepseek/deepseek-r1', name: 'DeepSeek R1', reasoning: true, input: ['text'] },
+    ],
+  },
+  {
+    id: 'anthropic',
+    name: 'Anthropic',
+    api: 'anthropic-messages',
+    baseUrl: 'https://api.anthropic.com',
+    placeholder: 'sk-ant-...',
+    hint: 'Anthropic 官方 API 或兼容 Messages 协议网关',
+    defaultModels: [
+      { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', reasoning: true, input: ['text', 'image'] },
+      { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', reasoning: true, input: ['text', 'image'] },
+      { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', reasoning: true, input: ['text', 'image'] },
+    ],
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    api: 'openai-completions',
+    baseUrl: 'https://api.openai.com/v1',
+    placeholder: 'sk-proj-...',
+    hint: 'OpenAI 官方 API 或兼容 Chat Completions 协议网关',
+    defaultModels: [
+      { id: 'gpt-4.1', name: 'GPT-4.1', reasoning: false, input: ['text', 'image'] },
+      { id: 'o4-mini', name: 'o4-mini', reasoning: true, input: ['text', 'image'] },
+      { id: 'gpt-4.1-mini', name: 'GPT-4.1 Mini', reasoning: false, input: ['text', 'image'] },
+    ],
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    api: 'openai-completions',
+    baseUrl: 'https://api.deepseek.com',
+    placeholder: 'sk-...',
+    hint: 'DeepSeek 官方 API',
+    defaultModels: [
+      { id: 'deepseek-chat', name: 'DeepSeek V3 (Chat)', reasoning: false, input: ['text'] },
+      { id: 'deepseek-reasoner', name: 'DeepSeek R1 (Reasoner)', reasoning: true, input: ['text'] },
+    ],
+  },
+];
+
+export function maskApiKey(raw: string | undefined): string {
+  const k = (raw ?? '').trim();
+  if (!k) return '';
+  if (k.length <= 8) return `••••${k.slice(-2)}`;
+  const prefix = k.slice(0, Math.min(6, Math.max(3, k.indexOf('-', 3) > 0 ? k.indexOf('-', 3) + 1 : 5)));
+  return `${prefix}••••${k.slice(-4)}`;
+}
+
+export function toApiProviderView(p: AccountApiProviderSecret): AccountApiProviderView {
+  const hasKey = Boolean(p.apiKey && p.apiKey.trim());
+  return {
+    id: p.id,
+    name: p.name,
+    api: p.api,
+    baseUrl: p.baseUrl,
+    hasKey,
+    keyHint: hasKey ? maskApiKey(p.apiKey) : '',
+    enabled: p.enabled,
+    models: p.models,
+  };
+}
+
+export function applyApiProviderPatches(
+  current: readonly AccountApiProviderSecret[],
+  patches: readonly AccountApiProviderPatch[],
+): AccountApiProviderSecret[] {
+  const byId = new Map<string, AccountApiProviderSecret>();
+  for (const item of current) byId.set(item.id, { ...item, models: [...item.models] });
+
+  for (const patch of patches) {
+    const id = (patch.id ?? '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+    if (!id || id.length > 64) throw new Error('provider id must be 1–64 chars of [a-z0-9._-]');
+    if (patch.remove) {
+      byId.delete(id);
+      continue;
+    }
+    const preset = BUILTIN_API_PROVIDER_PRESETS.find((x) => x.id === id);
+    const prev = byId.get(id);
+    const api: ApiProviderProtocol =
+      patch.api ?? prev?.api ?? preset?.api ?? 'openai-completions';
+    if (api !== 'anthropic-messages' && api !== 'openai-completions' && api !== 'openai-responses') {
+      throw new Error(`invalid provider api: ${String(api)}`);
+    }
+    const baseUrl = (patch.baseUrl ?? prev?.baseUrl ?? preset?.baseUrl ?? '').trim().replace(/\/+$/, '');
+    if (!/^https?:\/\/.+/i.test(baseUrl)) {
+      throw new Error(`provider ${id}: baseUrl must start with http:// or https://`);
+    }
+    const name = (patch.name ?? prev?.name ?? preset?.name ?? id).trim().slice(0, 80) || id;
+    const apiKey = patch.apiKey !== undefined ? patch.apiKey.trim() : (prev?.apiKey ?? '');
+    const enabled = patch.enabled !== undefined ? Boolean(patch.enabled) : (prev?.enabled ?? true);
+    const rawModels = patch.models !== undefined ? patch.models : (prev?.models ?? preset?.defaultModels ?? []);
+    const seenModels = new Set<string>();
+    const models: ApiProviderModelConfig[] = [];
+    for (const m of rawModels) {
+      const mid = (m?.id ?? '').trim();
+      if (!mid || seenModels.has(mid)) continue;
+      seenModels.add(mid);
+      models.push({
+        id: mid,
+        ...(m.name?.trim() ? { name: m.name.trim() } : {}),
+        ...(m.reasoning !== undefined ? { reasoning: Boolean(m.reasoning) } : {}),
+        ...(Array.isArray(m.input) && m.input.length > 0 ? { input: m.input } : {}),
+        ...(typeof m.contextWindow === 'number' && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
+        ...(typeof m.maxTokens === 'number' && m.maxTokens > 0 ? { maxTokens: m.maxTokens } : {}),
+      });
+    }
+    byId.set(id, { id, name, api, baseUrl, apiKey, enabled, models });
+  }
+  return [...byId.values()];
+}
+
+export interface AccountSettings {
+  e2e: boolean;
+  autoCompact: AutoCompactSettings;
+  crossMachineSpawn?: boolean;
+  /** Account-level NoPear API providers & masked key hints (shared across all machines of this account). */
+  apiProviders?: AccountApiProviderView[];
+}   // e2e / crossMachineSpawn 默认 false
 export type ToolErrorCode = 'bad_request' | 'forbidden' | 'not_found' | 'too_large' | 'e2e_enabled' | 'machine_offline' | 'saas_unreachable' | 'timeout' | 'internal';
 export interface ApiTokenInfo { id: string; label: string; createdAt: string; lastUsedAt: string | null }
 export interface InstallCodeResult { code: string; command: string; expiresAt: string }
@@ -324,9 +508,11 @@ export type ToolName =
   | 'project_list' | 'project_get' | 'project_create' | 'project_update'
   | 'card_list' | 'card_create' | 'card_update' | 'card_move'
   | 'memory_get' | 'memory_update' | 'machine_list'
-  | 'session_list' | 'session_history' | 'session_start' | 'session_tag';
+  | 'session_list' | 'session_history' | 'session_start' | 'session_send' | 'session_stop' | 'session_wait' | 'session_tag';
 /** Tools that need SaaS to read/write worker session data; unavailable while E2E is on. */
-export const SESSION_CLASS_TOOLS: readonly ToolName[] = ['session_history', 'session_start', 'session_tag'];
+export const SESSION_CLASS_TOOLS: readonly ToolName[] = [
+  'session_history', 'session_start', 'session_send', 'session_stop', 'session_wait', 'session_tag',
+];
 export interface JsonObjectSchema {
   type: 'object'; properties: Record<string, JsonSchema>; required?: readonly string[]; additionalProperties?: false; description?: string;
 }
@@ -349,13 +535,13 @@ export const TOOL_CATALOG: readonly ToolDef[] = [
   { name: 'project_get', description: '项目详情 + 项目记忆全文 + 各状态卡片计数', parameters: obj({ projectId: str() }, ['projectId']) },
   {
     name: 'project_create',
-    description: '新建项目；path 记为调用方机器的路径（调用方机器为 null 时给 path → bad_request）',
-    parameters: obj({ name: str(), description: str(), path: str(PATH_DESC) }, ['name']),
+    description: '新建项目；path 记为 workerId（缺省为调用方机器）的路径（两者皆空时给 path → bad_request）',
+    parameters: obj({ name: str(), description: str(), path: str(PATH_DESC), workerId: str('path 所属机器 ID（MCP 外部调用传 path 时必填）') }, ['name']),
   },
   {
     name: 'project_update',
-    description: '修改项目；path 只改调用方机器那一项（调用方机器为 null 时给 path → bad_request）',
-    parameters: obj({ projectId: str(), name: str(), description: str(), path: str(PATH_DESC) }, ['projectId']),
+    description: '修改项目；path 只改 workerId（缺省为调用方机器）那一项（两者皆空时给 path → bad_request）',
+    parameters: obj({ projectId: str(), name: str(), description: str(), path: str(PATH_DESC), workerId: str('path 所属机器 ID（MCP 外部调用传 path 时必填）') }, ['projectId']),
   },
   {
     name: 'card_list',
@@ -410,9 +596,31 @@ export const TOOL_CATALOG: readonly ToolDef[] = [
     name: 'session_start',
     description: '在指定机器上派生新会话（代理 sessions.create）；默认继承当前会话的 runtime/model；跨机器派活需在账号设置中开启「跨机器派生会话」；返回 {sessionId}；E2E 开启时不可用',
     parameters: obj({
-      workerId: str(), prompt: str(), projectId: str(), cwd: str(),
+      workerId: str(), prompt: str(), title: str(), projectId: str(), cwd: str(),
       runtime: { type: 'string', enum: AGENT_RUNTIMES }, model: str(),
+      approvalMode: { type: 'string', enum: APPROVAL_MODES },
     }, ['workerId', 'prompt']),
+  },
+  {
+    name: 'session_send',
+    description: '向已有会话追加消息或打回修改（代理 messages.send）；会话运行中时按 delivery（默认 followUp）入队，空闲时直接开启下一轮；返回 {queued}；E2E 开启时不可用',
+    parameters: obj({
+      workerId: str(), sessionId: str(), prompt: str(),
+      delivery: { type: 'string', enum: ['followUp', 'steer'] },
+    }, ['workerId', 'sessionId', 'prompt']),
+  },
+  {
+    name: 'session_stop',
+    description: '中断指定机器上正在运行的会话（代理 sessions.interrupt；已空闲时幂等返回 stopped:false）；E2E 开启时不可用',
+    parameters: obj({ workerId: str(), sessionId: str() }, ['workerId', 'sessionId']),
+  },
+  {
+    name: 'session_wait',
+    description: '等待会话当前回合结束（idle/error 或出现待答提问），最长等待 timeoutMs（默认 15000，上限 25000），返回最新状态与最近消息摘要；E2E 开启时不可用',
+    parameters: obj({
+      workerId: str(), sessionId: str(),
+      timeoutMs: { type: 'integer', minimum: 100, maximum: 25000 },
+    }, ['workerId', 'sessionId']),
   },
   {
     name: 'session_tag',
@@ -542,6 +750,21 @@ export interface RpcCatalog {
   'memory.get': { args: Empty; result: { files: MemoryFile[] } };
   'memory.put': { args: { scope: MemoryScope; content: string }; result: { file: MemoryFile } };
   'models.syncOpenRouter': { args: Empty; result: { count: number; models: ModelInfo[] } };
+  'models.getProviders': {
+    args: Empty;
+    result: {
+      accountProviders: AccountApiProviderView[];
+      localCandidates: AccountApiProviderView[];
+    };
+  };
+  'models.putProviders': {
+    args: { patches: AccountApiProviderPatch[]; importLocalIds?: string[] };
+    result: { accountProviders: AccountApiProviderView[]; exportedSecrets?: AccountApiProviderSecret[] };
+  };
+  'models.probeChannel': {
+    args: { baseUrl: string; apiKey?: string; providerId?: string };
+    result: { models: string[] };
+  };
   'usage.get': { args: { refresh?: boolean }; result: WorkerUsageResult };
 }
 export type RpcOp = keyof RpcCatalog;
@@ -685,7 +908,15 @@ export type WorkerToSaas =
   | { t: 'ping' }
   | { t: 'pong' };
 export type SaasToWorker =
-  | { t: 'authz'; claimed: boolean; userId?: string; clients: ClientAuthz[]; e2e: boolean; autoCompact?: AutoCompactSettings }
+  | {
+      t: 'authz';
+      claimed: boolean;
+      userId?: string;
+      clients: ClientAuthz[];
+      e2e: boolean;
+      autoCompact?: AutoCompactSettings;
+      apiProviders?: AccountApiProviderSecret[];
+    }
   | { t: 'rpc'; id: string; clientPub: string; payload: string; plain?: true }
   | { t: 'watch'; id: string; clientPub: string; payload: string; plain?: true }
   | { t: 'watch.cancel'; id: string }

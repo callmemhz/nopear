@@ -2,16 +2,26 @@
 // Replaces @earendil-works/pi-ai & ModelRuntime with zero black-box dependencies while remaining 100% compatible
 // with existing ~/.nopear/agent/models.json, auth.json, OpenRouter Free sync, and environment API keys.
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import type { ModelInfo, ThinkingLevel } from '@nopear/protocol';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import {
+  applyApiProviderPatches,
+  BUILTIN_API_PROVIDER_PRESETS,
+  toApiProviderView,
+  type AccountApiProviderPatch,
+  type AccountApiProviderSecret,
+  type AccountApiProviderView,
+  type ModelInfo,
+  type ThinkingLevel,
+} from '@nopear/protocol';
 import type { WorkerConfig } from '../config';
 import { maybeRegisterFaux } from './faux';
 
-export type ModelApiKind = 'anthropic-messages' | 'openai-completions' | 'custom';
+export type ModelApiKind = 'anthropic-messages' | 'openai-completions' | 'openai-responses' | 'custom';
 
 export interface RegisteredModel {
   provider: string;
+  providerName?: string;
   id: string;
   name: string;
   api: ModelApiKind;
@@ -193,12 +203,15 @@ function extractAuthKeys(raw: unknown): Record<string, string> {
 
 export class ModelRuntime {
   private fileModels: RegisteredModel[] = [];
+  private accountProviders: AccountApiProviderSecret[] = [];
+  private localCandidateSecrets: AccountApiProviderSecret[] = [];
   private readonly customDrivers = new Map<string, CustomProviderDriver>();
 
   constructor(
     private readonly opts: {
       authPaths: string[];
       modelsPaths: string[];
+      accountProvidersPath?: string;
       env?: NodeJS.ProcessEnv;
     },
   ) {}
@@ -211,13 +224,85 @@ export class ModelRuntime {
   }): Promise<ModelRuntime> {
     const authPaths = [...new Set([opts.agentDir ? join(opts.agentDir, 'auth.json') : '', opts.authPath].filter(Boolean))];
     const modelsPaths = [...new Set([opts.agentDir ? join(opts.agentDir, 'models.json') : '', opts.modelsPath].filter(Boolean))];
-    const rt = new ModelRuntime({ authPaths, modelsPaths, env: opts.env });
+    const accountProvidersPath = opts.agentDir ? join(opts.agentDir, 'account-providers.json') : undefined;
+    const rt = new ModelRuntime({ authPaths, modelsPaths, accountProvidersPath, env: opts.env });
+    if (accountProvidersPath && existsSync(accountProvidersPath)) {
+      const cached = await readJsonSafe<AccountApiProviderSecret[]>(accountProvidersPath);
+      if (Array.isArray(cached)) rt.accountProviders = cached;
+    }
     await rt.refresh();
     return rt;
   }
 
   registerNativeProvider(driver: CustomProviderDriver): void {
     this.customDrivers.set(driver.provider, driver);
+  }
+
+  getAccountProvidersSecrets(): AccountApiProviderSecret[] {
+    return this.accountProviders.map((p) => ({ ...p, models: [...p.models] }));
+  }
+
+  getAccountProvidersView(): AccountApiProviderView[] {
+    return this.accountProviders.map(toApiProviderView);
+  }
+
+  getLocalCandidatesView(): AccountApiProviderView[] {
+    const existingAccountWithKey = new Set(
+      this.accountProviders.filter((p) => p.apiKey.trim()).map((p) => p.id),
+    );
+    return this.localCandidateSecrets
+      .filter((p) => !existingAccountWithKey.has(p.id))
+      .map(toApiProviderView);
+  }
+
+  async setAccountProviders(providers: AccountApiProviderSecret[] | undefined): Promise<void> {
+    this.accountProviders = Array.isArray(providers)
+      ? providers.map((p) => ({ ...p, models: Array.isArray(p.models) ? [...p.models] : [] }))
+      : [];
+    await this.persistAccountProvidersCache();
+    await this.refresh();
+  }
+
+  async patchAccountProviders(
+    patches: readonly AccountApiProviderPatch[],
+    importLocalIds?: readonly string[],
+  ): Promise<{ accountProviders: AccountApiProviderView[]; exportedSecrets: AccountApiProviderSecret[] }> {
+    const allPatches: AccountApiProviderPatch[] = [...patches];
+    if (importLocalIds && importLocalIds.length > 0) {
+      const wanted = new Set(importLocalIds.map((x) => x.trim().toLowerCase()));
+      for (const loc of this.localCandidateSecrets) {
+        if (!wanted.has(loc.id)) continue;
+        allPatches.unshift({
+          id: loc.id,
+          name: loc.name,
+          api: loc.api,
+          baseUrl: loc.baseUrl,
+          apiKey: loc.apiKey,
+          enabled: true,
+          models: loc.models,
+        });
+      }
+    }
+    this.accountProviders = applyApiProviderPatches(this.accountProviders, allPatches);
+    await this.persistAccountProvidersCache();
+    await this.refresh();
+    return {
+      accountProviders: this.getAccountProvidersView(),
+      exportedSecrets: this.getAccountProvidersSecrets(),
+    };
+  }
+
+  private async persistAccountProvidersCache(): Promise<void> {
+    const p = this.opts.accountProvidersPath;
+    if (!p) return;
+    try {
+      await mkdir(dirname(p), { recursive: true });
+      const tmp = `${p}.tmp`;
+      await writeFile(tmp, `${JSON.stringify(this.accountProviders, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      await rename(tmp, p);
+    } catch {
+      // Non-fatal cache write
+    }
   }
 
   async refresh(): Promise<void> {
@@ -237,23 +322,155 @@ export class ModelRuntime {
       }
     }
 
-    const loaded: RegisteredModel[] = [];
+    // Snapshot local credentialed candidates (excluding openrouter-free synthetic group; mapped to `openrouter` if env key exists)
+    const localDetected = new Map<string, AccountApiProviderSecret>();
+    const envOpenRouterKey =
+      env.OPENROUTER_API_KEY?.trim() ||
+      authMap['openrouter']?.trim() ||
+      authMap['openrouter-free']?.trim() ||
+      (() => {
+        const rawOr = mergedProviders['openrouter-free']?.apiKey?.trim() ?? '';
+        return rawOr && !isEnvVarPlaceholder(rawOr) ? rawOr : '';
+      })();
+    if (envOpenRouterKey) {
+      const orPreset = BUILTIN_API_PROVIDER_PRESETS.find((x) => x.id === 'openrouter')!;
+      localDetected.set('openrouter', {
+        id: 'openrouter',
+        name: orPreset.name,
+        api: orPreset.api,
+        baseUrl: orPreset.baseUrl,
+        apiKey: envOpenRouterKey,
+        enabled: true,
+        models: [...orPreset.defaultModels],
+      });
+    }
+
     for (const [providerId, pcfg] of Object.entries(mergedProviders)) {
-      if (!pcfg || typeof pcfg !== 'object') continue;
+      if (!pcfg || typeof pcfg !== 'object' || providerId === 'openrouter-free') continue;
       const api: ModelApiKind = pcfg.api === 'anthropic-messages' ? 'anthropic-messages' : 'openai-completions';
       const baseUrl = (pcfg.baseUrl ?? '').trim().replace(/\/+$/, '');
       if (!baseUrl) continue;
       const { apiKey, hasAuth } = resolveApiKey(pcfg.apiKey, providerId, authMap, env);
+      if (hasAuth && apiKey) {
+        const id = providerId.toLowerCase();
+        const preset = BUILTIN_API_PROVIDER_PRESETS.find((x) => x.id === id);
+        localDetected.set(id, {
+          id,
+          name: preset?.name ?? providerId,
+          api,
+          baseUrl,
+          apiKey,
+          enabled: true,
+          models: (pcfg.models ?? [])
+            .filter((m): m is NonNullable<typeof m> & { id: string } => Boolean(m?.id))
+            .map((m) => ({
+              id: m.id,
+              ...(m.name ? { name: m.name } : {}),
+              ...(m.reasoning !== undefined ? { reasoning: Boolean(m.reasoning) } : {}),
+              ...(m.input ? { input: m.input } : {}),
+              ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+              ...(m.maxTokens ? { maxTokens: m.maxTokens } : {}),
+            })),
+        });
+      }
+    }
+
+    for (const [pid, envKey] of [
+      ['anthropic', 'ANTHROPIC_API_KEY'],
+      ['openai', 'OPENAI_API_KEY'],
+      ['deepseek', 'DEEPSEEK_API_KEY'],
+    ] as const) {
+      if (localDetected.has(pid)) continue;
+      const k = env[envKey]?.trim() || authMap[pid]?.trim();
+      if (!k) continue;
+      const preset = BUILTIN_API_PROVIDER_PRESETS.find((x) => x.id === pid)!;
+      localDetected.set(pid, {
+        id: pid,
+        name: preset.name,
+        api: preset.api,
+        baseUrl: preset.baseUrl,
+        apiKey: k,
+        enabled: true,
+        models: [...preset.defaultModels],
+      });
+    }
+    this.localCandidateSecrets = [...localDetected.values()];
+
+    // Account-level providers take top precedence across all machines of the user's account!
+    const accountById = new Map<string, AccountApiProviderSecret>();
+    for (const ap of this.accountProviders) {
+      accountById.set(ap.id.toLowerCase(), ap);
+    }
+    const accountOpenRouter = accountById.get('openrouter');
+    const sharedOpenRouterKey =
+      (accountOpenRouter && accountOpenRouter.enabled && accountOpenRouter.apiKey.trim()) || envOpenRouterKey || '';
+
+    const loaded: RegisteredModel[] = [];
+    const seenModelKey = new Set<string>();
+    const pushLoaded = (m: RegisteredModel) => {
+      const k = `${m.provider}/${m.id}`;
+      if (seenModelKey.has(k)) return;
+      seenModelKey.add(k);
+      loaded.push(m);
+    };
+
+    // 1) Materialize enabled Account Providers first
+    for (const ap of this.accountProviders) {
+      if (!ap.enabled) continue;
+      const hasAuth = Boolean(ap.apiKey && ap.apiKey.trim());
+      const preset = BUILTIN_API_PROVIDER_PRESETS.find((x) => x.id === ap.id);
+      const effectiveModels = ap.models.length > 0 ? ap.models : (preset?.defaultModels ?? []);
+      for (const m of effectiveModels) {
+        if (!m?.id) continue;
+        pushLoaded({
+          provider: ap.id,
+          providerName: ap.name || ap.id,
+          id: m.id,
+          name: m.name?.trim() || m.id,
+          api: ap.api,
+          baseUrl: ap.baseUrl.replace(/\/+$/, ''),
+          apiKey: hasAuth ? ap.apiKey.trim() : undefined,
+          hasAuth,
+          reasoning: Boolean(m.reasoning),
+          input: Array.isArray(m.input) && m.input.length > 0 ? m.input : ['text'],
+          contextWindow: typeof m.contextWindow === 'number' && m.contextWindow > 0 ? m.contextWindow : 128_000,
+          maxTokens: typeof m.maxTokens === 'number' && m.maxTokens > 0 ? m.maxTokens : 16_384,
+        });
+      }
+    }
+
+    // 2) Load local models.json (inheriting account OpenRouter key for `openrouter-free` automatically!)
+    for (const [providerId, pcfg] of Object.entries(mergedProviders)) {
+      if (!pcfg || typeof pcfg !== 'object') continue;
+      const acctOverride = accountById.get(providerId.toLowerCase());
+      if (acctOverride && !acctOverride.enabled) continue;
+      const api: ModelApiKind =
+        acctOverride?.api ??
+        (pcfg.api === 'anthropic-messages'
+          ? 'anthropic-messages'
+          : pcfg.api === 'openai-responses'
+            ? 'openai-responses'
+            : 'openai-completions');
+      const baseUrl = (acctOverride?.baseUrl ?? pcfg.baseUrl ?? '').trim().replace(/\/+$/, '');
+      if (!baseUrl) continue;
+
+      let resolved = resolveApiKey(pcfg.apiKey, providerId, authMap, env);
+      if (acctOverride?.apiKey?.trim()) {
+        resolved = { apiKey: acctOverride.apiKey.trim(), hasAuth: true };
+      } else if (providerId === 'openrouter-free' && sharedOpenRouterKey) {
+        resolved = { apiKey: sharedOpenRouterKey, hasAuth: true };
+      }
+
       for (const m of pcfg.models ?? []) {
         if (!m?.id) continue;
-        loaded.push({
+        pushLoaded({
           provider: providerId,
           id: m.id,
           name: m.name?.trim() || m.id,
           api,
           baseUrl,
-          apiKey,
-          hasAuth,
+          apiKey: resolved.apiKey,
+          hasAuth: resolved.hasAuth,
           reasoning: Boolean(m.reasoning),
           input: Array.isArray(m.input) && m.input.length > 0 ? m.input : ['text'],
           contextWindow: typeof m.contextWindow === 'number' && m.contextWindow > 0 ? m.contextWindow : 128_000,
@@ -309,7 +526,7 @@ export class ModelRuntime {
       const key = env[b.envKey]?.trim() || authMap[b.provider]?.trim();
       if (!key) continue;
       for (const m of b.models) {
-        loaded.push({
+        pushLoaded({
           provider: b.provider,
           id: m.id,
           name: m.name,
@@ -374,13 +591,45 @@ export class ModelRuntime {
     }
     if (!model.apiKey) {
       return singleErrorStream(
-        `模型 ${model.provider}/${model.id} 尚未配置可用的 API Key（请在 ~/.nopear/agent/models.json、auth.json 或环境变量中配置密钥）`,
+        `模型 ${model.provider}/${model.id} 尚未配置可用的 API Key（请在「设置 → NoPear API 模型密钥」中配置，配置后自动跟随账号同步）`,
       );
     }
     if (model.api === 'anthropic-messages') {
       return streamAnthropicMessages(model, context, options);
     }
+    if (model.api === 'openai-responses') {
+      return streamOpenAiResponses(model, context, options);
+    }
     return streamOpenAiCompletions(model, context, options);
+  }
+
+  async probeChannelModels(args: { baseUrl: string; apiKey?: string; providerId?: string }): Promise<string[]> {
+    const cleanBase = (args.baseUrl ?? '').trim().replace(/\/+$/, '');
+    if (!/^https?:\/\/.+/i.test(cleanBase)) throw new Error('请先填写有效的渠道 Base URL（以 http:// 或 https:// 开头）');
+    let key = (args.apiKey ?? '').trim();
+    if (!key && args.providerId) {
+      const existing = this.accountProviders.find((p) => p.id === args.providerId);
+      if (existing?.apiKey) key = existing.apiKey.trim();
+    }
+    if (!key) throw new Error('请先填写渠道 API Key');
+    const url = /\/v\d+$/.test(cleanBase) ? `${cleanBase}/models` : `${cleanBase}/v1/models`;
+    const res = await fetch(url, {
+      headers: {
+        accept: 'application/json',
+        Authorization: `Bearer ${key}`,
+        'x-api-key': key,
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(formatHttpApiError(res.status, res.statusText, errText));
+    }
+    const json = (await res.json()) as { data?: Array<{ id?: unknown }> };
+    const ids = (Array.isArray(json?.data) ? json.data : [])
+      .map((m) => (typeof m?.id === 'string' ? m.id.trim() : ''))
+      .filter(Boolean);
+    return [...new Set(ids)].sort((a, b) => a.localeCompare(b));
   }
 
   async completeSimple(
@@ -477,6 +726,38 @@ function parseToolJsonSafe(raw: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+export function formatHttpApiError(status: number, statusText: string, errText: string): string {
+  const trimmed = errText.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        error?: { message?: unknown; metadata?: { raw?: unknown; provider_name?: unknown } } | string;
+        message?: unknown;
+      };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        return `HTTP ${status}: ${parsed.error.trim()}`;
+      }
+      if (parsed.error && typeof parsed.error === 'object') {
+        const rawMeta = typeof parsed.error.metadata?.raw === 'string' ? parsed.error.metadata.raw.trim() : '';
+        const providerName =
+          typeof parsed.error.metadata?.provider_name === 'string' ? parsed.error.metadata.provider_name.trim() : '';
+        const msg = typeof parsed.error.message === 'string' ? parsed.error.message.trim() : '';
+        if (rawMeta) {
+          const prefix = providerName ? `[${providerName}] ` : '';
+          return `HTTP ${status}: ${prefix}${rawMeta}`;
+        }
+        if (msg) return `HTTP ${status}: ${msg}`;
+      }
+      if (typeof parsed.message === 'string' && parsed.message.trim()) {
+        return `HTTP ${status}: ${parsed.message.trim()}`;
+      }
+    } catch {
+      // Fall through to plain text slice
+    }
+  }
+  return `HTTP ${status}: ${trimmed.slice(0, 500) || statusText}`;
 }
 
 // ---------------- Anthropic Messages Streaming Adapter ----------------
@@ -635,7 +916,7 @@ async function* streamAnthropicMessages(
 
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`HTTP ${res.status}: ${errText.slice(0, 500) || res.statusText}`);
+      throw new Error(formatHttpApiError(res.status, res.statusText, errText));
     }
 
     const blockSlotByRawIdx = new Map<number, number>();
@@ -889,7 +1170,7 @@ async function* streamOpenAiCompletions(
 
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`HTTP ${res.status}: ${errText.slice(0, 500) || res.statusText}`);
+      throw new Error(formatHttpApiError(res.status, res.statusText, errText));
     }
 
     let thinkingSlot: number | null = null;
@@ -998,6 +1279,281 @@ async function* streamOpenAiCompletions(
   }
 }
 
+// ---------------- OpenAI Responses (`/v1/responses`) Streaming Adapter (Codex / GPT Reverse-Proxy Native) ----------------
+
+function resolveOpenAiResponsesUrl(baseUrl: string): string {
+  if (baseUrl.endsWith('/responses')) return baseUrl;
+  if (/\/v\d+$/.test(baseUrl)) return `${baseUrl}/responses`;
+  return `${baseUrl}/v1/responses`;
+}
+
+function buildOpenAiResponsesPayload(
+  model: RegisteredModel,
+  context: LlmContext,
+  options?: LlmStreamOptions,
+): Record<string, unknown> {
+  const input: Array<Record<string, unknown>> = [];
+
+  for (const m of context.messages) {
+    if (m.role === 'user') {
+      if (typeof m.content === 'string') {
+        if (m.content) input.push({ role: 'user', content: m.content });
+      } else {
+        const parts: unknown[] = [];
+        for (const p of m.content) {
+          if (p.type === 'text' && p.text) parts.push({ type: 'input_text', text: p.text });
+          else if (p.type === 'image') {
+            parts.push({
+              type: 'input_image',
+              image_url: `data:${p.mimeType};base64,${p.data}`,
+            });
+          }
+        }
+        if (parts.length > 0) input.push({ role: 'user', content: parts });
+      }
+    } else if (m.role === 'assistant') {
+      const text = m.content
+        .filter((p): p is Extract<LlmContentPart, { type: 'text' }> => p.type === 'text')
+        .map((p) => p.text)
+        .join('');
+      if (text) {
+        input.push({
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text }],
+        });
+      }
+      for (const p of m.content) {
+        if (p.type === 'toolCall') {
+          input.push({
+            type: 'function_call',
+            call_id: p.id,
+            name: p.name,
+            arguments: JSON.stringify(p.arguments ?? {}),
+          });
+        }
+      }
+    } else if (m.role === 'toolResult') {
+      const text = m.content
+        .filter((p): p is Extract<LlmContentPart, { type: 'text' }> => p.type === 'text')
+        .map((p) => p.text)
+        .join('\n');
+      input.push({
+        type: 'function_call_output',
+        call_id: m.toolCallId,
+        output: text || (m.isError ? 'Tool failed' : 'OK'),
+      });
+    }
+  }
+
+  const body: Record<string, unknown> = {
+    model: model.id,
+    input,
+    stream: true,
+    max_output_tokens: options?.maxTokens ?? model.maxTokens ?? 16_384,
+  };
+
+  if (context.systemPrompt) {
+    body.instructions = context.systemPrompt;
+  }
+
+  if (context.tools && context.tools.length > 0) {
+    body.tools = context.tools.map((t) => ({
+      type: 'function',
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    }));
+  }
+
+  if (model.reasoning && options?.reasoning && options.reasoning !== 'off') {
+    const effort =
+      options.reasoning === 'minimal' || options.reasoning === 'low'
+        ? 'low'
+        : options.reasoning === 'medium'
+          ? 'medium'
+          : 'high';
+    body.reasoning = { effort, summary: 'auto' };
+  }
+
+  return body;
+}
+
+async function* streamOpenAiResponses(
+  model: RegisteredModel,
+  context: LlmContext,
+  options?: LlmStreamOptions,
+): AsyncGenerator<LlmStreamEvent> {
+  const output: LlmAssistantOutput = {
+    role: 'assistant',
+    content: [],
+    stopReason: 'stop',
+    provider: model.provider,
+    model: model.id,
+    usage: { input: 0, output: 0 },
+  };
+
+  try {
+    const url = resolveOpenAiResponsesUrl(model.baseUrl);
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      accept: 'text/event-stream',
+      Authorization: `Bearer ${model.apiKey!}`,
+      ...(model.headers ?? {}),
+    };
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(buildOpenAiResponsesPayload(model, context, options)),
+      signal: options?.signal,
+    });
+
+    if (!res.ok || !res.body) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(formatHttpApiError(res.status, res.statusText, errText));
+    }
+
+    let thinkingSlot: number | null = null;
+    let textSlot: number | null = null;
+    const fnByItemId = new Map<string, { slot: number; rawArgs: string; finalized: boolean }>();
+
+    for await (const sse of readSseEvents(res.body, options?.signal)) {
+      if (!sse.data || sse.data === '[DONE]') continue;
+      let ev: Record<string, any>;
+      try {
+        ev = JSON.parse(sse.data) as Record<string, any>;
+      } catch {
+        continue;
+      }
+
+      const evType = String(ev.type || sse.event || '');
+      if (evType === 'error' || evType === 'response.failed') {
+        const errObj = ev.error ?? ev.response?.error;
+        throw new Error(errObj?.message || JSON.stringify(errObj || ev));
+      }
+
+      if (evType === 'response.reasoning_summary_text.delta' || evType === 'response.reasoning_text.delta') {
+        const delta = typeof ev.delta === 'string' ? ev.delta : '';
+        if (delta) {
+          if (thinkingSlot === null) {
+            thinkingSlot = output.content.length;
+            output.content.push({ type: 'thinking', thinking: '' });
+          }
+          const part = output.content[thinkingSlot] as Extract<LlmContentPart, { type: 'thinking' }>;
+          part.thinking += delta;
+          yield { type: 'thinking_delta', contentIndex: thinkingSlot, delta, partial: output };
+        }
+      } else if (evType === 'response.output_text.delta') {
+        const delta = typeof ev.delta === 'string' ? ev.delta : '';
+        if (delta) {
+          if (textSlot === null) {
+            textSlot = output.content.length;
+            output.content.push({ type: 'text', text: '' });
+          }
+          const part = output.content[textSlot] as Extract<LlmContentPart, { type: 'text' }>;
+          part.text += delta;
+          yield { type: 'text_delta', contentIndex: textSlot, delta, partial: output };
+        }
+      } else if (evType === 'response.output_item.added' && ev.item?.type === 'function_call') {
+        const itemId = String(ev.item.id ?? ev.item.call_id ?? `fc_${fnByItemId.size}`);
+        const callId = String(ev.item.call_id ?? itemId);
+        const slot = output.content.length;
+        output.content.push({
+          type: 'toolCall',
+          id: callId,
+          name: String(ev.item.name ?? ''),
+          arguments: {},
+        });
+        fnByItemId.set(itemId, {
+          slot,
+          rawArgs: typeof ev.item.arguments === 'string' ? ev.item.arguments : '',
+          finalized: false,
+        });
+        yield { type: 'toolcall_start', contentIndex: slot, partial: output };
+      } else if (evType === 'response.function_call_arguments.delta') {
+        const itemId = String(ev.item_id ?? '');
+        const entry = fnByItemId.get(itemId);
+        if (entry && typeof ev.delta === 'string') {
+          entry.rawArgs += ev.delta;
+        }
+      } else if (evType === 'response.output_item.done' && ev.item?.type === 'function_call') {
+        const itemId = String(ev.item.id ?? ev.item.call_id ?? '');
+        let entry = fnByItemId.get(itemId);
+        if (!entry) {
+          const callId = String(ev.item.call_id ?? itemId ?? `fc_${fnByItemId.size}`);
+          const slot = output.content.length;
+          output.content.push({
+            type: 'toolCall',
+            id: callId,
+            name: String(ev.item.name ?? ''),
+            arguments: {},
+          });
+          entry = { slot, rawArgs: '', finalized: false };
+          fnByItemId.set(itemId || callId, entry);
+        }
+        if (!entry.finalized) {
+          const part = output.content[entry.slot] as Extract<LlmContentPart, { type: 'toolCall' }>;
+          if (ev.item.call_id) part.id = String(ev.item.call_id);
+          if (ev.item.name) part.name = String(ev.item.name);
+          const finalRaw = typeof ev.item.arguments === 'string' && ev.item.arguments ? ev.item.arguments : entry.rawArgs;
+          part.arguments = parseToolJsonSafe(finalRaw);
+          entry.finalized = true;
+          output.stopReason = 'toolUse';
+          yield { type: 'toolcall_end', contentIndex: entry.slot, toolCall: part, partial: output };
+        }
+      } else if (evType === 'response.completed' && ev.response) {
+        const u = ev.response.usage;
+        if (u && output.usage) {
+          output.usage.input = u.input_tokens ?? output.usage.input;
+          output.usage.output = u.output_tokens ?? output.usage.output;
+        }
+        // Fallback if text or tool calls arrived only in completed snapshot
+        if (Array.isArray(ev.response.output)) {
+          for (const item of ev.response.output) {
+            if (item?.type === 'message' && textSlot === null && Array.isArray(item.content)) {
+              const joined = item.content
+                .filter((c: any) => c?.type === 'output_text' && typeof c.text === 'string')
+                .map((c: any) => c.text)
+                .join('');
+              if (joined) {
+                textSlot = output.content.length;
+                output.content.push({ type: 'text', text: joined });
+                yield { type: 'text_delta', contentIndex: textSlot, delta: joined, partial: output };
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (textSlot !== null) {
+      const part = output.content[textSlot] as Extract<LlmContentPart, { type: 'text' }>;
+      yield { type: 'text_end', contentIndex: textSlot, content: part.text, partial: output };
+    }
+
+    for (const entry of fnByItemId.values()) {
+      if (!entry.finalized) {
+        const part = output.content[entry.slot] as Extract<LlmContentPart, { type: 'toolCall' }>;
+        part.arguments = parseToolJsonSafe(entry.rawArgs);
+        entry.finalized = true;
+        output.stopReason = 'toolUse';
+        yield { type: 'toolcall_end', contentIndex: entry.slot, toolCall: part, partial: output };
+      }
+    }
+
+    if (output.content.some((c) => c.type === 'toolCall')) {
+      output.stopReason = 'toolUse';
+    }
+    yield { type: 'done', message: output };
+  } catch (err) {
+    const aborted = Boolean(options?.signal?.aborted);
+    const reason = aborted ? 'aborted' : 'error';
+    const msg = err instanceof Error ? err.message : String(err);
+    yield { type: 'error', reason, error: { errorMessage: msg, stopReason: reason } };
+  }
+}
+
 // ---------------- Exported Helpers Matching Previous `models.ts` API ----------------
 
 export async function createModelRuntime(cfg: WorkerConfig): Promise<ModelRuntime> {
@@ -1018,11 +1574,18 @@ export async function listModels(rt: ModelRuntime): Promise<ModelInfo[]> {
     id: modelKey(m),
     name: m.name || m.id,
     reasoning: Boolean(m.reasoning),
+    ...(m.providerName ? { group: m.providerName } : {}),
   }));
 }
 
 export function resolveModel(rt: ModelRuntime, id: string): RegisteredModel | undefined {
+  if (!id) return undefined;
   const i = id.indexOf('/');
-  if (i <= 0 || i === id.length - 1) return undefined;
-  return rt.getModel(id.slice(0, i), id.slice(i + 1));
+  if (i > 0 && i < id.length - 1) {
+    const exact = rt.getModel(id.slice(0, i), id.slice(i + 1));
+    if (exact) return exact;
+    const bare = id.slice(i + 1);
+    return rt.getAvailableSnapshot().find((m) => m.hasAuth && m.id === bare);
+  }
+  return rt.getAvailableSnapshot().find((m) => m.hasAuth && m.id === id);
 }

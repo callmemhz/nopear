@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AllowlistRole } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
+import { ApiProvidersSection } from '../components/ApiProvidersSection';
 import { Icon, type IconName } from '../components/Icons';
 import { PageContainer, PageHeader } from '../components/PageHeader';
 import { QuickAdd } from '../components/QuickAdd';
@@ -334,6 +335,7 @@ export function SettingsPage() {
         <h1 className="hidden text-xl font-semibold tracking-tight md:block">设置</h1>
         <UsagePanel />
         <WorkspaceSection />
+        <ApiProvidersSection />
         <BrowserNotifications />
         <CrossMachineSpawnToggle />
         <E2eToggle />

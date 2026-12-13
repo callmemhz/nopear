@@ -51,10 +51,11 @@ export const RUNTIME_APPROVAL_OPTIONS: Partial<Record<AgentRuntime, readonly App
 export const PROVIDER_GROUP_LABEL: Record<string, string> = {
   'openrouter-free': 'OpenRouter Free',
   openrouter: 'OpenRouter',
-  anthropic: 'Anthropic',
-  openai: 'OpenAI',
+  anthropic: 'Claude / Anthropic',
+  openai: 'GPT / OpenAI',
   google: 'Google',
   deepseek: 'DeepSeek',
+  minimax: 'MiniMax',
   xai: 'xAI',
   groq: 'Groq',
 };
@@ -78,12 +79,12 @@ export function shortModelName(model: ModelInfo | string): string {
   return slash > 0 ? model.slice(slash + 1) : model;
 }
 
-/** Multi-token case-insensitive match against model name, full id, and provider label. */
+/** Multi-token case-insensitive match against model name, full id, and channel/provider label. */
 export function matchesModelQuery(m: ModelInfo, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   const provider = modelProviderOf(m.id);
-  const providerLabel = PROVIDER_GROUP_LABEL[provider] ?? provider;
+  const providerLabel = m.group || PROVIDER_GROUP_LABEL[provider] || provider;
   const hay = `${m.name} ${m.id} ${providerLabel}`.toLowerCase();
   const tokens = q.split(/\s+/).filter(Boolean);
   return tokens.every((tok) => hay.includes(tok));
@@ -94,17 +95,18 @@ export function groupModels(models: readonly ModelInfo[]): ModelGroup[] {
   const groups = new Map<string, ModelInfo[]>();
   for (const m of models) {
     const provider = modelProviderOf(m.id);
-    const arr = groups.get(provider);
+    const label = m.group || (provider ? (PROVIDER_GROUP_LABEL[provider] ?? provider) : '其他');
+    const arr = groups.get(label);
     if (arr) arr.push(m);
-    else groups.set(provider, [m]);
+    else groups.set(label, [m]);
   }
   if (groups.size === 1) {
-    const [provider, items] = [...groups.entries()][0]!;
-    const label = provider === 'openrouter-free' ? PROVIDER_GROUP_LABEL[provider]! : null;
-    return [{ group: label, items }];
+    const [label, items] = [...groups.entries()][0]!;
+    const hasExplicitGroup = items.some((m) => Boolean(m.group) || modelProviderOf(m.id) === 'openrouter-free');
+    return [{ group: hasExplicitGroup ? label : null, items }];
   }
-  return [...groups.entries()].map(([provider, items]) => ({
-    group: PROVIDER_GROUP_LABEL[provider] ?? (provider || '其他'),
+  return [...groups.entries()].map(([label, items]) => ({
+    group: label,
     items,
   }));
 }

@@ -25,6 +25,7 @@ export type DesktopMenuCommand =
   | { type: 'preset'; preset: 'single' | 'twoColumns' | 'twoRows' | 'grid2x2' }
   | { type: 'navigate'; path: string }
   | { type: 'open-session'; workerId: string; sessionId: string; split?: 'horizontal' | 'vertical' }
+  | { type: 'open-browser'; url?: string; split?: 'horizontal' | 'vertical' }
   | { type: 'deep-link'; parsed: unknown };
 
 const bootstrapSeed = ipcRenderer.sendSync('nopear:bootstrap-seed');
@@ -53,6 +54,15 @@ const desktopBridge = {
 
   windowZoom(): void {
     ipcRenderer.send('nopear:window-zoom');
+  },
+
+  browser: {
+    captureScreenshot(webContentsId?: number): Promise<{ dataUrl: string; title: string; url: string } | null> {
+      return ipcRenderer.invoke('nopear:browser:screenshot', webContentsId);
+    },
+    getConsoleLogs(webContentsId?: number): Promise<Array<{ level: string; message: string; source?: string; line?: number; ts: string }>> {
+      return ipcRenderer.invoke('nopear:browser:logs', webContentsId);
+    },
   },
 
   localWorker: {

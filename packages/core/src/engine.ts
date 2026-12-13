@@ -3,7 +3,7 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import {
   memoryKey, sessionKey,
-  type AccessRequest, type AccountSettings, type AdminMachine, type AdminOverview, type AdminUser, type AutoCompactSettings, type AllowlistEntry, type AllowlistRole, type ApiTokenInfo, type Attachment, type Card, type CardPatch, type InstallCodeResult, type Machine,
+  type AccessRequest, type AccountApiProviderPatch, type AccountApiProviderView, type AccountSettings, type AdminMachine, type AdminOverview, type AdminUser, type AutoCompactSettings, type AllowlistEntry, type AllowlistRole, type ApiTokenInfo, type Attachment, type Card, type CardPatch, type InstallCodeResult, type Machine,
   type MachineEvent, type MemoryDoc, type MemoryScope, type Message, type Project, type RpcArgs, type RpcOp, type RpcResult, type SaasEvent,
   type Session, type SessionEvent, type SessionIndexEntry, type TaskTranscriptRef, type User, type WatchArgs, type WorkerInfo, type WorkerUsageResult,
   SSE_PING_MS, SSE_STALL_MS,
@@ -91,6 +91,18 @@ export interface NoPearEngine {
   setCrossMachineSpawn(on: boolean): Promise<void>;
   /** Account auto-compaction; partial updates keep the fields that are not given. */
   setAutoCompact(patch: Partial<AutoCompactSettings>): Promise<AccountSettings>;
+  /** Account-level NoPear API model providers & keys (synced to SaaS + pushed to all online machines). */
+  saveApiProviders(patches: AccountApiProviderPatch[]): Promise<AccountSettings>;
+  /** Inspect account providers & any local machine keys eligible for one-click account import. */
+  inspectMachineProviders(workerId?: string): Promise<{
+    workerId: string | null;
+    accountProviders: AccountApiProviderView[];
+    localCandidates: AccountApiProviderView[];
+  }>;
+  /** Promote local machine keys (`worker/.env`, `models.json`, `auth.json`) into account-level settings. */
+  importLocalProvidersToAccount(workerId: string, providerIds: string[]): Promise<AccountSettings>;
+  /** Probe `<baseUrl>/v1/models` through an online worker to discover models bound to a channel token. */
+  probeChannelModels(args: { baseUrl: string; apiKey?: string; providerId?: string; workerId?: string }): Promise<string[]>;
   createApiToken(label: string): Promise<string>;
   listApiTokens(): Promise<ApiTokenInfo[]>;
   deleteApiToken(id: string): Promise<void>;
@@ -1167,6 +1179,102 @@ export function createNoPearEngine(opts: {
       const { settings } = await saas.patchSettings({ autoCompact: patch });
       applySettings(settings);
       return settings;
+    },
+    async saveApiProviders(patches) {
+      const { settings } = await saas.patchSettings({ apiProviders: patches });
+      const onlineIds = Object.values(get().machines)
+        .filter((m) => m.online && get().machineConn[m.workerId] !== 'offline')
+        .map((m) => m.workerId);
+      // Fan out via encrypted worker RPC as well so pre-redeploy SaaS instances still apply immediately across online machines!
+      let fallbackViews: AccountApiProviderView[] | undefined = settings.apiProviders;
+      if (onlineIds.length > 0 && settings.apiProviders === undefined) {
+        const results = await Promise.allSettled(
+          onlineIds.map((wid) => rpc(wid, 'models.putProviders', { patches })),
+        );
+        for (const r of results) {
+          if (r.status === 'fulfilled') {
+            fallbackViews = r.value.accountProviders;
+            break;
+          }
+        }
+      }
+      const merged: AccountSettings =
+        fallbackViews !== undefined && settings.apiProviders === undefined
+          ? { ...settings, ...(fallbackViews.length > 0 ? { apiProviders: fallbackViews } : {}) }
+          : settings;
+      applySettings(merged);
+      return merged;
+    },
+    async inspectMachineProviders(targetWorkerId) {
+      const onlineIds = Object.values(get().machines)
+        .filter((m) => m.online && get().machineConn[m.workerId] !== 'offline')
+        .map((m) => m.workerId);
+      const wid = targetWorkerId && onlineIds.includes(targetWorkerId) ? targetWorkerId : onlineIds[0] ?? null;
+      if (!wid) {
+        return {
+          workerId: null,
+          accountProviders: get().settings?.apiProviders ?? [],
+          localCandidates: [],
+        };
+      }
+      try {
+        const out = await rpc(wid, 'models.getProviders', {});
+        const cur = get().settings;
+        if (cur && out.accountProviders.length > 0 && JSON.stringify(cur.apiProviders ?? []) !== JSON.stringify(out.accountProviders)) {
+          applySettings({ ...cur, apiProviders: out.accountProviders });
+        }
+        return {
+          workerId: wid,
+          accountProviders: out.accountProviders.length > 0 ? out.accountProviders : (cur?.apiProviders ?? []),
+          localCandidates: out.localCandidates,
+        };
+      } catch {
+        return {
+          workerId: wid,
+          accountProviders: get().settings?.apiProviders ?? [],
+          localCandidates: [],
+        };
+      }
+    },
+    async importLocalProvidersToAccount(workerId, providerIds) {
+      const out = await rpc(workerId, 'models.putProviders', {
+        patches: [],
+        importLocalIds: providerIds,
+      });
+      const exported = out.exportedSecrets ?? [];
+      const patches: AccountApiProviderPatch[] = exported
+        .filter((p) => providerIds.includes(p.id))
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          api: p.api,
+          baseUrl: p.baseUrl,
+          apiKey: p.apiKey,
+          enabled: p.enabled,
+          models: p.models,
+        }));
+      if (patches.length === 0) {
+        const cur = get().settings;
+        if (cur) {
+          const next = { ...cur, ...(out.accountProviders.length > 0 ? { apiProviders: out.accountProviders } : {}) };
+          applySettings(next);
+          return next;
+        }
+      }
+      return engine.saveApiProviders(patches);
+    },
+    async probeChannelModels(args) {
+      const onlineIds = Object.values(get().machines)
+        .filter((m) => m.online && get().machineConn[m.workerId] !== 'offline')
+        .map((m) => m.workerId);
+      const wid = args.workerId && onlineIds.includes(args.workerId) ? args.workerId : onlineIds[0] ?? null;
+      if (!wid) throw new Error('当前没有在线机器可用于探测渠道模型');
+      const res = await rpc(wid, 'models.probeChannel', {
+        baseUrl: args.baseUrl,
+        ...(args.apiKey ? { apiKey: args.apiKey } : {}),
+        ...(args.providerId ? { providerId: args.providerId } : {}),
+      });
+      return res.models;
     },
     async createApiToken(label) { return (await saas.createApiToken(label)).token; },
     async listApiTokens() { return (await saas.apiTokens()).tokens; },

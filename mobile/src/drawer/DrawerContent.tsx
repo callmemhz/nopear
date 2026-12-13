@@ -1,35 +1,41 @@
-// Drawer content (mirrors the web sidebar): app header, nav rows, session search + filter, 「置顶」, sessions grouped by
-// project (collapsible, persisted; ＋ starts a session in that project), 「未分类」 last, and the account footer.
+// Canonical Minimal Sidebar Drawer (mirrors web/src/components/Sidebar.tsx & AGENTS.md §2.1):
+// - Top header: ONLY `NoPear` brand (tap → /new) and `+` new session icon button (no stacked nav menu)
+// - Search + Filter sheet (view density: compact / detailed, status: all / starred / archived, project filter)
+// - Unread summary bar + session tree: Pinned → Active Projects → Ungrouped → Archived Projects (with parent-child `↳` indentation)
+// - Bottom account bar: Avatar + Email + `🟢 X 台在线` (tap → /machines) + `⚙️` gear (tap → /settings)
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Animated, Easing, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router, usePathname, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { Session } from '@nopear/protocol';
+import { sessionKey, type Project, type Session } from '@nopear/protocol';
 import {
   groupSessions, parseCollapsed, pickProjectTarget, serializeCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, toggleCollapsed, UNGROUPED,
   type SessionFilter, type SessionGroup,
 } from '@nopear/core';
-import { engine, useEngine } from '../engine';
+import { engine, errorText, useEngine } from '../engine';
 import { platform } from '../platform';
 import { initials, relativeTime, sessionHref, sessionTitle } from '../format';
 import { parseSessionPath } from '../drawerMath';
-import { actionMenu, QuickAdd } from '../QuickAdd';
+import { actionMenu } from '../QuickAdd';
+import { clearAllUnread, useUnreadMap } from '../notifications';
 import { sessionRowMenu } from '../sessionActions';
-import { Icon, type IconName } from '../components/Icon';
-import { usePalette } from '../theme';
+import { Icon } from '../components/Icon';
+import { Row, Section, Sheet, usePalette } from '../theme';
 import { useDrawer } from './Drawer';
 
 const COLLAPSED_KEY = 'nopear.drawerCollapsed';
+const DENSITY_KEY = 'nopear.sessionDensity';
+const ARCHIVED_SECTION_ID = '__archived_projects__';
+export type SessionDensity = 'compact' | 'detailed';
 const FILTER_LABEL: Record<SessionFilter, string> = { all: '全部', starred: '星标', archived: '归档' };
 
-/** Collapsed project groups, persisted in the app's KV file. */
 function useCollapsedGroups() {
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set([ARCHIVED_SECTION_ID]));
   const ref = useRef(collapsed);
   useEffect(() => {
     let alive = true;
     platform.storage.get(COLLAPSED_KEY).then((v) => {
-      if (!alive) return;
+      if (!alive || !v) return;
       ref.current = parseCollapsed(v);
       setCollapsed(ref.current);
     }).catch(() => {});
@@ -43,16 +49,20 @@ function useCollapsedGroups() {
   return { collapsed, toggle };
 }
 
-function NavRow({ icon, label, onPress, active }: { icon: IconName; label: string; onPress: () => void; active?: boolean }) {
-  const c = usePalette();
-  return (
-    <Pressable onPress={onPress} accessibilityRole="button"
-      style={({ pressed }) => ({ height: 40, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 10, borderRadius: 10,
-        backgroundColor: pressed || active ? c.active : 'transparent' })}>
-      <Icon name={icon} size={19} color={c.sub} />
-      <Text style={{ color: c.text, fontSize: 15.5 }}>{label}</Text>
-    </Pressable>
-  );
+function useSessionDensity() {
+  const [density, setDensityState] = useState<SessionDensity>('compact');
+  useEffect(() => {
+    let alive = true;
+    platform.storage.get(DENSITY_KEY).then((v) => {
+      if (alive && (v === 'compact' || v === 'detailed')) setDensityState(v);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const setDensity = useCallback((next: SessionDensity) => {
+    setDensityState(next);
+    void platform.storage.set(DENSITY_KEY, next).catch(() => {});
+  }, []);
+  return { density, setDensity };
 }
 
 /** Breathing status light: agent working (green, quick) > background tasks (blue, slow) > error > idle. */
@@ -75,38 +85,121 @@ function StatusDot({ status, taskCount }: { status: Session['status']; taskCount
   return <Animated.View accessibilityLabel={SESSION_ACTIVITY_LABEL[a]} style={[{ width: 8, height: 8, borderRadius: 4, opacity }, style]} />;
 }
 
-const SessionRow = memo(function SessionRow({ s, active, machineLabel, now, onOpen }: {
-  s: Session; active: boolean; machineLabel: string | null; now: number; onOpen: (s: Session) => void;
+/** Order parent sessions followed immediately by their child sub-task sessions (`↳`). */
+function orderWithChildren(sessions: readonly Session[]): Array<{ session: Session; isChild: boolean }> {
+  if (sessions.length <= 1) return sessions.map((session) => ({ session, isChild: Boolean(session.parentSessionId) }));
+  const byId = new Map(sessions.map((s) => [s.id, s]));
+  const childrenByParent = new Map<string, Session[]>();
+  const roots: Session[] = [];
+  for (const s of sessions) {
+    if (s.parentSessionId && byId.has(s.parentSessionId)) {
+      const list = childrenByParent.get(s.parentSessionId) ?? [];
+      list.push(s);
+      childrenByParent.set(s.parentSessionId, list);
+    } else {
+      roots.push(s);
+    }
+  }
+  const out: Array<{ session: Session; isChild: boolean }> = [];
+  const visit = (s: Session, isChild: boolean) => {
+    out.push({ session: s, isChild });
+    for (const child of childrenByParent.get(s.id) ?? []) visit(child, true);
+  };
+  for (const r of roots) visit(r, Boolean(r.parentSessionId));
+  return out;
+}
+
+const SessionRow = memo(function SessionRow({
+  s, active, unread, isChild, density, machineLabel, now, onOpen,
+}: {
+  s: Session;
+  active: boolean;
+  unread: boolean;
+  isChild?: boolean;
+  density: SessionDensity;
+  machineLabel: string | null;
+  now: number;
+  onOpen: (s: Session) => void;
 }) {
   const c = usePalette();
   const projects = useEngine((st) => st.projects);
   return (
-    <Pressable onPress={() => onOpen(s)} onLongPress={() => sessionRowMenu(s, projects)} delayLongPress={350}
-      accessibilityRole="button" accessibilityState={{ selected: active }}
-      style={({ pressed }) => ({ minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, borderRadius: 10,
-        backgroundColor: active ? c.active : pressed ? c.hover : 'transparent' })}>
-      <StatusDot status={s.status} taskCount={s.taskCount} />
-      <Text numberOfLines={1} style={{ flex: 1, color: c.text, fontSize: 15, fontWeight: active ? '600' : '400' }}>{sessionTitle(s)}</Text>
-      {s.promptCount > 0 ? (
-        <View style={{ backgroundColor: c.warnSoft, borderRadius: 999, paddingHorizontal: 6, paddingVertical: 1 }}>
-          <Text style={{ color: c.warn, fontSize: 11, fontWeight: '600' }}>待答 {s.promptCount}</Text>
+    <Pressable
+      onPress={() => onOpen(s)}
+      onLongPress={() => sessionRowMenu(s, projects)}
+      delayLongPress={350}
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      style={({ pressed }) => ({
+        minHeight: density === 'detailed' ? 54 : 38,
+        paddingVertical: density === 'detailed' ? 7 : 5,
+        paddingLeft: isChild ? 24 : 10,
+        paddingRight: 10,
+        borderRadius: 10,
+        backgroundColor: active ? c.active : pressed ? c.hover : 'transparent',
+      })}
+    >
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        {isChild ? <Text style={{ color: c.faint, fontSize: 12 }}>↳</Text> : null}
+        <StatusDot status={s.status} taskCount={s.taskCount} />
+        <Text
+          numberOfLines={1}
+          style={{
+            flex: 1,
+            color: c.text,
+            fontSize: 14.5,
+            fontWeight: active || unread ? '600' : '400',
+          }}
+        >
+          {sessionTitle(s)}
+        </Text>
+        {unread && !active ? (
+          <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: c.tint }} />
+        ) : null}
+        {s.promptCount > 0 ? (
+          <View style={{ backgroundColor: c.warnSoft, borderRadius: 999, paddingHorizontal: 6, paddingVertical: 1 }}>
+            <Text style={{ color: c.warn, fontSize: 11, fontWeight: '600' }}>待答 {s.promptCount}</Text>
+          </View>
+        ) : null}
+        {s.starred ? <Icon name="star" size={12} color={c.warn} fill={c.warn} /> : null}
+        {density === 'compact' && machineLabel ? (
+          <Text numberOfLines={1} style={{ maxWidth: 64, color: c.faint, fontSize: 11 }}>{machineLabel}</Text>
+        ) : null}
+        <Text style={{ color: c.faint, fontSize: 11.5 }}>{relativeTime(s.lastActivityAt, now)}</Text>
+      </View>
+      {density === 'detailed' ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: isChild ? 26 : 16, marginTop: 2 }}>
+          {machineLabel ? (
+            <Text numberOfLines={1} style={{ color: c.sub, fontSize: 11.5, maxWidth: 96 }}>{machineLabel}</Text>
+          ) : null}
+          {s.preview ? (
+            <Text numberOfLines={1} style={{ flex: 1, color: c.faint, fontSize: 12 }}>{s.preview}</Text>
+          ) : (
+            <Text numberOfLines={1} style={{ flex: 1, color: c.faint, fontSize: 12 }}>{s.cwd || '暂无摘要'}</Text>
+          )}
         </View>
       ) : null}
-      {s.starred ? <Icon name="star" size={12} color={c.warn} fill={c.warn} /> : null}
-      {machineLabel ? <Text numberOfLines={1} style={{ maxWidth: 70, color: c.faint, fontSize: 11 }}>{machineLabel}</Text> : null}
-      <Text style={{ color: c.faint, fontSize: 11.5 }}>{relativeTime(s.lastActivityAt, now)}</Text>
     </Pressable>
   );
 });
 
-function GroupHeader({ name, count, collapsed, onToggle, onNew }: {
-  name: string; count?: number; collapsed?: boolean; onToggle?: () => void; onNew?: () => void;
+function GroupHeader({
+  name, count, collapsed, onToggle, onNew, onLongPress,
+}: {
+  name: string;
+  count?: number;
+  collapsed?: boolean;
+  onToggle?: () => void;
+  onNew?: () => void;
+  onLongPress?: () => void;
 }) {
   const c = usePalette();
   const label = (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flex: 1 }}>
       {onToggle ? (
-        <View style={{ transform: [{ rotate: collapsed ? '0deg' : '90deg' }] }}><Icon name="chevronRight" size={13} color={c.sub} /></View>
+        <View style={{ transform: [{ rotate: collapsed ? '0deg' : '90deg' }] }}>
+          <Icon name="chevronRight" size={13} color={c.sub} />
+        </View>
       ) : null}
       <Text numberOfLines={1} style={{ color: c.sub, fontSize: 12.5, fontWeight: '600', flexShrink: 1 }}>{name}</Text>
       {count !== undefined ? <Text style={{ color: c.faint, fontSize: 12 }}>{count}</Text> : null}
@@ -115,12 +208,36 @@ function GroupHeader({ name, count, collapsed, onToggle, onNew }: {
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', height: 32, marginTop: 8, paddingLeft: 10, paddingRight: 2 }}>
       {onToggle ? (
-        <Pressable onPress={onToggle} hitSlop={6} style={{ flex: 1 }} accessibilityRole="button" accessibilityState={{ expanded: !collapsed }}
-          accessibilityLabel={`${name}，${collapsed ? '展开' : '折叠'}`}>{label}</Pressable>
-      ) : label}
+        <Pressable
+          onPress={onToggle}
+          onLongPress={onLongPress}
+          delayLongPress={350}
+          hitSlop={6}
+          style={{ flex: 1 }}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: !collapsed }}
+          accessibilityLabel={`${name}，${collapsed ? '展开' : '折叠'}`}
+        >
+          {label}
+        </Pressable>
+      ) : (
+        label
+      )}
       {onNew ? (
-        <Pressable onPress={onNew} hitSlop={6} accessibilityRole="button" accessibilityLabel={`在「${name}」新建会话`}
-          style={({ pressed }) => ({ width: 30, height: 30, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: pressed ? c.hover : 'transparent' })}>
+        <Pressable
+          onPress={onNew}
+          hitSlop={6}
+          accessibilityRole="button"
+          accessibilityLabel={`在「${name}」新建会话`}
+          style={({ pressed }) => ({
+            width: 30,
+            height: 30,
+            borderRadius: 8,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: pressed ? c.hover : 'transparent',
+          })}
+        >
           <Icon name="plus" size={16} color={c.sub} />
         </Pressable>
       ) : null}
@@ -137,8 +254,18 @@ function Account({ go }: { go: (href: Href) => void }) {
   const syncing = useEngine((s) => s.syncing);
   const online = Object.values(machines).filter((m) => m.online && conn[m.workerId] !== 'offline').length;
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingTop: 10,
-      paddingBottom: Math.max(insets.bottom, 10), borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.sep }}>
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+        paddingHorizontal: 14,
+        paddingTop: 10,
+        paddingBottom: Math.max(insets.bottom, 10),
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: c.sep,
+      }}
+    >
       <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: c.text, alignItems: 'center', justifyContent: 'center' }}>
         <Text style={{ color: c.grouped, fontSize: 12, fontWeight: '700' }}>{initials(user?.email)}</Text>
       </View>
@@ -149,8 +276,20 @@ function Account({ go }: { go: (href: Href) => void }) {
           <Text style={{ color: c.sub, fontSize: 12 }}>{syncing ? '同步中…' : `${online} 台在线`}</Text>
         </Pressable>
       </View>
-      <Pressable onPress={() => go('/settings')} hitSlop={8} accessibilityRole="button" accessibilityLabel="设置"
-        style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: pressed ? c.hover : 'transparent' })}>
+      <Pressable
+        onPress={() => go('/settings')}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel="设置与工作区"
+        style={({ pressed }) => ({
+          width: 36,
+          height: 36,
+          borderRadius: 18,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: pressed ? c.hover : 'transparent',
+        })}
+      >
         <Icon name="settings" size={20} color={c.sub} />
       </Pressable>
     </View>
@@ -166,29 +305,37 @@ export function DrawerContent() {
   const sessions = useEngine((s) => s.sessions);
   const projects = useEngine((s) => s.projects);
   const machines = useEngine((s) => s.machines);
+  const unreadMap = useUnreadMap();
+
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<SessionFilter>('all');
-  const [quick, setQuick] = useState(false);
+  const [projectFilter, setProjectFilter] = useState('');
+  const [filterOpen, setFilterOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const { collapsed, toggle } = useCollapsedGroups();
+  const { density, setDensity } = useSessionDensity();
   const multi = Object.keys(machines).length > 1;
 
-  // relative times refresh whenever the drawer opens
-  useEffect(() => { if (drawer.isOpen) setNow(Date.now()); else setQuick(false); }, [drawer.isOpen]);
+  useEffect(() => { if (drawer.isOpen) setNow(Date.now()); }, [drawer.isOpen]);
 
-  const { pinned, groups } = useMemo(
-    () => groupSessions(Object.values(sessions).flatMap((m) => Object.values(m)), projects, { filter, project: '', query }),
-    [sessions, projects, filter, query]);
+  const { pinned, groups, archivedGroups } = useMemo(
+    () => groupSessions(Object.values(sessions).flatMap((m) => Object.values(m)), projects, { filter, project: projectFilter, query }),
+    [sessions, projects, filter, projectFilter, query],
+  );
   const searching = query.trim() !== '';
+  const hasActiveFilter = filter !== 'all' || projectFilter !== '';
+  const unreadCount = Object.keys(unreadMap).length;
 
   const go = useCallback((href: Href, mode: 'push' | 'replace' = 'push') => {
     drawer.close();
     if (mode === 'replace') router.replace(href); else router.push(href);
   }, [drawer]);
+
   const openSession = useCallback((s: Session) => {
     if (active && active.workerId === s.workerId && active.sessionId === s.id) { drawer.close(); return; }
     go(sessionHref(s.workerId, s.id) as Href, 'replace');
   }, [active, drawer, go]);
+
   const newInProject = (g: SessionGroup) => {
     const st = engine.store.getState();
     const p = st.projects[g.id];
@@ -196,79 +343,273 @@ export function DrawerContent() {
     const target = p ? pickProjectTarget(p, { current: active?.workerId, recent: [...new Set(g.sessions.map((s) => s.workerId))], online }) : {};
     go({ pathname: '/new', params: { projectId: g.id, ...(target.workerId ? { workerId: target.workerId } : {}) } }, 'replace');
   };
-  const pickFilter = () => actionMenu('筛选会话', (Object.keys(FILTER_LABEL) as SessionFilter[]).map((f) => ({
-    label: f === filter ? `✓ ${FILTER_LABEL[f]}` : FILTER_LABEL[f], run: () => setFilter(f),
-  })));
 
-  const row = (s: Session) => (
-    <SessionRow key={`${s.workerId}/${s.id}`} s={s} now={now} onOpen={openSession}
-      machineLabel={multi ? machines[s.workerId]?.label ?? s.workerId : null}
-      active={!!active && active.workerId === s.workerId && active.sessionId === s.id} />
+  const projectGroupMenu = (p: Project | undefined) => {
+    if (!p) return;
+    actionMenu(p.name, [
+      {
+        label: p.archived ? '取消归档项目' : '归档项目',
+        run: () => void engine.updateProject(p.id, { archived: !p.archived }).catch((e) => Alert.alert('操作失败', errorText(e))),
+      },
+      {
+        label: '项目设置…',
+        run: () => go(`/project/${encodeURIComponent(p.id)}` as Href),
+      },
+    ]);
+  };
+
+  const renderSessionList = (list: Session[]) =>
+    orderWithChildren(list).map(({ session: s, isChild }) => {
+      const k = sessionKey(s.workerId, s.id);
+      return (
+        <SessionRow
+          key={k}
+          s={s}
+          isChild={isChild}
+          density={density}
+          unread={Boolean(unreadMap[k])}
+          now={now}
+          onOpen={openSession}
+          machineLabel={multi ? machines[s.workerId]?.label ?? s.workerId : null}
+          active={!!active && active.workerId === s.workerId && active.sessionId === s.id}
+        />
+      );
+    });
+
+  const sortedProjects = useMemo(
+    () => Object.values(projects).sort((a, b) => a.name.localeCompare(b.name)),
+    [projects],
   );
+  const check = <Text style={{ color: c.tint, fontSize: 17 }}>✓</Text>;
 
   return (
     <View style={{ flex: 1, paddingTop: insets.top, backgroundColor: c.grouped }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 10 }}>
-        <Image source={require('../../assets/splash-icon.png')} style={{ width: 28, height: 28 }} accessibilityIgnoresInvertColors />
-        <Text style={{ color: c.text, fontSize: 17, fontWeight: '700' }}>NoPear</Text>
+      {/* Canonical Minimal Header: ONLY NoPear brand + `+` New Session button */}
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingTop: 6, paddingBottom: 6 }}>
+        <Pressable
+          onPress={() => go('/new', 'replace')}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}
+          accessibilityRole="button"
+          accessibilityLabel="NoPear 主工作区"
+        >
+          <Image source={require('../../assets/splash-icon.png')} style={{ width: 26, height: 26, borderRadius: 6 }} accessibilityIgnoresInvertColors />
+          <Text style={{ color: c.text, fontSize: 17, fontWeight: '700' }}>NoPear</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => go('/new', 'replace')}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="新会话"
+          style={({ pressed }) => ({
+            width: 34,
+            height: 34,
+            borderRadius: 10,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: pathname === '/new' ? c.active : pressed ? c.hover : 'transparent',
+          })}
+        >
+          <Icon name="plus" size={19} color={c.text} />
+        </Pressable>
       </View>
-      <View style={{ paddingHorizontal: 8 }}>
-        <NavRow icon="plus" label="新会话" onPress={() => go('/new', 'replace')} active={pathname === '/new'} />
-        <NavRow icon="inbox" label="快速记一条" onPress={() => setQuick((v) => !v)} active={quick} />
-        {quick ? <View style={{ paddingHorizontal: 4, paddingVertical: 6 }}><QuickAdd compact autoFocus onAdded={() => setQuick(false)} /></View> : null}
-        <NavRow icon="board" label="看板" onPress={() => go('/board')} />
-        <NavRow icon="folder" label="项目" onPress={() => go('/projects')} />
-        <NavRow icon="book" label="记忆" onPress={() => go('/collab-memory')} />
-        <NavRow icon="server" label="机器" onPress={() => go('/machines')} />
-      </View>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingTop: 12, paddingBottom: 4 }}>
+
+      {/* Search + Filter / View Density Trigger */}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingTop: 4, paddingBottom: 4 }}>
         <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: c.hover, borderRadius: 10, paddingHorizontal: 10, height: 36 }}>
           <Icon name="search" size={15} color={c.faint} />
-          <TextInput value={query} onChangeText={setQuery} placeholder="搜索会话" placeholderTextColor={c.faint} returnKeyType="search"
-            autoCorrect={false} autoCapitalize="none" clearButtonMode="while-editing" accessibilityLabel="搜索会话"
-            style={{ flex: 1, color: c.text, fontSize: 15, paddingVertical: 0 }} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="搜索会话"
+            placeholderTextColor={c.faint}
+            returnKeyType="search"
+            autoCorrect={false}
+            autoCapitalize="none"
+            clearButtonMode="while-editing"
+            accessibilityLabel="搜索会话"
+            style={{ flex: 1, color: c.text, fontSize: 15, paddingVertical: 0 }}
+          />
         </View>
-        <Pressable onPress={pickFilter} hitSlop={6} accessibilityRole="button" accessibilityLabel="筛选会话"
-          style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center',
-            backgroundColor: filter !== 'all' ? c.active : pressed ? c.hover : 'transparent' })}>
-          <Icon name="filter" size={17} color={filter !== 'all' ? c.tint : c.sub} />
+        <Pressable
+          onPress={() => setFilterOpen(true)}
+          hitSlop={6}
+          accessibilityRole="button"
+          accessibilityLabel="视图与筛选"
+          style={({ pressed }) => ({
+            width: 36,
+            height: 36,
+            borderRadius: 10,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: hasActiveFilter ? c.active : pressed ? c.hover : 'transparent',
+          })}
+        >
+          <Icon name="filter" size={17} color={hasActiveFilter ? c.tint : c.sub} />
         </Pressable>
       </View>
-      {filter !== 'all' ? (
-        <Pressable onPress={() => setFilter('all')} style={{ paddingHorizontal: 18, paddingTop: 2 }}>
-          <Text style={{ color: c.sub, fontSize: 12 }}>只看{FILTER_LABEL[filter]} · <Text style={{ color: c.tint }}>清除</Text></Text>
+
+      {/* Active filter chip bar */}
+      {hasActiveFilter ? (
+        <Pressable
+          onPress={() => { setFilter('all'); setProjectFilter(''); }}
+          style={{ paddingHorizontal: 16, paddingVertical: 3 }}
+        >
+          <Text style={{ color: c.sub, fontSize: 12 }}>
+            筛选：{FILTER_LABEL[filter]}
+            {projectFilter ? ` · ${projectFilter === UNGROUPED ? '未分类' : (projects[projectFilter]?.name ?? projectFilter)}` : ''}
+            {' · '}
+            <Text style={{ color: c.tint }}>重置</Text>
+          </Text>
         </Pressable>
       ) : null}
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 16 }} keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag">
-        {pinned.length + groups.length === 0 ? (
+
+      {/* Unread summary banner */}
+      {unreadCount > 0 ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginHorizontal: 12, marginTop: 4, marginBottom: 2, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, backgroundColor: c.accentSoft }}>
+          <Text style={{ color: c.tint, fontSize: 12.5, fontWeight: '600' }}>{unreadCount} 个未读更新</Text>
+          <Pressable onPress={clearAllUnread} hitSlop={6}>
+            <Text style={{ color: c.tint, fontSize: 12 }}>全部已读</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* Session Tree */}
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 16 }}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+      >
+        {pinned.length + groups.length + archivedGroups.length === 0 ? (
           <View style={{ alignItems: 'center', paddingVertical: 28, gap: 8 }}>
             <Text style={{ color: c.sub, fontSize: 13 }}>
-              {Object.keys(machines).length === 0 ? '还没有机器' : searching ? '没有匹配的会话'
-                : filter === 'archived' ? '没有归档的会话' : filter === 'starred' ? '没有星标会话' : '还没有会话'}
+              {Object.keys(machines).length === 0
+                ? '还没有机器'
+                : searching
+                  ? '没有匹配的会话'
+                  : filter === 'archived'
+                    ? '没有归档的会话'
+                    : filter === 'starred'
+                      ? '没有星标会话'
+                      : '还没有会话'}
             </Text>
-            {Object.keys(machines).length === 0
-              ? <Pressable onPress={() => go('/machines')}><Text style={{ color: c.tint, fontSize: 14 }}>去认领一台机器</Text></Pressable> : null}
+            {Object.keys(machines).length === 0 ? (
+              <Pressable onPress={() => go('/machines')}>
+                <Text style={{ color: c.tint, fontSize: 14 }}>去认领一台机器</Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
+
         {pinned.length > 0 ? (
           <View>
-            <GroupHeader name="置顶" />
-            {pinned.map(row)}
+            <GroupHeader name="置顶" count={pinned.length} />
+            {renderSessionList(pinned)}
           </View>
         ) : null}
+
         {groups.map((g) => {
           const shut = !searching && collapsed.has(g.id);
           return (
             <View key={g.id}>
-              <GroupHeader name={g.name} count={g.sessions.length} collapsed={shut} onToggle={() => toggle(g.id)}
-                onNew={g.id !== UNGROUPED ? () => newInProject(g) : undefined} />
-              {shut ? null : g.sessions.map(row)}
+              <GroupHeader
+                name={g.name}
+                count={g.sessions.length}
+                collapsed={shut}
+                onToggle={() => toggle(g.id)}
+                onLongPress={g.id !== UNGROUPED ? () => projectGroupMenu(projects[g.id]) : undefined}
+                onNew={g.id !== UNGROUPED ? () => newInProject(g) : undefined}
+              />
+              {shut ? null : renderSessionList(g.sessions)}
             </View>
           );
         })}
+
+        {archivedGroups.length > 0 ? (
+          <View style={{ marginTop: 6 }}>
+            <GroupHeader
+              name="已归档项目"
+              count={archivedGroups.length}
+              collapsed={!searching && collapsed.has(ARCHIVED_SECTION_ID)}
+              onToggle={() => toggle(ARCHIVED_SECTION_ID)}
+            />
+            {!searching && collapsed.has(ARCHIVED_SECTION_ID)
+              ? null
+              : archivedGroups.map((g) => {
+                  const shut = !searching && collapsed.has(g.id);
+                  return (
+                    <View key={g.id} style={{ paddingLeft: 8 }}>
+                      <GroupHeader
+                        name={g.name}
+                        count={g.sessions.length}
+                        collapsed={shut}
+                        onToggle={() => toggle(g.id)}
+                        onLongPress={() => projectGroupMenu(projects[g.id])}
+                      />
+                      {shut ? null : renderSessionList(g.sessions)}
+                    </View>
+                  );
+                })}
+          </View>
+        ) : null}
       </ScrollView>
+
       <Account go={(h) => go(h)} />
+
+      {/* View Density + Status + Project Filter Sheet */}
+      <Sheet visible={filterOpen} title="视图与筛选" onClose={() => setFilterOpen(false)}>
+        <Section title="视图密度">
+          <Row
+            title="精简视图"
+            subtitle="单行紧凑展示会话标题与时间"
+            right={density === 'compact' ? check : undefined}
+            onPress={() => setDensity('compact')}
+          />
+          <Row
+            title="详细视图"
+            subtitle="双行展示执行机器与最近消息摘要"
+            last
+            right={density === 'detailed' ? check : undefined}
+            onPress={() => setDensity('detailed')}
+          />
+        </Section>
+
+        <Section title="会话状态">
+          {(['all', 'starred', 'archived'] as SessionFilter[]).map((f, idx, arr) => (
+            <Row
+              key={f}
+              title={FILTER_LABEL[f]}
+              last={idx === arr.length - 1}
+              right={filter === f ? check : undefined}
+              onPress={() => setFilter(f)}
+            />
+          ))}
+        </Section>
+
+        <Section title="按项目筛选">
+          <Row
+            title="全部项目"
+            right={projectFilter === '' ? check : undefined}
+            onPress={() => setProjectFilter('')}
+          />
+          <Row
+            title="未分类"
+            last={sortedProjects.length === 0}
+            right={projectFilter === UNGROUPED ? check : undefined}
+            onPress={() => setProjectFilter(UNGROUPED)}
+          />
+          {sortedProjects.map((p, idx) => (
+            <Row
+              key={p.id}
+              title={p.name}
+              subtitle={p.archived ? '已归档' : undefined}
+              last={idx === sortedProjects.length - 1}
+              right={projectFilter === p.id ? check : undefined}
+              onPress={() => setProjectFilter(p.id)}
+            />
+          ))}
+        </Section>
+      </Sheet>
     </View>
   );
 }

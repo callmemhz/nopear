@@ -65,6 +65,9 @@ export function createOps(deps: OpsDeps): { ops: OpHandlers; watches: WatchHandl
       return { file: await writeMemory(config, a.scope, a.content) };
     },
     'models.syncOpenRouter': async () => host.syncOpenRouterModels(),
+    'models.getProviders': async () => host.getProviders(),
+    'models.putProviders': async (a) => host.putProviders(a),
+    'models.probeChannel': async (a) => host.probeChannel(a),
     'usage.get': async (a) => getWorkerUsage(config.defaultCwd, a?.refresh === true),
   };
 
@@ -81,6 +84,13 @@ export function createOps(deps: OpsDeps): { ops: OpHandlers; watches: WatchHandl
         if (!MACHINE_KINDS.has(s.kind)) return;
         send(removed ? { type: 'session.removed', sessionId: s.id } : { type: 'session.updated', session: s });
       });
+      const offWorkerInfo = host.onWorkerInfoChange(() => {
+        void host.workerInfo().then((worker) => {
+          if (!signal.aborted) {
+            send({ type: 'snapshot', worker, sessions: host.list({ kinds: ['chat'] }) });
+          }
+        }).catch(() => {});
+      });
       try {
         const worker = await host.workerInfo();
         emit({ type: 'snapshot', worker, sessions: host.list({ kinds: ['chat'] }) });
@@ -92,6 +102,7 @@ export function createOps(deps: OpsDeps): { ops: OpHandlers; watches: WatchHandl
           signal.addEventListener('abort', () => resolve(), { once: true });
         });
       } finally {
+        offWorkerInfo();
         offHost();
       }
     },

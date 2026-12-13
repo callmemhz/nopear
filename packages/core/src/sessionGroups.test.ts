@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Project, RuntimeInfo, Session } from '@nopear/protocol';
 import {
-  clampThinkingForRuntime, groupSessions, latestSession, loadCollapsed, matchesSearch, parseCollapsed,
+  buildSessionUrl, clampThinkingForRuntime, groupSessions, latestSession, loadCollapsed, matchesSearch, parseCollapsed,
   pickProjectSessionDefaults, pickProjectTarget, saveCollapsed, serializeCollapsed, toggleCollapsed, UNGROUPED,
 } from './sessionGroups';
 
@@ -199,5 +199,29 @@ describe('pickProjectSessionDefaults', () => {
   it('returns null when project has no sessions or no available runtime', () => {
     expect(pickProjectSessionDefaults([], 'p1', { workerId: 'w1', runtimes })).toBeNull();
     expect(pickProjectSessionDefaults([sess('a1', 5, { projectId: 'p1', runtime: 'codex', model: 'gpt-5' })], 'p1', { workerId: 'w1', runtimes })).toBeNull();
+  });
+});
+
+describe('buildSessionUrl', () => {
+  it('uses explicit saasUrl in desktop (nopear-app://) and mobile environments', () => {
+    expect(
+      buildSessionUrl({
+        saasUrl: 'https://nopear.dev/',
+        windowOrigin: 'nopear-app://app',
+        workerId: 'w_abc',
+        sessionId: '38e89948-e836',
+      }),
+    ).toBe('https://nopear.dev/s/w_abc/38e89948-e836');
+  });
+
+  it('falls back to windowOrigin when web uses relative same-origin saasUrl', () => {
+    expect(
+      buildSessionUrl({
+        saasUrl: '',
+        windowOrigin: 'https://chat.example.com',
+        workerId: 'w_1',
+        sessionId: 's/2',
+      }),
+    ).toBe('https://chat.example.com/s/w_1/s%2F2');
   });
 });

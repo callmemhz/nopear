@@ -1,7 +1,7 @@
 // SaaS control-plane client (plaintext; SaaS is the counterparty) + raw data-plane POST.
 import { SSE_STALL_MS } from '@nopear/protocol';
 import type {
-  AccessRequest, AccountSettings, AdminMachine, AdminOverview, AdminUser, AllowlistEntry, AllowlistRole, ApiTokenInfo, AutoCompactSettings, Card, CardPatch, CardState, Client, InstallCodeResult, Machine, MemoryDoc, MemoryScope,
+  AccessRequest, AccountApiProviderPatch, AccountSettings, AdminMachine, AdminOverview, AdminUser, AllowlistEntry, AllowlistRole, ApiTokenInfo, AutoCompactSettings, Card, CardPatch, CardState, Client, InstallCodeResult, Machine, MemoryDoc, MemoryScope,
   MeResult, PreviewSessionResult, Project, SaasConfig, SaasEvent, SessionIndexEntry, User,
 } from '@nopear/protocol';
 import type { Platform } from './platform';
@@ -107,7 +107,12 @@ export class SaasClient {
 
   // ---------- collaboration hub ----------
   settings(): Promise<{ settings: AccountSettings }> { return this.json('GET', '/api/settings'); }
-  patchSettings(patch: { e2e?: boolean; crossMachineSpawn?: boolean; autoCompact?: Partial<AutoCompactSettings> }): Promise<{ settings: AccountSettings }> {
+  patchSettings(patch: {
+    e2e?: boolean;
+    crossMachineSpawn?: boolean;
+    autoCompact?: Partial<AutoCompactSettings>;
+    apiProviders?: AccountApiProviderPatch[];
+  }): Promise<{ settings: AccountSettings }> {
     return this.json('PATCH', '/api/settings', patch);
   }
   projects(): Promise<{ projects: Project[] }> { return this.json('GET', '/api/projects'); }

@@ -1,11 +1,16 @@
 // Assistant markdown via react-native-marked's hook (returns plain elements — no nested FlatList inside our chat list).
+// Supports:
+// - `file:///...` links (including `#L10-L20`): opens an in-app preview Sheet via `files.read` RPC instead of failing with `Linking.openURL('file://...')` on iOS.
+// - `http://localhost:<port>/...` loopback links: routed through NoPear's preview subdomain tunnel.
 import { Fragment, memo, useRef, useState, type ReactNode } from 'react';
 import { Alert, Linking, Text, View, useColorScheme, type ImageStyle, type TextStyle } from 'react-native';
 import { Renderer, useMarkdown } from 'react-native-marked';
 import { parseLoopbackUrl, type LoopbackTarget } from '@nopear/core';
 import { errorText, saasClient } from '../engine';
+import { parseFileUrl, type FileUrlTarget } from '../fileLink';
 import { rendererPerText } from '../rendererPerText';
 import { mono, usePalette } from '../theme';
+import { WorkspaceFilePreview, type WorkspaceFileRequest } from './FilePreview';
 
 async function openRemotePreview(workerId: string, target: LoopbackTarget): Promise<void> {
   try {
@@ -19,13 +24,32 @@ async function openRemotePreview(workerId: string, target: LoopbackTarget): Prom
 /**
  * Never auto-load remote images from model output (an <img> URL is an exfiltration channel).
  * Images render as a tappable link instead; opening it is an explicit user action.
+ * `file://` links open the remote workspace file in-app via `files.read`.
  * Loopback links (`http://localhost:<port>/...`) route through NoPear's preview subdomain tunnel.
  */
 class SafeRenderer extends Renderer {
-  constructor(private readonly workerId?: string, private readonly linkColor?: string) {
+  constructor(
+    private readonly workerId?: string,
+    private readonly linkColor?: string,
+    private readonly onOpenFile?: (target: FileUrlTarget) => void,
+  ) {
     super();
   }
   override link(children: string | ReactNode[], href: string, styles?: TextStyle): ReactNode {
+    const fileTarget = parseFileUrl(href);
+    if (fileTarget) {
+      return (
+        <Text
+          key={this.getKey()}
+          accessibilityRole="link"
+          style={[styles, this.linkColor ? { color: this.linkColor } : null, { textDecorationLine: 'underline' }]}
+          onPress={() => this.onOpenFile?.(fileTarget)}
+        >
+          {children}
+        </Text>
+      );
+    }
+
     const loopback = this.workerId ? parseLoopbackUrl(href) : null;
     if (!loopback) return super.link(children, href, styles);
     const wid = this.workerId!;
@@ -48,14 +72,38 @@ class SafeRenderer extends Renderer {
   }
 }
 
-function MarkdownImpl({ text, workerId }: { text: string; workerId?: string }) {
+function MarkdownImpl({
+  text,
+  workerId,
+  sessionId,
+}: {
+  text: string;
+  workerId?: string;
+  sessionId?: string;
+}) {
   const c = usePalette();
   const scheme = useColorScheme();
-  const optsRef = useRef({ workerId, tint: c.tint });
-  optsRef.current = { workerId, tint: c.tint };
+  const [fileReq, setFileReq] = useState<WorkspaceFileRequest | null>(null);
+
+  const optsRef = useRef({ workerId, sessionId, tint: c.tint });
+  optsRef.current = { workerId, sessionId, tint: c.tint };
+
+  const handleOpenFile = (target: FileUrlTarget) => {
+    const { workerId: wid, sessionId: sid } = optsRef.current;
+    if (wid && sid) {
+      setFileReq({ ...target, workerId: wid, sessionId: sid });
+    } else {
+      Alert.alert(target.name, target.path);
+    }
+  };
+
   // Fresh renderer per text, one getter per component instance (see rendererPerText for why).
-  const [rendererFor] = useState(() => rendererPerText(() => new SafeRenderer(optsRef.current.workerId, optsRef.current.tint)));
-  const renderer = rendererFor(`${workerId ?? ''}\0${c.tint}\0${text}`);
+  const [rendererFor] = useState(() =>
+    rendererPerText(
+      () => new SafeRenderer(optsRef.current.workerId, optsRef.current.tint, handleOpenFile),
+    ),
+  );
+  const renderer = rendererFor(`${workerId ?? ''}\0${sessionId ?? ''}\0${c.tint}\0${text}`);
   const nodes = useMarkdown(text, {
     colorScheme: scheme,
     renderer,
@@ -73,7 +121,14 @@ function MarkdownImpl({ text, workerId }: { text: string; workerId?: string }) {
       li: { fontSize: 16, lineHeight: 23, color: c.text },
     },
   });
-  return <View>{nodes.map((n, i) => <Fragment key={i}>{n}</Fragment>)}</View>;
+  return (
+    <View>
+      {nodes.map((n, i) => (
+        <Fragment key={i}>{n}</Fragment>
+      ))}
+      {fileReq ? <WorkspaceFilePreview request={fileReq} onClose={() => setFileReq(null)} /> : null}
+    </View>
+  );
 }
 
 export const Markdown = memo(MarkdownImpl);

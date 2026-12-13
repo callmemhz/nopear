@@ -23,8 +23,10 @@ import {
   buildAcpLaunchSpec, defaultModelForCli, formatHandoffContext, isCliRuntime, recordDiscoveredModels, resolveCliBin,
   type AcpLaunchSpec, type CliRuntime,
 } from './flavors';
-import { createAcpToolTracker, handleAcpUpdate, mapPermissionToPrompt, type AcpToolTracker } from './mapping';
+import { createAcpToolTracker, handleAcpUpdate, mapPermissionToPrompt, shouldAutoApprovePermission, type AcpToolTracker } from './mapping';
 import { LocalMcpBridge, type CallToolFn } from './mcp-bridge';
+import { AcpTaskTracker, readTaskOutputTail } from './tasks';
+import type { ToolDefinition } from '../tools/types';
 
 const nowIso = () => new Date().toISOString();
 
@@ -40,6 +42,8 @@ export interface CliHostDeps {
   systemPromptAppend?: (meta: SessionMeta) => string | undefined;
   /** Optional SaaS collaboration tool executor exposed to CLI sessions via loopback MCP. */
   callTool?: CallToolFn;
+  /** Optional worker-local tools (e.g. Built-in Browser automation) exposed alongside SaaS tools via loopback MCP. */
+  extraTools?: readonly ToolDefinition[];
 }
 
 interface QueuedCliSend {
@@ -56,8 +60,11 @@ interface QueuedCliSend {
 
 interface PendingPromptEntry {
   prompt: Prompt;
+  req: AcpPermissionRequest;
   questionKey: string;
   optionByLabel: Map<string, string>;
+  sessionAllowLabel?: string;
+  sessionAllowKind?: string;
   resolve: (outcome: AcpPermissionOutcome) => void;
 }
 
@@ -69,6 +76,8 @@ interface AcpLive {
   log: SyncLog;
   queue: QueuedCliSend[];
   prompts: Map<string, PendingPromptEntry>;
+  sessionAllowedKinds: Set<string>;
+  tasks: AcpTaskTracker;
 
   // Active ACP process state
   client: AcpClient | null;
@@ -226,7 +235,7 @@ export class AcpSessionHost {
   busyCount(): number {
     let n = 0;
     for (const l of this.live.values()) {
-      if (!l.disposed && (l.running || l.queue.length > 0 || l.prompts.size > 0)) n++;
+      if (!l.disposed && (l.running || l.queue.length > 0 || l.prompts.size > 0 || l.tasks.hasActive())) n++;
     }
     return n;
   }
@@ -326,8 +335,11 @@ export class AcpSessionHost {
       if (args.thinking !== undefined && !patch.runtime && l.client?.isAlive && l.acpSessionId) {
         void this.applyThinkingToClient(l, args.thinking);
       }
-      if (args.approvalMode !== undefined && !patch.runtime && l.client?.isAlive && l.acpSessionId) {
-        void this.applyApprovalModeToClient(l, args.approvalMode);
+      if (args.approvalMode !== undefined && !patch.runtime) {
+        if (l.client?.isAlive && l.acpSessionId) {
+          void this.applyApprovalModeToClient(l, args.approvalMode);
+        }
+        this.autoResolvePendingPrompts(l);
       }
     }
     this.sessionChanged(cur.id);
@@ -394,11 +406,15 @@ export class AcpSessionHost {
     if (!live || !entry) throw new OpError('not_found', `no pending prompt ${args.promptId}`);
     live.prompts.delete(args.promptId);
     const selectedLabel = args.answers[entry.questionKey] ?? Object.values(args.answers)[0] ?? '';
+    if (entry.sessionAllowLabel && entry.sessionAllowKind && selectedLabel === entry.sessionAllowLabel) {
+      live.sessionAllowedKinds.add(entry.sessionAllowKind);
+    }
     const optionId = entry.optionByLabel.get(selectedLabel);
     const outcome: AcpPermissionOutcome = optionId
       ? { outcome: 'selected', optionId }
       : { outcome: 'cancelled' };
     this.enqueue(live, async () => ({ type: 'prompt.closed', promptId: args.promptId, reason: 'answered' }), 'prompt.closed');
+    this.autoResolvePendingPrompts(live);
     this.sessionChanged(live.meta.id);
     entry.resolve(outcome);
   }
@@ -525,7 +541,7 @@ export class AcpSessionHost {
           messages,
           hasMore: start > 0,
           prompts: [...live.prompts.values()].map((p) => p.prompt),
-          tasks: [],
+          tasks: live.tasks.current(),
           queue: this.queueItems(live),
         });
       }
@@ -551,6 +567,7 @@ export class AcpSessionHost {
     if (live) {
       live.disposed = true;
       live.aborted = true;
+      live.tasks.dispose();
       this.cancelAllPrompts(live, 'cancelled');
       await this.disposeClient(live);
       for (const end of [...live.enders]) end(new OpError('not_found', `session ${id} was deleted`));
@@ -633,6 +650,51 @@ export class AcpSessionHost {
     return this.toSession(meta);
   }
 
+  async stopTask(id: string, taskId: string): Promise<void> {
+    const live = await this.ensureLive(id);
+    const task = live.tasks.getTask(taskId);
+    if (!task) throw new OpError('not_found', `no background task ${taskId}`);
+    if (live.client?.isAlive && live.acpSessionId) {
+      try {
+        await live.client.stopAsyncTask({ sessionId: live.acpSessionId, asyncTaskId: taskId });
+      } catch {
+        // Adapter may not support _session/async_task/stop; still mark stopped locally
+      }
+    }
+    live.tasks.markStopped(taskId);
+  }
+
+  async taskTranscript(args: RpcArgs<'tasks.transcript'>): Promise<RpcResult<'tasks.transcript'>> {
+    if (typeof args.runId !== 'string' || !Number.isInteger(args.step) || args.step < 0) {
+      throw new OpError('bad_request', 'runId and step are required');
+    }
+    const live = await this.ensureLive(args.sessionId);
+    const task = live.tasks.getTask(args.runId);
+    if (!task) throw new OpError('not_found', `no background run ${args.runId}`);
+    if (args.step !== 0) throw new OpError('not_found', `run ${args.runId} has no step ${args.step}`);
+    if (!task.outputFile) return { messages: [], hasMore: false, state: task.state };
+    let text = '';
+    let truncated = false;
+    try {
+      const res = await readTaskOutputTail(task.outputFile);
+      text = res.text;
+      truncated = res.truncated;
+    } catch {
+      return { messages: [], hasMore: false, state: task.state };
+    }
+    if (!text.trim()) return { messages: [], hasMore: false, state: task.state };
+    const fenced = `\`\`\`\n${text.replace(/```/g, '``\\`')}\n\`\`\``;
+    const msg: Message = {
+      id: `${args.runId}:0:out`,
+      sessionId: live.meta.id,
+      role: 'assistant',
+      ts: task.endedAt ?? task.startedAt,
+      status: 'complete',
+      blocks: [{ type: 'text', text: fenced }],
+    };
+    return { messages: [msg], hasMore: truncated, state: task.state };
+  }
+
   async waitIdle(id: string): Promise<void> {
     const live = this.live.get(id);
     if (!live) return;
@@ -645,6 +707,7 @@ export class AcpSessionHost {
     for (const l of [...this.live.values()]) {
       l.disposed = true;
       l.aborted = true;
+      l.tasks.dispose();
       this.cancelAllPrompts(l, 'cancelled');
       await this.disposeClient(l);
       await l.chain;
@@ -700,6 +763,8 @@ export class AcpSessionHost {
       log: new SyncLog(newEpoch()),
       queue: [],
       prompts: new Map(),
+      sessionAllowedKinds: new Set(),
+      tasks: null as unknown as AcpTaskTracker,
       client: null,
       clientRuntime: null,
       acpSessionId: null,
@@ -724,6 +789,17 @@ export class AcpSessionHost {
       idleWaiters: [],
       disposed: false,
     };
+    live.tasks = new AcpTaskTracker((tasks) => {
+      this.enqueue(live, async () => ({ type: 'tasks', tasks }), 'tasks');
+      if (!live.running && !live.tasks.hasActive()) {
+        this.scheduleIdleDispose(live);
+      }
+    });
+    live.tasks.hydrateFromMessages(messages, {
+      runtime: meta.runtime,
+      cwd: meta.cwd,
+      acpSessionId: meta.cliSessionIds?.claude?.id ?? meta.cliSessionId,
+    });
     this.live.set(id, live);
     return live;
   }
@@ -740,7 +816,7 @@ export class AcpSessionHost {
     const ms = this.deps.config.idleDisposeMs;
     if (!ms || ms <= 0) return;
     live.idleTimer = setTimeout(() => {
-      if (!live.running && live.prompts.size === 0 && live.queue.length === 0) {
+      if (!live.running && live.prompts.size === 0 && live.queue.length === 0 && !live.tasks.hasActive()) {
         void this.disposeClient(live);
       }
     }, ms);
@@ -949,20 +1025,71 @@ export class AcpSessionHost {
     }
   }
 
+  private async ensureMcpBridge(): Promise<LocalMcpBridge | null> {
+    if (this.mcpBridge) return this.mcpBridge;
+    if (!this.mcpBridgeStarting) {
+      this.mcpBridgeStarting = (async () => {
+        try {
+          const bridge = new LocalMcpBridge(this.deps.callTool, this.deps.extraTools);
+          await bridge.start();
+          this.mcpBridge = bridge;
+          return bridge;
+        } catch (err) {
+          console.warn(`[nopear/acp] failed to start local MCP bridge: ${(err as Error)?.message ?? err}`);
+          return null;
+        } finally {
+          this.mcpBridgeStarting = null;
+        }
+      })();
+    }
+    return this.mcpBridgeStarting;
+  }
+
   private async readExtraMcpServers(): Promise<AcpMcpServerSpec[]> {
     const file = join(this.deps.config.home, 'mcp.json');
     if (!existsSync(file)) return [];
     try {
       const raw = JSON.parse(await readFile(file, 'utf8')) as {
-        mcpServers?: Record<string, { url?: string; serverUrl?: string; headers?: Record<string, string> }>;
+        mcpServers?: Record<
+          string,
+          {
+            url?: string;
+            serverUrl?: string;
+            headers?: Record<string, string>;
+            includeTools?: string[];
+            excludeTools?: string[];
+          }
+        >;
       };
       const out: AcpMcpServerSpec[] = [];
       for (const [name, cfg] of Object.entries(raw.mcpServers ?? {})) {
         const url = cfg?.url || cfg?.serverUrl;
         if (!name || !url || !/^https?:\/\//i.test(url)) continue;
-        const headers = Object.entries(cfg.headers ?? {})
-          .filter(([, v]) => typeof v === 'string')
-          .map(([k, v]) => ({ name: k, value: v }));
+        const headerEntries = Object.entries(cfg.headers ?? {}).filter(([, v]) => typeof v === 'string');
+        const includeTools = Array.isArray(cfg.includeTools)
+          ? cfg.includeTools.filter((x): x is string => typeof x === 'string' && x.length > 0)
+          : [];
+        const excludeTools = Array.isArray(cfg.excludeTools)
+          ? cfg.excludeTools.filter((x): x is string => typeof x === 'string' && x.length > 0)
+          : [];
+
+        if (includeTools.length > 0 || excludeTools.length > 0) {
+          const bridge = await this.ensureMcpBridge();
+          if (bridge) {
+            out.push(
+              bridge.registerProxy({
+                name,
+                url,
+                headers: Object.fromEntries(headerEntries),
+                includeTools: includeTools.length > 0 ? includeTools : undefined,
+                excludeTools: excludeTools.length > 0 ? excludeTools : undefined,
+              }),
+            );
+            continue;
+          }
+        }
+
+        const headers = headerEntries.map(([k, v]) => ({ name: k, value: v }));
         out.push({ name, type: 'http', url, headers });
       }
       return out;
@@ -973,26 +1100,9 @@ export class AcpSessionHost {
 
   private async mcpServersFor(sessionId: string): Promise<AcpMcpServerSpec[]> {
     const servers: AcpMcpServerSpec[] = [];
-    if (this.deps.callTool) {
-      if (!this.mcpBridge) {
-        if (!this.mcpBridgeStarting) {
-          this.mcpBridgeStarting = (async () => {
-            try {
-              const bridge = new LocalMcpBridge(this.deps.callTool!);
-              await bridge.start();
-              this.mcpBridge = bridge;
-              return bridge;
-            } catch (err) {
-              console.warn(`[nopear/acp] failed to start local MCP bridge: ${(err as Error)?.message ?? err}`);
-              return null;
-            } finally {
-              this.mcpBridgeStarting = null;
-            }
-          })();
-        }
-        await this.mcpBridgeStarting;
-      }
-      if (this.mcpBridge) servers.push(this.mcpBridge.specForSession(sessionId));
+    if (this.deps.callTool || (this.deps.extraTools && this.deps.extraTools.length > 0)) {
+      const bridge = await this.ensureMcpBridge();
+      if (bridge) servers.push(bridge.specForSession(sessionId));
     }
     const extra = await this.readExtraMcpServers();
     for (const s of extra) {
@@ -1152,6 +1262,7 @@ export class AcpSessionHost {
   }
 
   private handleSessionUpdate(live: AcpLive, update: Parameters<typeof handleAcpUpdate>[0]): void {
+    if (!live.replayingLoad && live.tasks.observeAcpUpdate(update)) return;
     if (!live.running || !live.toolTracker || live.replayingLoad) return;
     handleAcpUpdate(update, {
       onDelta: (kind, text) => {
@@ -1175,6 +1286,7 @@ export class AcpSessionHost {
         }, 'message.delta');
       },
       onToolCall: (id, name, input) => {
+        live.tasks.observeToolCall(id, name, input);
         const lm = this.ensureLiveAssistant(live);
         lm.blocks.push({ type: 'tool_call', id, name, input });
         const snap = structuredClone(lm);
@@ -1188,6 +1300,7 @@ export class AcpSessionHost {
         this.enqueue(live, async () => ({ type: 'tool.progress', toolCallId, text: trimmed }), 'tool.progress');
       },
       onToolResult: (toolCallId, toolName, text, isError) => {
+        live.tasks.observeToolResult(toolCallId, toolName, text, nowIso());
         live.toolResultChain = live.toolResultChain.then(async () => {
           if (live.liveMsg && live.liveMsg.blocks.length > 0) {
             await this.flushLiveAssistant(live, 'complete');
@@ -1206,24 +1319,35 @@ export class AcpSessionHost {
     }, live.toolTracker);
   }
 
+  private autoResolvePendingPrompts(live: AcpLive): void {
+    const mode = live.meta.approvalMode ?? 'yolo';
+    for (const [promptId, entry] of [...live.prompts.entries()]) {
+      const auto = shouldAutoApprovePermission(mode, entry.req, live.sessionAllowedKinds);
+      if (!auto) continue;
+      live.prompts.delete(promptId);
+      this.enqueue(live, async () => ({ type: 'prompt.closed', promptId, reason: 'answered' }), 'prompt.closed');
+      entry.resolve({ outcome: 'selected', optionId: auto.optionId });
+    }
+  }
+
   private handlePermissionRequest(live: AcpLive, req: AcpPermissionRequest): Promise<AcpPermissionOutcome> {
     if (live.disposed || live.aborted) {
       return Promise.resolve({ outcome: 'cancelled' });
     }
     const mode = live.meta.approvalMode ?? 'yolo';
-    if (mode === 'yolo') {
-      const opts = req.options ?? [];
-      const allow = opts.find((o) => o.kind === 'allow_always')
-        ?? opts.find((o) => o.kind === 'allow_once')
-        ?? opts[0];
-      if (allow) return Promise.resolve({ outcome: 'selected', optionId: allow.optionId });
+    const auto = shouldAutoApprovePermission(mode, req, live.sessionAllowedKinds);
+    if (auto) {
+      return Promise.resolve({ outcome: 'selected', optionId: auto.optionId });
     }
     const mapped = mapPermissionToPrompt(live.meta.id, req);
     return new Promise<AcpPermissionOutcome>((resolve) => {
       live.prompts.set(mapped.prompt.id, {
         prompt: mapped.prompt,
+        req,
         questionKey: mapped.questionKey,
         optionByLabel: mapped.optionByLabel,
+        sessionAllowLabel: mapped.sessionAllowLabel,
+        sessionAllowKind: mapped.sessionAllowKind,
         resolve,
       });
       this.enqueue(live, async () => ({ type: 'prompt.opened', prompt: mapped.prompt }), 'prompt.opened');

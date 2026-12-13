@@ -332,6 +332,11 @@ export class AcpClient {
     return this.request<{ outcome?: string }>('_session/steering', params, 15_000);
   }
 
+  /** ACP extension `_session/async_task/stop` supported by claude-agent-acp. */
+  stopAsyncTask(params: { sessionId: string; asyncTaskId: string }): Promise<{ stopped?: boolean }> {
+    return this.request<{ stopped?: boolean }>('_session/async_task/stop', params, 15_000);
+  }
+
   setConfigOption(params: { sessionId: string; configId: string; value: string }): Promise<unknown> {
     return this.request('session/set_config_option', params, 15_000);
   }

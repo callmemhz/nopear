@@ -5,7 +5,8 @@ import { join } from 'node:path';
 export type ParsedDeepLink =
   | { kind: 'auth'; token: string }
   | { kind: 'auth-error'; error: 'not_allowed' | 'access_pending' | string }
-  | { kind: 'claim'; workerId: string; token: string };
+  | { kind: 'claim'; workerId: string; token: string }
+  | { kind: 'session'; workerId: string; sessionId: string };
 
 export function parseNoPearDeepLink(rawUrl: string): ParsedDeepLink | null {
   const trimmed = rawUrl.trim();
@@ -38,6 +39,15 @@ export function parseNoPearDeepLink(rawUrl: string): ParsedDeepLink | null {
     const t = (u.searchParams.get('t') ?? '').trim();
     if (w && t) {
       return { kind: 'claim', workerId: w, token: t };
+    }
+  }
+
+  if (target === 's') {
+    const parts = u.pathname.replace(/^\/+/, '').split('/').filter(Boolean);
+    const workerId = decodeURIComponent(parts[0] ?? '').trim();
+    const sessionId = decodeURIComponent(parts[1] ?? '').trim();
+    if (workerId && sessionId) {
+      return { kind: 'session', workerId, sessionId };
     }
   }
 

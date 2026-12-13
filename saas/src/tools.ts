@@ -2,7 +2,7 @@
 import { randomId } from '@nopear/core/crypto';
 import {
   CARD_STATES, SESSION_CLASS_TOOLS, validateToolArgs,
-  type Block, type CardMoveState, type CardPatch, type CardState, type MemoryScope, type Message, type RpcOp,
+  type Block, type CardMoveState, type CardPatch, type CardState, type MemoryScope, type Message, type QueueDelivery, type RpcOp,
   type Session, type ToolErrorCode, type ToolName, type ToolOutcome,
 } from '@nopear/protocol';
 import { CollabError, type Collab, type ToolCaller } from './collab';
@@ -16,16 +16,21 @@ export const TOOL_HTTP_STATUS: Record<ToolErrorCode, number> = {
 
 const MEMORY_PREVIEW_CHARS = 200;
 const HISTORY_LIMIT_DEFAULT = 50;
+const WAIT_TIMEOUT_DEFAULT_MS = 15_000;
+const WAIT_POLL_INTERVAL_MS = 300;
+const WAIT_TAIL_MESSAGES = 4;
 
 type Args = Record<string, unknown>;
 type Handler = (c: Collab, caller: ToolCaller, a: Args) => Promise<unknown>;
 
 const opt = <T>(v: unknown): T | undefined => (v === undefined ? undefined : (v as T));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function callerPath(caller: ToolCaller, path: unknown): { workerId: string; path: string } | null {
+function callerPath(caller: ToolCaller, path: unknown, explicitWorkerId?: unknown): { workerId: string; path: string } | null {
   if (path === undefined) return null;
-  if (caller.workerId === null) throw new CollabError('bad_request', 'path requires a calling machine');
-  return { workerId: caller.workerId, path: path as string };
+  const targetWorkerId = typeof explicitWorkerId === 'string' && explicitWorkerId.trim() ? explicitWorkerId.trim() : caller.workerId;
+  if (targetWorkerId === null) throw new CollabError('bad_request', 'path requires a calling machine');
+  return { workerId: targetWorkerId, path: path as string };
 }
 
 /**
@@ -73,14 +78,14 @@ const HANDLERS: Record<ToolName, Handler> = {
     return { project, memory, cardCounts };
   },
   async project_create(c, caller, a) {
-    const p = callerPath(caller, a.path);
+    const p = callerPath(caller, a.path, a.workerId);
     const project = await c.createProject(caller.userId, {
       name: a.name as string, description: opt<string>(a.description), paths: p ? { [p.workerId]: p.path } : {},
     });
     return { project };
   },
   async project_update(c, caller, a) {
-    const p = callerPath(caller, a.path);
+    const p = callerPath(caller, a.path, a.workerId);
     const id = a.projectId as string;
     const paths = p ? { ...(await c.getProject(caller.userId, id)).paths, [p.workerId]: p.path } : undefined;
     const project = await c.updateProject(caller.userId, id, { name: opt<string>(a.name), description: opt<string>(a.description), paths });
@@ -161,7 +166,8 @@ const HANDLERS: Record<ToolName, Handler> = {
 
     let runtime = opt<string>(a.runtime);
     let model = opt<string>(a.model);
-    let approvalMode: string | undefined;
+    let approvalMode = opt<string>(a.approvalMode);
+    if (typeof a.title === 'string' && a.title.trim()) args.title = a.title.trim();
     if (caller.workerId && caller.sessionId) {
       args.parentSessionId = caller.sessionId;
       args.parentWorkerId = caller.workerId;
@@ -171,7 +177,7 @@ const HANDLERS: Record<ToolName, Handler> = {
           const parent = parentRes.session;
           if (runtime === undefined && parent?.runtime) runtime = parent.runtime;
           if (model === undefined && parent?.model && (!a.runtime || a.runtime === parent.runtime)) model = parent.model;
-          if (parent?.approvalMode) approvalMode = parent.approvalMode;
+          if (approvalMode === undefined && parent?.approvalMode) approvalMode = parent.approvalMode;
         } catch {
           // Best-effort parent inheritance
         }
@@ -183,6 +189,55 @@ const HANDLERS: Record<ToolName, Handler> = {
 
     const res = await workerRpc<{ session: Session }>(c, workerId, 'sessions.create', args);
     return { sessionId: res.session.id };
+  },
+  async session_send(c, _caller, a) {
+    const workerId = a.workerId as string;
+    const delivery = opt<QueueDelivery>(a.delivery);
+    const res = await workerRpc<{ queued: boolean }>(c, workerId, 'messages.send', {
+      sessionId: a.sessionId as string,
+      text: a.prompt as string,
+      clientMsgId: `tool-${randomId(8)}`,
+      ...(delivery ? { delivery } : {}),
+    });
+    return { queued: res.queued };
+  },
+  async session_stop(c, _caller, a) {
+    const workerId = a.workerId as string;
+    const sessionId = a.sessionId as string;
+    const cur = await workerRpc<{ session: Session }>(c, workerId, 'sessions.get', { sessionId });
+    if (cur.session.status !== 'running') {
+      return { ok: true, stopped: false, status: cur.session.status };
+    }
+    await workerRpc<Record<string, never>>(c, workerId, 'sessions.interrupt', { sessionId });
+    return { ok: true, stopped: true, status: 'idle' };
+  },
+  async session_wait(c, _caller, a) {
+    const workerId = a.workerId as string;
+    const sessionId = a.sessionId as string;
+    const timeoutMs = opt<number>(a.timeoutMs) ?? WAIT_TIMEOUT_DEFAULT_MS;
+    const deadline = Date.now() + timeoutMs;
+    let cur = (await workerRpc<{ session: Session }>(c, workerId, 'sessions.get', { sessionId })).session;
+    while (cur.status === 'running' && cur.promptCount === 0 && Date.now() < deadline) {
+      const remain = deadline - Date.now();
+      if (remain <= 0) break;
+      await sleep(Math.min(WAIT_POLL_INTERVAL_MS, remain));
+      cur = (await workerRpc<{ session: Session }>(c, workerId, 'sessions.get', { sessionId })).session;
+    }
+    const page = await workerRpc<{ messages: Message[] }>(c, workerId, 'messages.page', {
+      sessionId, limit: WAIT_TAIL_MESSAGES,
+    });
+    return {
+      sessionId: cur.id,
+      status: cur.status,
+      title: cur.title,
+      preview: cur.preview,
+      promptCount: cur.promptCount,
+      settled: cur.status !== 'running' || cur.promptCount > 0,
+      messages: (page.messages ?? []).map((m) => ({
+        role: m.role, ts: m.ts,
+        text: m.blocks.map(blockText).filter((t): t is string => t !== null).join('\n'),
+      })),
+    };
   },
   async session_tag(c, caller, a) {
     const projectId = a.projectId as string | null;

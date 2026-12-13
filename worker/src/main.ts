@@ -66,7 +66,14 @@ async function main(): Promise<void> {
   const tunnel = new TunnelClient({
     config, identity, gateway,
     // Account auto-compaction rides on every authz push; unclaimed (no settings) falls back to the defaults.
-    onAuthz: (f) => host.setAutoCompact(f.claimed ? f.autoCompact : undefined),
+    onAuthz: (f) => {
+      host.setAutoCompact(f.claimed ? f.autoCompact : undefined);
+      if (!f.claimed) {
+        void host.setAccountProviders([]);
+      } else if (f.apiProviders !== undefined) {
+        void host.setAccountProviders(f.apiProviders);
+      }
+    },
     onClaimLink: (url) => {
       console.log('\n[nopear] 本机尚未认领。登录 SaaS 后打开下面的链接（或扫码）认领这台机器（10 分钟内有效）：');
       console.log(url);
@@ -133,8 +140,15 @@ async function main(): Promise<void> {
   }
 }
 
-// Defense in depth: a stray background rejection is logged, never fatal (Node would otherwise exit the worker).
-// Log the error object only — never request/config payloads (secrets).
+// Defense in depth:
+// 1) Ignore EPIPE / SIGPIPE on stdout/stderr so if a parent GUI host restarts or closes a log pipe,
+//    `console.log` / `console.warn` never terminates the worker process.
+// 2) A stray background rejection is logged, never fatal (Node would otherwise exit the worker).
+process.stdout?.on?.('error', () => {});
+process.stderr?.on?.('error', () => {});
+if (process.platform !== 'win32') {
+  process.on('SIGPIPE', () => {});
+}
 process.on('unhandledRejection', (e) => console.error('[nopear] unhandled rejection', e));
 
 main().catch((err: unknown) => {

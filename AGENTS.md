@@ -40,9 +40,9 @@ NoPear 包含 **1 套协议 + 1 套共享核心 + 3 个客户端**（以及 `saa
 4. **设置页与工作区枢纽（Settings & Workspace Hub）**
    - 设置页顶部展示 **Agent 额度**（`UsagePanel`：`agy usage` 与 Claude Code `/usage` 实时配额进度条）。
    - 第二块为 **工作区**（`WorkspaceSection`）：支持「快速记一条」卡片到收件箱，以及 **看板 / 项目 / 记忆 / 机器**（管理员含管理后台）磁贴入口。
-   - 随后依次为：跨机器派生会话、端到端加密（E2E）、上下文自动压缩、白名单成员、个人 API Token（MCP 配置一键复制）、已授权设备。
+   - 随后依次为：**NoPear API 模型密钥（跟随账号）**（`ApiProvidersSection`）、桌面通知、跨机器派生会话、端到端加密（E2E）、上下文自动压缩、白名单成员、个人 API Token（MCP 配置一键复制）。
 5. **允许的平台专属增强（不反向污染其他端）**
-   - **macOS (`macos/`)**：无顶部系统标题栏留白（红绿灯与 33pt 紧凑标签栏平齐）、递归左右/上下 Split-Pane 多分屏 + 每分屏 Group 多标签页（`⌘T` 新建标签、`⌘W` 关标签、拖拽标签排序/跨组合并/拆出分屏、拖拽分屏组换位与重新停靠）、菜单栏常驻 (`NSStatusItem`)、Dock 角标、内置本机 Worker 自动上线与防休眠 (`LocalWorkerSupervisor`)。
+   - **macOS (`macos/`)**：无顶部系统标题栏留白（红绿灯与 33pt 紧凑标签栏平齐）、递归左右/上下 Split-Pane 多分屏 + 每分屏 Group 多标签页（`⌘T` 新建标签、`⌘W` 关标签、拖拽标签排序/跨组合并/拆出分屏、拖拽分屏组换位与重新停靠）、**内置分屏浏览器（`BrowserPane` + `DesktopBrowserBridge`，支持 `http://localhost:<port>` 自动右侧预览、Console 报错与网页截图一键回灌会话、跨 `NoPear API` 与 `Claude Code / Codex / Antigravity / Grok` 全 Agent 实时驱动，无桌面时自动回退无头 Chromium CDP）**、菜单栏常驻 (`NSStatusItem`)、Dock 角标、内置本机 Worker 自动上线与防休眠 (`LocalWorkerSupervisor`)。
    - **Mobile (`mobile/`)**：侧滑抽屉手势、扫码认领机器、移动端安全区与触控交互。
 
 ---
@@ -57,8 +57,8 @@ NoPear 包含 **1 套协议 + 1 套共享核心 + 3 个客户端**（以及 `saa
 | **登录与 OAuth 回调** | `routes/login.tsx`, `routes/auth-callback.tsx` | `deeplink.ts`, `main.ts` (`nopear://auth`) | `app/login.tsx` |
 | **极简侧栏与会话列表** | `components/Sidebar.tsx`, `components/SessionList.tsx` | `main.ts` (窗口红绿灯与快捷键 `⌘B`) | `src/drawer/`, `app/index.tsx` |
 | **内联新建会话** | `routes/new-session.tsx`, `components/DirPicker.tsx` | `main.ts` (`⌘N` / `⌘T`) | `app/new.tsx`, `src/dirPicker.ts` |
-| **会话时间线与分屏工作台** | `routes/session.tsx`, `workbench/{DesktopWorkbench,splitTree}.tsx`, `components/{MessageList,AssistantTurn,ToolCard,Composer,ModelPicker,AskCard,BtwPanel,FilePreviewModal}.tsx` | `main.ts` (分屏与标签菜单快捷键) | `app/s/`, `src/components/` |
-| **设置、额度与工作区** | `routes/settings.tsx`, `components/UsagePanel.tsx` | —（直接复用 `web/src/routes/settings.tsx`） | `app/settings.tsx` |
+| **会话时间线与分屏工作台** | `routes/session.tsx`, `workbench/{DesktopWorkbench,BrowserPane,splitTree}.tsx`, `components/{MessageList,AssistantTurn,ToolCard,Composer,ModelPicker,AskCard,BtwPanel,FilePreviewModal}.tsx` | `main.ts` (分屏与标签菜单快捷键), `browser-bridge.ts` (内置浏览器与 `worker/src/agent/tools/browser.ts` 联动) | `app/s/`, `src/components/` |
+| **设置、额度与工作区** | `routes/settings.tsx`, `components/{UsagePanel,ApiProvidersSection}.tsx` | —（直接复用 `web/src/routes/settings.tsx`） | `app/settings.tsx` |
 | **看板 / 机器 / 项目 / 记忆** | `routes/{board,machines,projects,project,global-memory,memory}.tsx` | `local-worker.ts` (内置本机 Worker 托管) | `app/{board,machines,projects,project,collab-memory,memory}.tsx` |
 
 ---

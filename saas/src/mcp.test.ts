@@ -32,11 +32,11 @@ async function connect(): Promise<Client> {
   return client;
 }
 
-test('initialize + tools/list returns the 15 catalog tools with their JSON Schemas', async () => {
+test('initialize + tools/list returns the 18 catalog tools with their JSON Schemas', async () => {
   const client = await connect();
   try {
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 15);
+    assert.equal(tools.length, 18);
     assert.deepEqual(tools.map((t) => t.name), TOOL_CATALOG.map((t) => t.name));
     for (const def of TOOL_CATALOG) {
       const t = tools.find((x) => x.name === def.name)!;

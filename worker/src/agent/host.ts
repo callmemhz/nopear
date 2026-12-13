@@ -17,6 +17,8 @@ import {
   PAGE_MAX,
   SNAPSHOT_PAGE,
   TOOL_PROGRESS_MAX_CHARS,
+  type AccountApiProviderPatch,
+  type AccountApiProviderSecret,
   type AgentRuntime,
   type AutoCompactSettings,
   type Block,
@@ -69,6 +71,7 @@ import {
 } from './titles';
 import { newEpoch, SyncLog, type Uncursored } from './synclog';
 import { createEventBus, readRunStatus, subagentRunsDir, TaskTracker, taskState, type EventBus } from './tasks';
+import { createBrowserTool, disposeSharedHeadlessBrowser } from './tools/browser';
 import { createCoreCodingTools } from './tools/builtin';
 import { SubagentCoordinator } from './tools/subagent';
 import type { ImageContent, ToolDefinition } from './tools/types';
@@ -241,6 +244,7 @@ export class SessionHost {
   private readonly live = new Map<string, Live>();
   private readonly loading = new Map<string, Promise<Live>>();
   private readonly listeners = new Set<(s: Session, removed?: boolean) => void>();
+  private readonly workerInfoListeners = new Set<() => void>();
   private readonly cli: AcpSessionHost;
   private closed = false;
   private autoCompact: AutoCompactSettings | null = null;
@@ -256,6 +260,7 @@ export class SessionHost {
       onTagged: deps.onTagged ? (pid) => this.tagged(pid) : undefined,
       systemPromptAppend: deps.systemPromptAppend,
       callTool: deps.callTool,
+      extraTools: [createBrowserTool({ nopearHome: deps.config.home })],
     });
   }
 
@@ -307,8 +312,56 @@ export class SessionHost {
   async syncOpenRouterModels(): Promise<{ count: number; models: import('@nopear/protocol').ModelInfo[] }> {
     const { count } = await syncOpenRouterFreeModels({ modelsPath: this.cfg.piModelsPath });
     await this.deps.models.refresh();
+    this.notifyWorkerInfoChange();
     const models = await listModels(this.deps.models);
     return { count, models };
+  }
+
+  async setAccountProviders(providers: AccountApiProviderSecret[] | undefined): Promise<void> {
+    await this.deps.models.setAccountProviders(providers);
+    this.notifyWorkerInfoChange();
+  }
+
+  getProviders(): RpcResult<'models.getProviders'> {
+    return {
+      accountProviders: this.deps.models.getAccountProvidersView(),
+      localCandidates: this.deps.models.getLocalCandidatesView(),
+    };
+  }
+
+  async putProviders(args: {
+    patches: AccountApiProviderPatch[];
+    importLocalIds?: string[];
+  }): Promise<RpcResult<'models.putProviders'>> {
+    if (!Array.isArray(args?.patches)) throw new OpError('bad_request', 'patches must be an array');
+    let out;
+    try {
+      out = await this.deps.models.patchAccountProviders(args.patches, args.importLocalIds);
+    } catch (err) {
+      throw new OpError('bad_request', err instanceof Error ? err.message : String(err));
+    }
+    this.notifyWorkerInfoChange();
+    return out;
+  }
+
+  async probeChannel(args: { baseUrl: string; apiKey?: string; providerId?: string }): Promise<{ models: string[] }> {
+    try {
+      const models = await this.deps.models.probeChannelModels(args);
+      return { models };
+    } catch (err) {
+      throw new OpError('bad_request', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  onWorkerInfoChange(listener: () => void): () => void {
+    this.workerInfoListeners.add(listener);
+    return () => {
+      this.workerInfoListeners.delete(listener);
+    };
+  }
+
+  private notifyWorkerInfoChange(): void {
+    for (const cb of this.workerInfoListeners) cb();
   }
 
   async workerInfo(): Promise<WorkerInfo> {
@@ -753,6 +806,9 @@ export class SessionHost {
     for (let step = 0; step < MAX_TOOL_TURNS; step++) {
       if (ac.signal.aborted || live.disposed) return;
 
+      // Re-resolve model against latest ModelRuntime so keys added in Settings take effect immediately on open sessions
+      const refreshedModel = resolveModel(this.deps.models, live.meta.model || modelKey(live.model));
+      if (refreshedModel) live.model = refreshedModel;
       const model = live.model;
       const systemPrompt = this.buildSystemPrompt(live.meta, live.tools);
       const llmTools = this.toLlmTools(live.tools);
@@ -1448,6 +1504,7 @@ export class SessionHost {
   async shutdown(): Promise<void> {
     this.closed = true;
     await this.cli.shutdown();
+    disposeSharedHeadlessBrowser();
     for (const l of [...this.live.values()]) {
       for (const a of [...l.asks.values()]) a.cancel();
       l.turnAbort?.abort();
@@ -1593,6 +1650,8 @@ export class SessionHost {
         .find((t) => t.trim()) ?? '';
 
     if (!firstUser.trim()) return;
+    // Don't fire a second title call at an already failing/rate-limited model when the first turn produced no reply yet.
+    if (!firstReply.trim() && live.lastError) return;
     const model = live.model;
     if (!model) return;
 
@@ -1732,6 +1791,7 @@ export class SessionHost {
 
     const subagents = new SubagentCoordinator({
       sessionId: meta.id,
+      nopearHome: this.cfg.home,
       agentDir: this.cfg.agentDir,
       getSessionFile: () => live.meta.sessionFile,
       getCwd: () => live.meta.cwd,
@@ -1769,6 +1829,7 @@ export class SessionHost {
 
     const allTools: ToolDefinition[] = [
       ...createCoreCodingTools(meta.cwd),
+      createBrowserTool({ nopearHome: this.cfg.home }),
       subagents.createTool(),
       askTool,
       renameTool,

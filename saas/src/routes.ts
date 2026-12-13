@@ -353,7 +353,7 @@ export function registerRoutes(app: FastifyInstance, d: RouteDeps): void {
 
   app.get('/api/settings', api(async (u) => ({ settings: await collab.getSettings(u.id) })));
   app.patch('/api/settings', api(async (u, req) => {
-    const b = pick(bodyOf(req), ['e2e', 'crossMachineSpawn', 'autoCompact'] as const);
+    const b = pick(bodyOf(req), ['e2e', 'crossMachineSpawn', 'autoCompact', 'apiProviders'] as const);
     return { settings: await collab.setSettings(u.id, b as Parameters<Collab['setSettings']>[1]) };
   }));
 

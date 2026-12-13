@@ -1,5 +1,5 @@
 // SaasStore — abstract storage interface (Postgres can implement the same later).
-import type { AccessRequest, AccessRequestStatus, AccountSettings, AllowlistRole, Card, CardState, MemoryDoc, MemoryScope, Project, SessionIndexEntry } from '@nopear/protocol';
+import type { AccessRequest, AccessRequestStatus, AccountApiProviderSecret, AccountApiProviderView, AccountSettings, AllowlistRole, Card, CardState, MemoryDoc, MemoryScope, Project, SessionIndexEntry } from '@nopear/protocol';
 
 export interface UserRow {
   id: string; email: string; googleSub: string | null; createdAt: string;
@@ -156,6 +156,8 @@ export interface SaasStore {
     /** Default `{ e2e: false }`. */
     get(userId: string): Promise<AccountSettings>;
     put(userId: string, s: AccountSettings): Promise<AccountSettings>;
+    getApiProviders(userId: string): Promise<AccountApiProviderSecret[]>;
+    putApiProviders(userId: string, list: AccountApiProviderSecret[]): Promise<AccountApiProviderView[]>;
   };
   close(): Promise<void>;
 }
