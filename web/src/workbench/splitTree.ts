@@ -1099,15 +1099,39 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
         return;
       }
 
-      // 1) If this session is ALREADY visible on screen as the active tab of any open split pane
-      //    (and caller didn't explicitly ask to move/open in a specific pane or new tab), simply focus that visible pane
-      //    instead of duplicating the same live session into two side-by-side panes.
-      if (!opts?.targetPaneId && !opts?.newTab && !opts?.moveFromOtherPanes) {
-        const visibleLeaf = collectLeaves(st.root).find((l) => sameRef(getActiveTab(l).session, ref));
-        if (visibleLeaf) {
-          flashSeq += 1;
-          commit(st.root, visibleLeaf.id, { flash: { paneId: visibleLeaf.id, seq: flashSeq } });
-          return;
+      // 1) If this session is ALREADY open anywhere (in any panel/tab of the active Group, OR in another Workspace Group),
+      //    jump straight to that Group + panel + tab instead of overwriting or duplicating!
+      if (!opts?.targetPaneId && !opts?.replaceActive && !opts?.moveFromOtherPanes) {
+        for (const leaf of collectLeaves(st.root)) {
+          const hit = leaf.tabs.find((t) => sameRef(t.session, ref));
+          if (hit) {
+            const next = modifyLeaf(st.root, leaf.id, (l) => ({ ...l, activeTabId: hit.id }));
+            flashSeq += 1;
+            commit(next, leaf.id, { flash: { paneId: leaf.id, seq: flashSeq } });
+            return;
+          }
+        }
+        for (const grp of st.groups) {
+          if (grp.id === st.activeGroupId) continue;
+          for (const leaf of collectLeaves(grp.root)) {
+            const hit = leaf.tabs.find((t) => sameRef(t.session, ref));
+            if (hit) {
+              const nextRoot = modifyLeaf(grp.root, leaf.id, (l) => ({ ...l, activeTabId: hit.id }));
+              const nextGroups = st.groups.map((g) =>
+                g.id === grp.id
+                  ? {
+                      ...g,
+                      root: nextRoot,
+                      focusedPaneId: leaf.id,
+                      lastChatPaneId: leaf.id,
+                    }
+                  : g,
+              );
+              flashSeq += 1;
+              commitGroups(nextGroups, grp.id, { flash: { paneId: leaf.id, seq: flashSeq } });
+              return;
+            }
+          }
         }
       }
 
@@ -1164,9 +1188,10 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
       }
 
       const active = getActiveTab(freshTarget);
-      const shouldReplace = opts?.replaceActive !== false && !opts?.newTab && !active.browser;
+      const isBlankDraft = active.session === null && !active.browser;
+      const shouldReplace = Boolean(opts?.replaceActive) || (isBlankDraft && !opts?.newTab);
 
-      if (shouldReplace) {
+      if (shouldReplace && !active.browser) {
         const next = modifyLeaf(cleanedRoot, freshTarget.id, (l) => ({
           ...l,
           tabs: l.tabs.map((t) => (t.id === active.id ? { id: t.id, session: ref } : t)),

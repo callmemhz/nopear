@@ -115,13 +115,12 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, projec
     const targetRef = getActiveTab(targetLeaf).session;
     active = isOnWorkbench && sameRef(targetRef, ref);
     if (isOnWorkbench) {
-      const visibleIdx = allLeaves.findIndex((l) => sameRef(getActiveTab(l).session, ref));
-      if (!active && visibleIdx >= 0 && allLeaves[visibleIdx]!.id !== targetLeaf.id) {
+      const openInActiveGroup = allLeaves.some((l) => l.tabs.some((t) => sameRef(t.session, ref)));
+      if (!active && openInActiveGroup) {
         openInOtherPane = true;
       }
       if (wbGroups && wbGroups.length > 1) {
-        const activeGrpHit = allLeaves.some((l) => l.tabs.some((t) => sameRef(t.session, ref)));
-        if (activeGrpHit) {
+        if (openInActiveGroup) {
           ownerGroupName = activeGroupName;
           ownerIsActiveGroup = true;
         } else {
@@ -148,6 +147,7 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, projec
     split?: 'horizontal' | 'vertical';
     targetPaneId?: string;
     newTab?: boolean;
+    replaceActive?: boolean;
     moveFromOtherPanes?: boolean;
   }) => {
     setCtxPos(null);
@@ -163,7 +163,7 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, projec
   };
   const baseTip = [s.title || '未命名会话', [projectName, label, s.preview].filter(Boolean).join(' · ')].filter(Boolean).join('\n');
   const tip = desktop
-    ? `${baseTip}\n(右键菜单 · 单击在当前面板打开 · ⌥单击新标签 · ⌘单击分屏 · 也可直接拖进顶部 Group)`
+    ? `${baseTip}\n(单击：已打开则直接跳转，未打开则新建标签 · ⌘单击分屏 · 右键更多)`
     : baseTip;
   const previewText = s.preview?.replace(/\s+/g, ' ').trim();
   const detailed = density === 'detailed';
@@ -193,8 +193,10 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, projec
           e.preventDefault();
           clearUnreadFor(s.workerId, s.id);
           const split = e.metaKey ? (e.altKey ? 'vertical' : 'horizontal') : undefined;
-          const newTab = !e.metaKey && e.altKey;
-          useWorkbench.getState().openSession(ref, { split, newTab });
+          useWorkbench.getState().openSession(ref, {
+            split,
+            replaceActive: !split && e.shiftKey,
+          });
           if (pathname !== '/') void navigate({ to: '/' });
         }
         onSelect?.();
@@ -315,33 +317,11 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, projec
               <button
                 type="button"
                 role="menuitem"
-                onClick={() => {
-                  const targetLeaf = wbRoot ? resolveChatTargetLeaf(wbRoot, wbFocusId, wbLastChatId) : undefined;
-                  openInWorkbench({
-                    targetPaneId: targetLeaf?.id,
-                    moveFromOtherPanes: true,
-                  });
-                }}
+                onClick={() => openInWorkbench()}
                 className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
               >
-                <span>在当前面板打开</span>
+                <span>在新标签页打开（已开则跳转）</span>
                 <span className="text-[11px] text-faint">单击</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const targetLeaf = wbRoot ? resolveChatTargetLeaf(wbRoot, wbFocusId, wbLastChatId) : undefined;
-                  openInWorkbench({
-                    targetPaneId: targetLeaf?.id,
-                    newTab: true,
-                    moveFromOtherPanes: true,
-                  });
-                }}
-                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
-              >
-                <span>在新标签页打开</span>
-                <span className="text-[11px] text-faint">⌥单击</span>
               </button>
               <button
                 type="button"
@@ -360,6 +340,22 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, projec
               >
                 <span>在下方新建面板打开</span>
                 <span className="text-[11px] text-faint">⌘⌥单击</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const targetLeaf = wbRoot ? resolveChatTargetLeaf(wbRoot, wbFocusId, wbLastChatId) : undefined;
+                  openInWorkbench({
+                    targetPaneId: targetLeaf?.id,
+                    replaceActive: true,
+                    moveFromOtherPanes: true,
+                  });
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-subtle hover:bg-hover hover:text-ink"
+              >
+                <span>替换当前标签页打开</span>
+                <span className="text-[11px] text-faint">⇧单击</span>
               </button>
 
               <div className="my-1 h-px bg-line" />

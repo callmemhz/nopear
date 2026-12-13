@@ -93,7 +93,8 @@ describe('splitTree group tabs & 6-zone drag-and-drop', () => {
     expect(leaves[1]!.tabs[0]!.browser?.title).toBe('Dashboard');
   });
 
-  it('predictably opens sidebar sessions in focused chat pane, ignores hidden tabs in other panes, and never overwrites browser pane', () => {
+  it('jumps directly to already-open sessions and opens unopened sessions in a new tab without overwriting', () => {
+    const s5 = { workerId: 'w2', sessionId: 's5' };
     // Setup: Left pane has [s1 (active), s2 (hidden)], Right pane has [s3 (active), s4 (hidden)]
     let left = createLeaf({ session: s1 });
     left = { ...left, tabs: [...left.tabs, createSessionTab(s2)] };
@@ -102,6 +103,17 @@ describe('splitTree group tabs & 6-zone drag-and-drop', () => {
     const splitRoot = splitPaneNode(left, left.id, 'horizontal', right);
 
     useWorkbench.setState({
+      groups: [
+        {
+          id: 'g_main',
+          name: 'Group 1',
+          root: splitRoot,
+          focusedPaneId: left.id,
+          lastChatPaneId: left.id,
+          zoomedPaneId: null,
+        },
+      ],
+      activeGroupId: 'g_main',
       root: splitRoot,
       focusedPaneId: left.id,
       lastChatPaneId: left.id,
@@ -109,36 +121,28 @@ describe('splitTree group tabs & 6-zone drag-and-drop', () => {
       flash: null,
     });
 
-    // 1) Clicking s4 (which was a hidden inactive tab in Right pane) while Left pane is focused:
-    //    MUST open in Left pane (replacing active s1 -> s4) and remove hidden s4 duplicate from Right pane!
+    // 1) Clicking s4 (already open as a tab in Right pane) jumps straight to Right pane & activates s4 without overwriting Left pane!
     useWorkbench.getState().openSession(s4);
     let leaves = collectLeaves(useWorkbench.getState().root);
-    expect(useWorkbench.getState().focusedPaneId).toBe(left.id);
-    expect(leaves[0]!.tabs.map((t) => t.session)).toEqual([s4, s2]);
-    expect(leaves[1]!.tabs.map((t) => t.session)).toEqual([s3]);
-
-    // 2) Clicking s3 (which IS visibly active on screen in Right pane) focuses Right pane without duplicating
-    useWorkbench.getState().openSession(s3);
     expect(useWorkbench.getState().focusedPaneId).toBe(right.id);
+    expect(leaves[0]!.tabs.map((t) => t.session)).toEqual([s1, s2]);
+    expect(leaves[1]!.tabs.map((t) => t.session)).toEqual([s3, s4]);
+    expect(leaves[1]!.activeTabId).toBe(right.tabs[1]!.id);
 
-    // 3) Open Built-in Browser split pane (now focusedPaneId = browser pane, lastChatPaneId = right.id)
+    // 2) Open Built-in Browser split pane (now focusedPaneId = browser pane, lastChatPaneId = right.id)
     useWorkbench.getState().openBrowser('http://localhost:5173', { split: 'horizontal' });
     leaves = collectLeaves(useWorkbench.getState().root);
     expect(leaves).toHaveLength(3);
     const browserLeafId = leaves[2]!.id;
     expect(useWorkbench.getState().focusedPaneId).toBe(browserLeafId);
 
-    // Clicking s1 in Sidebar while Browser pane is focused MUST land in `lastChatPaneId` (right.id), NOT overwrite Browser!
-    useWorkbench.getState().openSession(s1);
+    // 3) Clicking brand-new unopened s5 while Browser pane is focused opens s5 in a NEW TAB in `lastChatPaneId` (right.id),
+    //    NEVER overwriting s3/s4 and NEVER overwriting the Browser pane!
+    useWorkbench.getState().openSession(s5);
     leaves = collectLeaves(useWorkbench.getState().root);
     expect(useWorkbench.getState().focusedPaneId).toBe(right.id);
-    expect(leaves[1]!.tabs.map((t) => t.session)).toEqual([s1]);
+    expect(leaves[1]!.tabs.map((t) => t.session)).toEqual([s3, s4, s5]);
     expect(leaves[2]!.tabs[0]!.browser?.url).toBe('http://localhost:5173');
-
-    // 4) Explicit `{ newTab: true }` (Option+Click) appends a tab instead of replacing
-    useWorkbench.getState().openSession(s3, { newTab: true });
-    leaves = collectLeaves(useWorkbench.getState().root);
-    expect(leaves[1]!.tabs.map((t) => t.session)).toEqual([s1, s3]);
   });
 
   it('closes tabs to left, to right, others, and all tabs cleanly', () => {

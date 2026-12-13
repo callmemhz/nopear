@@ -191,7 +191,7 @@ describe('Sidebar', () => {
       });
       const menu = document.body.querySelector('[data-testid="sidebar-session-context-menu"]')!;
       expect(menu).not.toBeNull();
-      expect(menu.textContent).toContain('在新标签页打开');
+      expect(menu.textContent).toContain('在新标签页打开（已开则跳转）');
       expect(menu.textContent).toContain('在右侧新建面板打开');
       expect(menu.textContent).toContain('在新的 Group 打开');
 
