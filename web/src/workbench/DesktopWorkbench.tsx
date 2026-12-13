@@ -298,7 +298,7 @@ function WorkspaceGroupBar({
                 const y = typeof window !== 'undefined' ? Math.min(e.clientY, window.innerHeight - 220) : e.clientY;
                 setCtxMenu({ groupId: g.id, x, y });
               }}
-              title={`${g.name}（${gLeaves.length} 个面板 · ${Math.max(1, itemCount)} 个会话 · 双击改名 · 可直接把会话或标签拖入此 Group）`}
+              title={`${g.name}${idx < 9 ? ` (⌘${idx + 1})` : ''} · ${gLeaves.length} 个面板 · ${Math.max(1, itemCount)} 个会话 · 双击改名 · 可直接把会话或标签拖入此 Group`}
               className={`app-no-drag group/grp flex h-[24px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] transition-all ${
                 isDropOver
                   ? 'bg-accent/20 text-accent ring-1 ring-accent'
@@ -342,6 +342,10 @@ function WorkspaceGroupBar({
                 >
                   {itemCount}
                 </span>
+              )}
+
+              {groups.length > 1 && idx < 9 && !isActive && renamingGroupId !== g.id && (
+                <span className="text-[10px] text-faint">⌘{idx + 1}</span>
               )}
 
               {groups.length > 1 && (

@@ -257,9 +257,13 @@ describe('splitTree group tabs & 6-zone drag-and-drop', () => {
     expect(collectLeaves(useWorkbench.getState().root)).toHaveLength(1);
     expect(collectLeaves(useWorkbench.getState().root)[0]!.tabs[0]!.session).toEqual(s4);
 
-    // Switch back to Group 1 -> 3 split panels [s1, s2, s3] restored intact!
-    useWorkbench.getState().selectGroup('g1');
+    // Switch back to Group 1 via `selectGroupByIndex(0)` (`⌘1`) and Group 2 via `selectGroupByIndex(1)` (`⌘2`)
+    useWorkbench.getState().selectGroupByIndex(0);
+    expect(useWorkbench.getState().activeGroupId).toBe('g1');
     expect(collectLeaves(useWorkbench.getState().root)).toHaveLength(3);
+    useWorkbench.getState().selectGroupByIndex(1);
+    expect(useWorkbench.getState().activeGroupId).toBe(g2Id);
+    useWorkbench.getState().selectGroupByIndex(0);
 
     // Move s4 from Group 2 into Group 1 -> inserts into Group 1's focused panel ([s1, s4], [s2], [s3])
     useWorkbench.getState().moveSessionToGroup(s4, 'g1');

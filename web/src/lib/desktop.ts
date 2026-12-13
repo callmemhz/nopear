@@ -37,6 +37,8 @@ export type DesktopDeepLink =
 export type DesktopMenuCommand =
   | { type: 'new-session'; inNewSplit?: boolean }
   | { type: 'new-tab' }
+  | { type: 'new-group' }
+  | { type: 'select-group-index'; index: number }
   | { type: 'split'; direction: SplitDirection }
   | { type: 'close-tab' }
   | { type: 'close-pane' }

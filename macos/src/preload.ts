@@ -15,6 +15,8 @@ export interface TrayStatusPayload {
 export type DesktopMenuCommand =
   | { type: 'new-session'; inNewSplit?: boolean }
   | { type: 'new-tab' }
+  | { type: 'new-group' }
+  | { type: 'select-group-index'; index: number }
   | { type: 'split'; direction: 'horizontal' | 'vertical' }
   | { type: 'close-tab' }
   | { type: 'close-pane' }

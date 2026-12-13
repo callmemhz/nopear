@@ -696,6 +696,7 @@ export interface WorkbenchState {
   // --- Workspace Group operations ---
   createGroup(opts?: { name?: string; initialSession?: SessionRef; activate?: boolean }): string;
   selectGroup(groupId: string): void;
+  selectGroupByIndex(index: number): void;
   renameGroup(groupId: string, name: string): void;
   closeGroup(groupId: string): void;
   closeOtherGroups(keepGroupId: string): void;
@@ -839,6 +840,13 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
       const st = get();
       if (st.activeGroupId === groupId || !st.groups.some((g) => g.id === groupId)) return;
       commitGroups(st.groups, groupId, { flash: null });
+    },
+
+    selectGroupByIndex(index) {
+      const st = get();
+      if (index < 0 || index >= st.groups.length) return;
+      const target = st.groups[index];
+      if (target) get().selectGroup(target.id);
     },
 
     renameGroup(groupId, name) {

@@ -117,6 +117,14 @@ function DesktopRuntimeSync() {
           wb.addDraftTab();
           void navigate({ to: '/' });
           break;
+        case 'new-group':
+          wb.createGroup();
+          void navigate({ to: '/' });
+          break;
+        case 'select-group-index':
+          wb.selectGroupByIndex(cmd.index);
+          void navigate({ to: '/' });
+          break;
         case 'split':
           wb.splitPane(undefined, cmd.direction);
           void navigate({ to: '/' });

@@ -272,9 +272,14 @@ function installAppMenu(): void {
           click: () => sendCommand({ type: 'new-session', inNewSplit: false }),
         },
         {
-          label: '在当前组新建标签页',
+          label: '在当前面板新建标签页',
           accelerator: 'CmdOrCtrl+T',
           click: () => sendCommand({ type: 'new-tab' }),
+        },
+        {
+          label: '新建 Group 工作组',
+          accelerator: 'CmdOrCtrl+Alt+T',
+          click: () => sendCommand({ type: 'new-group' }),
         },
         {
           label: '打开内置浏览器分屏',
@@ -357,24 +362,30 @@ function installAppMenu(): void {
           click: () => sendCommand({ type: 'cycle-pane', forward: false }),
         },
         { type: 'separator' },
+        ...Array.from({ length: 9 }, (_, i): MenuItemConstructorOptions => ({
+          label: `切换到 Group ${i + 1}`,
+          accelerator: `CmdOrCtrl+${i + 1}`,
+          click: () => sendCommand({ type: 'select-group-index', index: i }),
+        })),
+        { type: 'separator' },
         {
           label: '布局：单屏 (1×1)',
-          accelerator: 'CmdOrCtrl+1',
+          accelerator: 'CmdOrCtrl+Alt+1',
           click: () => sendCommand({ type: 'preset', preset: 'single' }),
         },
         {
           label: '布局：左右双栏',
-          accelerator: 'CmdOrCtrl+2',
+          accelerator: 'CmdOrCtrl+Alt+2',
           click: () => sendCommand({ type: 'preset', preset: 'twoColumns' }),
         },
         {
           label: '布局：上下双栏',
-          accelerator: 'CmdOrCtrl+3',
+          accelerator: 'CmdOrCtrl+Alt+3',
           click: () => sendCommand({ type: 'preset', preset: 'twoRows' }),
         },
         {
           label: '布局：四宫格 (2×2)',
-          accelerator: 'CmdOrCtrl+4',
+          accelerator: 'CmdOrCtrl+Alt+4',
           click: () => sendCommand({ type: 'preset', preset: 'grid2x2' }),
         },
         { type: 'separator' },
