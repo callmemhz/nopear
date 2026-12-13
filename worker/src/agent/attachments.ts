@@ -1,7 +1,7 @@
 // Attachments → pi images (vision types) or files under <cwd>/.nopear-uploads with absolute paths appended.
 import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import type { ImageContent } from '@earendil-works/pi-ai';
+import type { ImageContent } from './tools/types';
 import { randomId } from '@nopear/core/crypto';
 import { VISION_MEDIA_TYPES, type Attachment } from '@nopear/protocol';
 import { toWebp } from './image-normalize';

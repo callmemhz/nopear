@@ -3,8 +3,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
-import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
-import { Type } from 'typebox';
+import { defineTool, type ToolDefinition } from './tools/types';
 import { FILE_READ_MAX_BYTES, SEND_FILE_TOOL, type FileBlock } from '@nopear/protocol';
 import type { BlobStore } from './blobs';
 
@@ -35,11 +34,15 @@ export function formatSize(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-const Params = Type.Object({
-  path: Type.String({ description: 'File to send: absolute, or relative to the session cwd' }),
-  title: Type.Optional(Type.String({ description: 'Short title shown on the card (default: file name)' })),
-  note: Type.Optional(Type.String({ description: 'One-line note for the user (what it is / how to use it)' })),
-});
+const Params: Record<string, unknown> = {
+  type: 'object',
+  required: ['path'],
+  properties: {
+    path: { type: 'string', description: 'File to send: absolute, or relative to the session cwd' },
+    title: { type: 'string', description: 'Short title shown on the card (default: file name)' },
+    note: { type: 'string', description: 'One-line note for the user (what it is / how to use it)' },
+  },
+};
 
 export function createSendFileTool(o: { cwd: string; blobs: BlobStore }): ToolDefinition {
   return defineTool({

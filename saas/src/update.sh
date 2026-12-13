@@ -12,7 +12,6 @@ die() { printf '[nopear] %s\n' "$*" >&2; exit 1; }
 
 main() {
   SAAS_URL=__NOPEAR_SAAS_URL__
-  PI_SPEC=__NOPEAR_PI_SPEC__
   DEST="$HOME/.nopear-worker"
   FROM_WORKER=0
   NOW=0
@@ -60,15 +59,7 @@ main() {
   say "安装依赖"
   ( cd "$NEW" && "$NPM" install -w @nopear/worker --include-workspace-root --no-audit --no-fund )
 
-  # 2) pi CLI (background subagents) follows the worker's pi SDK version
-  WANT="${PI_SPEC##*@}"
-  HAVE="$(pi --version 2>/dev/null | tail -1 || true)"
-  if [ "$HAVE" != "$WANT" ]; then
-    say "更新 pi CLI：${HAVE:-未安装} → ${WANT}"
-    "$NPM" i -g "$PI_SPEC" || say "pi CLI 更新失败（后台子任务继续用旧版），可稍后手动执行：${NPM} i -g ${PI_SPEC}"
-  fi
-
-  # 3) 换上新代码：worker 还在跑时不动它的目录（它会懒加载模块），交给 worker 退出重启前自己换
+  # 2) 换上新代码：worker 还在跑时不动它的目录（它会懒加载模块），交给 worker 退出重启前自己换
   swap() {
     rm -rf "$DEST.old"
     mv "$DEST" "$DEST.old"

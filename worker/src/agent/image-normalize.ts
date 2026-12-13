@@ -5,7 +5,7 @@
 //    flat ~1200 tokens per image. A retina screenshot (2880×1800 → ~6900 tokens) is therefore mis-reported by ~5.7×,
 //    and a session of screenshots can overflow the window while the reported usage still looks comfortable.
 //    Shrinking to 1568px keeps the real cost close to the estimate instead of 6× above it.
-import type { ImageContent } from '@earendil-works/pi-ai';
+import type { ImageContent } from './tools/types';
 
 /** Anthropic's own long-side cap for vision input; above it the provider downscales anyway (so it is wasted bytes). */
 export const IMAGE_MAX_SIDE = 1568;

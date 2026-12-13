@@ -1,7 +1,6 @@
 // Native collaboration tools: one pi tool per TOOL_CATALOG entry, proxied to the SaaS executor over
 // the tunnel (t:'tool' carrying the calling session's id). Results go back to the model as JSON text.
-import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
-import { Type } from 'typebox';
+import { defineTool, type ToolDefinition } from '../agent/tools/types';
 import { TOOL_CATALOG, type ToolOutcome } from '@nopear/protocol';
 import type { CollabLink } from './link';
 
@@ -16,7 +15,7 @@ export function createCollabTools(link: () => CollabLink | undefined, sessionId:
     name: def.name,
     label: def.name,
     description: def.description,
-    parameters: Type.Unsafe<Record<string, unknown>>(def.parameters as never),
+    parameters: def.parameters as unknown as Record<string, unknown>,
     async execute(_toolCallId, args) {
       const l = link();
       const out = l ? await l.callTool(def.name, (args ?? {}) as Record<string, unknown>, sessionId) : UNREACHABLE;

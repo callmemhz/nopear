@@ -9,7 +9,7 @@ import { gunzipSync } from 'node:zlib';
 import Fastify from 'fastify';
 import { sha256Hex } from '@nopear/core/crypto';
 import { openStore } from './store';
-import { buildWorkerTarball, invalidInstallScript, readPiVersion, registerInstall, renderInstallScript, tarFlagsFor } from './install';
+import { buildWorkerTarball, invalidInstallScript, registerInstall, renderInstallScript, tarFlagsFor } from './install';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const tmp = mkdtempSync(join(tmpdir(), 'saas-install-test-'));
@@ -38,17 +38,13 @@ function extract(tgz: Buffer | string): string {
   return dir;
 }
 
-test('readPiVersion(repoRoot) = 0.84.4', () => {
-  assert.equal(readPiVersion(repoRoot), '0.84.4');
-});
-
-test('renderInstallScript passes bash -n and contains every step', () => {
-  const script = renderInstallScript({ saasUrl: 'https://nopear.example.com', code: 'CODE_abc123', piVersion: '0.84.4', label: null });
+test('renderInstallScript passes bash -n, is self-contained (no pi CLI install), and contains every step', () => {
+  const script = renderInstallScript({ saasUrl: 'https://nopear.example.com', code: 'CODE_abc123', label: null });
   bashSyntaxOk(script);
+  assert.ok(!script.includes('@earendil-works/pi-coding-agent'), 'does not install global pi CLI');
   for (const s of [
     'CODE_abc123',
     'https://nopear.example.com',
-    '@earendil-works/pi-coding-agent@0.84.4',
     'npm install -w @nopear/worker --include-workspace-root',
     'nopear-worker.service',
     '/etc/wsl.conf',
@@ -67,7 +63,7 @@ test('renderInstallScript passes bash -n and contains every step', () => {
   // macOS /bin/bash 3.2 reads the bytes of a following non-ASCII char into the variable name: always brace those.
   assert.deepEqual(script.match(/(?<!\\)\$[A-Za-z_][A-Za-z0-9_]*(?=[^\x00-\x7F])/g), null);
 
-  const labeled = renderInstallScript({ saasUrl: 'https://nopear.example.com', code: 'CODE_abc123', piVersion: '0.84.4', label: "bob's box" });
+  const labeled = renderInstallScript({ saasUrl: 'https://nopear.example.com', code: 'CODE_abc123', label: "bob's box" });
   bashSyntaxOk(labeled);
   assert.ok(labeled.includes('NOPEAR_LABEL='));
 });
@@ -266,7 +262,7 @@ test('GET /install.sh and /install/worker.tgz', async (t) => {
   await store.installCodes.create(user.id, sha256Hex('used-code'), null, now + 60_000);
   await store.installCodes.consume(sha256Hex('used-code'), 'w_other', now);
 
-  await t.test('valid code → script with code, origin and pi version; not consumed', async () => {
+  await t.test('valid code → script with code and origin; not consumed', async () => {
     const r = await fetch(`${base}/install.sh?code=good-code`);
     assert.equal(r.status, 200);
     assert.match(r.headers.get('content-type') ?? '', /^text\/x-shellscript/);
@@ -274,7 +270,7 @@ test('GET /install.sh and /install/worker.tgz', async (t) => {
     bashSyntaxOk(s);
     assert.ok(s.includes('good-code'));
     assert.ok(s.includes(base));
-    assert.ok(s.includes('@earendil-works/pi-coding-agent@0.84.4'));
+    assert.ok(!s.includes('@earendil-works/pi-coding-agent'));
     assert.ok(s.includes('NOPEAR_LABEL='));
     assert.equal((await store.installCodes.get(sha256Hex('good-code')))?.usedBy, null);
   });
@@ -391,12 +387,12 @@ test('buildWorkerTarball: nopear-build.json carries a content hash, stable acros
   assert.equal(await readTarballBuild(join(tmp, 'missing.tgz')), null);
 });
 
-test('GET /update.sh: no code needed, valid bash, SaaS URL + pi version filled in, keeps .env, deferred swap', async () => {
+test('GET /update.sh: no code needed, valid bash, SaaS URL filled in, keeps .env, deferred swap', async () => {
   const { renderUpdateScript } = await import('./install');
-  const s = renderUpdateScript({ saasUrl: "https://nopear.example.com", piVersion: '0.84.4' });
+  const s = renderUpdateScript({ saasUrl: "https://nopear.example.com" });
   bashSyntaxOk(s);
   assert.ok(s.includes("SAAS_URL='https://nopear.example.com'"));
-  assert.ok(s.includes("PI_SPEC='@earendil-works/pi-coding-agent@0.84.4'"));
+  assert.ok(!s.includes('@earendil-works/pi-coding-agent'));
   assert.ok(!s.includes('__NOPEAR_'));
   for (const frag of ['/install/worker.tgz', 'cp -p "$DEST/worker/.env" "$NEW/worker/.env"', '--from-worker', 'kill -USR2', 'worker.pid', '--include-workspace-root']) {
     assert.ok(s.includes(frag), frag);

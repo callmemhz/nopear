@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createEventBus } from '@earendil-works/pi-coding-agent';
 import type { BackgroundTask } from '@nopear/protocol';
-import { TaskTracker, describeRun, type RunStatus } from './tasks';
+import { createEventBus, TaskTracker, describeRun, type RunStatus } from './tasks';
 
 interface Req { version: number; requestId: string; method: string; params: unknown }
 

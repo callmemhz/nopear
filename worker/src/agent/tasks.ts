@@ -3,9 +3,38 @@
 import { readFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { EventBus } from '@earendil-works/pi-coding-agent';
 import { ACTIVE_TASK_STATES, type BackgroundTask, type TaskActivity, type TaskState, type TaskStep } from '@nopear/protocol';
 import { randomId } from '@nopear/core/crypto';
+
+export interface EventBus {
+  on(event: string, listener: (payload: unknown) => void): () => void;
+  emit(event: string, payload?: unknown): void;
+}
+
+export function createEventBus(): EventBus {
+  const listeners = new Map<string, Set<(payload: unknown) => void>>();
+  return {
+    on(event, listener) {
+      let set = listeners.get(event);
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(listener);
+      return () => {
+        set?.delete(listener);
+        if (set && set.size === 0) listeners.delete(event);
+      };
+    },
+    emit(event, payload) {
+      const set = listeners.get(event);
+      if (!set) return;
+      for (const fn of [...set]) {
+        try { fn(payload); } catch { /* listener error isolated */ }
+      }
+    },
+  };
+}
 
 const ACTIVE: ReadonlySet<string> = new Set<string>(ACTIVE_TASK_STATES);
 const TEXT_MAX = 300;

@@ -2,8 +2,7 @@
 // reply the worker asks the session's own model for a short topic title (`auto`). The agent can rename its session
 // with the `session_rename` tool (`agent`), and a rename from a client is `user`. Precedence: user > agent > auto >
 // prompt; a lower source never overwrites a higher one.
-import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
-import { Type } from 'typebox';
+import { defineTool, type ToolDefinition } from './tools/types';
 
 export type TitleSource = 'prompt' | 'auto' | 'agent' | 'user';
 const RANK: Record<TitleSource, number> = { prompt: 0, auto: 1, agent: 2, user: 3 };
@@ -59,7 +58,13 @@ export function createSessionRenameTool(o: { rename: (title: string) => Promise<
     description: '修改当前会话的标题（显示在会话列表里）。在话题明确、或对话方向明显变了、而现标题不能概括时使用；'
       + '标题要短（不超过 16 个字），具体描述任务。用户手动改过的标题不会被覆盖。'
       + ' Rename this session (the title shown in the session list); keep it short and concrete.',
-    parameters: Type.Object({ title: Type.String({ description: 'New title, ≤16 Chinese characters / 8 English words' }) }),
+    parameters: {
+      type: 'object',
+      required: ['title'],
+      properties: {
+        title: { type: 'string', description: 'New title, ≤16 Chinese characters / 8 English words' },
+      },
+    },
     async execute(_toolCallId, params) {
       const title = cleanTitle(String((params as { title?: unknown }).title ?? ''));
       if (!title) throw new Error('title is empty');

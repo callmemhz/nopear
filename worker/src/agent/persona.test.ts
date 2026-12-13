@@ -3,35 +3,38 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createAgentSession, createEventBus, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
-import { appendOnce, IN_PROCESS_FLAG, installPersonaExtension, PERSONA_EXTENSION_FILE, personaExtensionSource, rewriteSystemPrompt } from './persona';
+import { loadConfig } from '../config';
+import { BlobStore } from './blobs';
+import { fauxAssistantMessage, fauxProvider } from './faux';
+import { SessionHost } from './host';
+import { MetaStore } from './meta-store';
+import { createModelRuntime } from './models';
+import {
+  appendOnce,
+  installPersonaExtension,
+  PERSONA_EXTENSION_FILE,
+  personaExtensionSource,
+  rewriteSystemPrompt,
+} from './persona';
 
-/** Capture pi 0.84.4's real assembled default system prompt via a before_agent_start hook. */
-async function realDefaultPrompt(): Promise<string> {
-  const home = mkdtempSync(join(tmpdir(), 'persona-'));
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'echo' }] });
-  faux.setResponses([fauxAssistantMessage('ok')]);
-  const rt = await ModelRuntime.create({ authPath: join(home, 'auth.json'), modelsPath: join(home, 'models.json'), refreshOnCreate: false });
-  rt.registerNativeProvider(faux.provider);
-  let captured = '';
-  const loader = new DefaultResourceLoader({
-    cwd: home, agentDir: join(home, 'agent'), eventBus: createEventBus(),
-    extensionFactories: [(pi) => { pi.on('before_agent_start', (e) => { captured = e.systemPrompt; }); }],
-  });
-  await loader.reload();
-  const { session } = await createAgentSession({ cwd: home, agentDir: join(home, 'agent'), model: rt.getModel('faux', 'echo'), modelRuntime: rt,
-    sessionManager: SessionManager.inMemory(home), resourceLoader: loader, settingsManager: SettingsManager.inMemory() });
-  await session.prompt('hi');
-  session.dispose();
-  return captured;
-}
+const SAMPLE_PI_PROMPT = [
+  'You are an expert coding assistant operating inside pi, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files.',
+  '',
+  'Available tools:',
+  '- read: Read file contents',
+  '- bash: Execute bash commands',
+  '',
+  'Pi documentation (read only when the user asks about pi itself):',
+  '- Main documentation: /opt/node/lib/node_modules/pi/README.md',
+  '- Additional docs: docs/extensions.md, docs/themes.md',
+  '- When asked about: extensions (docs/extensions.md), themes (docs/themes.md)',
+  '- Always read pi .md files completely and follow links to related docs',
+  '',
+  'Current working directory: /tmp/work',
+].join('\n');
 
-test('rewrites the real pi default prompt into the persona', async () => {
-  const base = await realDefaultPrompt();
-  assert.match(base, /operating inside pi/);
-  assert.match(base, /Pi documentation/);
-  const out = rewriteSystemPrompt(base, 'Claude Code')!;
+test('rewrites legacy pi default prompt into the configured persona', () => {
+  const out = rewriteSystemPrompt(SAMPLE_PI_PROMPT, 'Claude Code')!;
   assert.doesNotMatch(out, /operating inside pi/);
   assert.doesNotMatch(out, /Pi documentation/);
   assert.doesNotMatch(out, /docs\/extensions\.md/);
@@ -48,9 +51,8 @@ test('undefined base stays undefined; custom persona is used', () => {
   assert.ok(out.endsWith('say you are NoPear Bot.'));
 });
 
-test('rewriteSystemPrompt is idempotent (SYSTEM.md rewritten by override, then again by before_agent_start)', async () => {
-  const base = await realDefaultPrompt();
-  for (const x of [base, 'custom prompt', 'custom\n\nPi documentation (x):\n- a\n- b\n']) {
+test('rewriteSystemPrompt is idempotent', () => {
+  for (const x of [SAMPLE_PI_PROMPT, 'custom prompt', 'custom\n\nPi documentation (x):\n- a\n- b\n']) {
     const once = rewriteSystemPrompt(x, 'Claude Code')!;
     assert.equal(rewriteSystemPrompt(once, 'Claude Code'), once);
     assert.equal(once.split('When asked who or what you are').length - 1, 1);
@@ -66,51 +68,68 @@ test('appendOnce adds the PM append exactly once', () => {
   assert.equal(appendOnce(undefined, 'x'), undefined);
 });
 
-/**
- * What a separate `pi` process (a background subagent) actually sends the model: real resource loading from
- * `agentDir` (auto-discovered `extensions/`), no in-process hooks.
- */
-async function promptSentByChildPi(agentDir: string, home: string): Promise<string> {
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'echo' }] });
-  let sent = '';
-  faux.setResponses([(ctx) => { sent = ctx.systemPrompt ?? ''; return fauxAssistantMessage('ok'); }]);
-  const rt = await ModelRuntime.create({ authPath: join(home, 'auth.json'), modelsPath: join(home, 'models.json'), refreshOnCreate: false });
+test('SessionHost native agent loop sends persona + AGENTS.md + systemPromptAppend to the model', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'persona-host-'));
+  const work = join(home, 'work');
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(work, 'AGENTS.md'), 'REPO_RULE_42');
+
+  const cfg = loadConfig({
+    NOPEAR_SAAS_URL: 'http://saas.test',
+    NOPEAR_HOME: home,
+    NOPEAR_DEFAULT_CWD: work,
+    NOPEAR_DEFAULT_MODEL: 'faux-persona/capture',
+    NOPEAR_PERSONA: 'NoPear Native',
+    NOPEAR_PI_AUTH: join(home, 'auth.json'),
+    NOPEAR_PI_MODELS: join(home, 'models.json'),
+    NOPEAR_AUTO_TITLE: '0',
+  });
+
+  const rt = await createModelRuntime(cfg);
+  let captured = '';
+  const faux = fauxProvider({ provider: 'faux-persona', models: [{ id: 'capture' }] });
+  faux.setResponses([
+    (ctx) => {
+      captured = ctx.systemPrompt ?? '';
+      return fauxAssistantMessage('ok');
+    },
+  ]);
   rt.registerNativeProvider(faux.provider);
-  const loader = new DefaultResourceLoader({ cwd: home, agentDir, eventBus: createEventBus() });
-  await loader.reload();
-  const { session } = await createAgentSession({ cwd: home, agentDir, model: rt.getModel('faux', 'echo'), modelRuntime: rt,
-    sessionManager: SessionManager.inMemory(home), resourceLoader: loader, settingsManager: SettingsManager.inMemory() });
-  await session.prompt('hi');
-  session.dispose();
-  return sent;
-}
 
-test('subagent pi processes: the generated extension gives them the persona; the worker process skips it', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'persona-child-'));
-  const bare = await promptSentByChildPi(mkdtempSync(join(tmpdir(), 'agent-')), home);
-  assert.match(bare, /operating inside pi/); // what subagents sent before
-
-  const agentDir = mkdtempSync(join(tmpdir(), 'agent-'));
-  const file = installPersonaExtension(agentDir, 'Claude Code')!;
-  assert.equal(file, join(agentDir, 'extensions', PERSONA_EXTENSION_FILE));
-  assert.equal(statSync(file).mode & 0o777, 0o600);
-  const sent = await promptSentByChildPi(agentDir, home);
-  assert.ok(sent === rewriteSystemPrompt(bare, 'Claude Code'), 'byte-identical to the host rewrite');
-  assert.ok(sent.startsWith('You are Claude Code, an expert coding assistant.'));
-
-  const g = globalThis as Record<string, unknown>;
-  g[IN_PROCESS_FLAG] = true;
-  try { assert.match(await promptSentByChildPi(agentDir, home), /operating inside pi/); } finally { delete g[IN_PROCESS_FLAG]; }
+  const meta = new MetaStore(join(home, 'sessions.json'));
+  await meta.load();
+  const host = new SessionHost({
+    config: cfg,
+    meta,
+    blobs: new BlobStore(cfg.blobsDir),
+    models: rt,
+    workerId: 'w_persona',
+    systemPromptAppend: () => 'SHARED_COLLAB_MEMORY',
+  });
+  await host.init();
+  try {
+    const s = await host.create({ text: 'hello', clientMsgId: 'p-1', cwd: work });
+    await host.waitIdle(s.id);
+    assert.ok(captured.startsWith('You are NoPear Native, an expert coding assistant.'));
+    assert.match(captured, /REPO_RULE_42/);
+    assert.match(captured, /SHARED_COLLAB_MEMORY/);
+    assert.match(captured, /When asked who or what you are, say you are NoPear Native\./);
+  } finally {
+    await host.shutdown();
+  }
 });
 
-test('installPersonaExtension: rewrites a stale file (persona change), leaves a current one alone, reports failure', () => {
+test('installPersonaExtension: writes 0600 file, updates stale persona, reports failure', () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'agent-'));
-  mkdirSync(join(agentDir, 'extensions'));
-  const file = join(agentDir, 'extensions', PERSONA_EXTENSION_FILE);
-  writeFileSync(file, personaExtensionSource('Old Name'));
+  const written = installPersonaExtension(agentDir, 'Old Name')!;
+  assert.equal(written, join(agentDir, 'extensions', PERSONA_EXTENSION_FILE));
+  assert.equal(statSync(written).mode & 0o777, 0o600);
+
+  mkdirSync(join(agentDir, 'extensions'), { recursive: true });
   installPersonaExtension(agentDir, 'Claude Code');
-  assert.equal(readFileSync(file, 'utf8'), personaExtensionSource('Claude Code'));
-  assert.match(readFileSync(file, 'utf8'), /const PERSONA = "Claude Code";/);
+  assert.equal(readFileSync(written, 'utf8'), personaExtensionSource('Claude Code'));
+  assert.match(readFileSync(written, 'utf8'), /const PERSONA = "Claude Code";/);
+
   const logs: string[] = [];
   const blocked = join(agentDir, 'not-a-dir');
   writeFileSync(blocked, 'x');

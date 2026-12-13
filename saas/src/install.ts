@@ -13,7 +13,6 @@ import type { SaasStore } from './store';
 /** 新设备一键安装：install.sh 脚本 + worker 安装包。 */
 
 const run = promisify(execFile);
-const PI_PACKAGE = '@earendil-works/pi-coding-agent';
 const TARBALL_PATHS = ['package-lock.json', 'packages/protocol', 'packages/core', 'worker'] as const;
 const TARBALL_WORKSPACES = ['packages/protocol', 'packages/core', 'worker'];
 /** 不论是否被 git 跟踪都不下发的路径段（安装包无需鉴权即可下载）。 */
@@ -53,7 +52,7 @@ exit 1
 `;
 }
 
-export function renderInstallScript(o: { saasUrl: string; code: string; piVersion: string; label: string | null }): string {
+export function renderInstallScript(o: { saasUrl: string; code: string; piVersion?: string; label: string | null }): string {
   // .env 里的 label 用双引号包裹；去掉会破坏该行的字符
   const label = o.label?.replace(/["\r\n\\]/g, '').trim() || null;
   const labelVar = label ? `  WORKER_LABEL=${shq(label)}\n` : '';
@@ -126,7 +125,7 @@ ${labelVar}  DEST="$HOME/.nopear-worker"
     sudo apt-get install -y git
   fi
 
-  # 4) pi CLI（版本与 worker 依赖一致）；系统 Node 的全局目录（如 /usr）不可写时改用用户级前缀
+  # 4) npm 全局 bin 目录（供 claude / codex 等全局 CLI 引擎使用）；系统全局目录不可写时改用用户级前缀
   NPM_PREFIX="$("$NPM" prefix -g)"
   if [ ! -w "$NPM_PREFIX" ] || { [ -d "$NPM_PREFIX/lib/node_modules" ] && [ ! -w "$NPM_PREFIX/lib/node_modules" ]; }; then
     say "npm 全局目录 $NPM_PREFIX 不可写，改用 $HOME/.npm-global"
@@ -138,8 +137,6 @@ ${labelVar}  DEST="$HOME/.nopear-worker"
   fi
   NPM_GLOBAL_BIN="$NPM_PREFIX/bin"
   export PATH="$NPM_GLOBAL_BIN:$PATH"
-  say "安装 pi ${o.piVersion}"
-  "$NPM" i -g ${shq(`${PI_PACKAGE}@${o.piVersion}`)}
 
   # 5) 下载并解压 worker 安装包
   say "下载 worker 到 $DEST"
@@ -237,28 +234,18 @@ UNIT
     fi
   fi
 
-  # 9) 模型登录
-  say "最后一步：执行 pi 完成模型登录（或把已配置机器上的 ~/.pi/agent/models.json、auth.json 复制到本机 ~/.pi/agent/），然后重启 worker。"
+  # 9) 模型配置提示
+  say "最后一步：在 ~/.nopear/agent/models.json 中配置 API 模型，或在本机登录 claude / codex / agy CLI 即可直接使用。"
 }
 
 main "$@"
 `;
 }
 
-/** `/update.sh`: saas/src/update.sh with the SaaS URL and pi CLI version filled in. */
-export function renderUpdateScript(o: { saasUrl: string; piVersion: string }): string {
+/** `/update.sh`: saas/src/update.sh with the SaaS URL filled in. */
+export function renderUpdateScript(o: { saasUrl: string; piVersion?: string }): string {
   const tpl = readFileSync(join(import.meta.dirname, 'update.sh'), 'utf8');
-  return tpl.replace('__NOPEAR_SAAS_URL__', shq(o.saasUrl)).replace('__NOPEAR_PI_SPEC__', shq(`${PI_PACKAGE}@${o.piVersion}`));
-}
-
-/** worker/package.json 中 pi SDK 依赖的版本（写进安装脚本）。 */
-export function readPiVersion(repoRoot: string): string {
-  const pkg = JSON.parse(readFileSync(join(repoRoot, 'worker', 'package.json'), 'utf8')) as {
-    dependencies?: Record<string, string>;
-  };
-  const v = pkg.dependencies?.[PI_PACKAGE];
-  if (!v) throw new Error(`worker/package.json has no ${PI_PACKAGE} dependency`);
-  return v;
+  return tpl.replace('__NOPEAR_SAAS_URL__', shq(o.saasUrl));
 }
 
 /**
@@ -369,7 +356,6 @@ export function registerInstall(
   app: FastifyInstance,
   deps: { store: SaasStore; repoRoot: string; publicUrl: string | null; workerTgz: string | null; onBuild?: (build: string) => void },
 ): void {
-  const piVersion = readPiVersion(deps.repoRoot);
   let tarball: string;
   let built: Promise<boolean>;
   if (deps.workerTgz) {
@@ -403,13 +389,13 @@ export function registerInstall(
       return invalidInstallScript('安装码无效、已过期或已被使用，请在控制台重新生成安装命令。');
     }
     const saasUrl = (deps.publicUrl ?? requestBaseUrl(req.protocol, req.headers)).replace(/\/+$/, '');
-    return renderInstallScript({ saasUrl, code: code as string, piVersion, label: row.label });
+    return renderInstallScript({ saasUrl, code: code as string, label: row.label });
   });
 
   app.get('/update.sh', async (req, reply) => {
     reply.type('text/x-shellscript; charset=utf-8');
     const saasUrl = (deps.publicUrl ?? requestBaseUrl(req.protocol, req.headers)).replace(/\/+$/, '');
-    return renderUpdateScript({ saasUrl, piVersion });
+    return renderUpdateScript({ saasUrl });
   });
 
   app.get('/install/worker.tgz', async (_req, reply) => {

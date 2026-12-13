@@ -1,8 +1,13 @@
 // Account-level context auto-compaction: map the account's AutoCompactSettings onto pi's
 // `compaction` settings. The threshold is an absolute token count because what overflows is a token count —
 // deriving it from a window ratio would inherit the provider's window figure, which is exactly what fails.
-import type { CompactionSettings } from '@earendil-works/pi-coding-agent';
-import { DEFAULT_AUTO_COMPACT, normalizeAutoCompact, type AutoCompactSettings } from '@nopear/protocol';
+import { normalizeAutoCompact, type AutoCompactSettings } from '@nopear/protocol';
+
+export interface CompactionSettings {
+  enabled: boolean;
+  reserveTokens: number;
+  keepRecentTokens: number;
+}
 
 /** pi's own default reserve; used when the threshold leaves no room to summarize. */
 export const PI_DEFAULT_RESERVE_TOKENS = 16_384;

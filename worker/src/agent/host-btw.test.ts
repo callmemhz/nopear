@@ -5,7 +5,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BtwAnswer, SessionEvent } from '@nopear/protocol';
-import type { Context } from '@earendil-works/pi-ai';
+import type { LlmContext as Context } from './models';
 import { loadConfig, type WorkerConfig } from '../config';
 import { OpError } from '../errors';
 import { BlobStore } from './blobs';
@@ -66,9 +66,9 @@ test('answers from the session context with the same prompt/tools/history, strea
   // the request: session prompt + tools + full history, then the reminder-wrapped question
   assert.equal(spy.calls.length, 1);
   const { ctx, opts } = spy.calls[0]!;
-  const live = (host as unknown as { live: Map<string, { session: { agent: { state: { systemPrompt: string; tools: unknown[] } } } }> }).live.get(s.id)!;
-  assert.equal(ctx.systemPrompt, live.session.agent.state.systemPrompt);
-  assert.equal(ctx.tools!.length, live.session.agent.state.tools.length);
+  const live = (host as unknown as { live: Map<string, { tools: unknown[] }> }).live.get(s.id)!;
+  assert.ok(typeof ctx.systemPrompt === 'string' && ctx.systemPrompt.includes('Claude Code'));
+  assert.equal(ctx.tools!.length, live.tools.length);
   assert.ok(ctx.tools!.length > 0);
   const roles = ctx.messages.map((m) => m.role);
   assert.deepEqual(roles.slice(0, 2), ['user', 'assistant']); // the earlier exchange

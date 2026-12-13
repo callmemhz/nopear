@@ -10,7 +10,7 @@ import { OpError } from '../errors';
 import { BlobStore } from './blobs';
 import { MetaStore } from './meta-store';
 import { createModelRuntime } from './models';
-import { fauxProvider } from '@earendil-works/pi-ai';
+import { fauxProvider } from './faux';
 import { SessionHost, type HostDeps } from './host';
 
 process.env.NOPEAR_TEST_FAUX = '1';

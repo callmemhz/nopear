@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PREVIEW_MAX_CHARS } from '@nopear/protocol';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { extractPiBranchEntries, isPiTranscriptContent } from './agent/transcript';
 import { MetaStore } from './agent/meta-store';
 import { loadLocalConfig } from './config';
 import { importPiSessions } from './import-pi';
@@ -89,11 +89,12 @@ test('imports a normal session (copy + meta) and skips temp / empty / invalid / 
   });
   assert.equal(m.projectId, undefined);
   assert.equal(m.leafId, undefined);
-  // The host reopens it exactly like this (host.ts ensureLive).
-  const sm = SessionManager.open(m.sessionFile, cfg.sessionsDir);
-  assert.equal(sm.getSessionId(), NORMAL_ID);
-  assert.equal(sm.getLeafId(), 't1');
-  assert.deepEqual(readFileSync(dest), before, 'open() leaves the copy as is');
+  // The transcript loader recognizes the copied Pi DAG file and finds its tail leaf cleanly.
+  const raw = readFileSync(m.sessionFile, 'utf8');
+  assert.equal(isPiTranscriptContent(raw), true);
+  const branch = extractPiBranchEntries(raw);
+  assert.equal(branch.at(-1)?.id, 't1');
+  assert.deepEqual(readFileSync(dest), before, 'reading leaves the copy as is');
 });
 
 test('second run is idempotent', async () => {
