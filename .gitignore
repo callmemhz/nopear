@@ -22,6 +22,8 @@ mobile/android/
 # --- macOS ---
 .DS_Store
 .gstack/
+macos/.build/
+macos/build/
 
 # --- local worktrees ---
 .worktrees/

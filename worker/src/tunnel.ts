@@ -95,6 +95,7 @@ export class TunnelClient implements CollabLink {
   private stopped = false;
   private attempt = 0;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  private connectTimer: NodeJS.Timeout | null = null;
   private pingTimer: NodeJS.Timeout | null = null;
   private claimTimer: NodeJS.Timeout | null = null;
   private lastFrameAt = 0;
@@ -280,9 +281,17 @@ export class TunnelClient implements CollabLink {
     const ws = new WebSocket(url, {
       headers: { authorization: `Bearer ${identity.secret}`, [HEADER_WORKER]: identity.workerId },
       maxPayload: TUNNEL_MAX_FRAME_BYTES,
+      handshakeTimeout: 15_000,
     });
     this.ws = ws;
+    this.connectTimer = setTimeout(() => {
+      if (this.ws === ws && ws.readyState !== WebSocket.OPEN) {
+        this.log('handshake timed out on stale network interface; terminating socket');
+        ws.terminate();
+      }
+    }, 20_000);
     ws.on('open', () => {
+      if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
       this.attempt = 0;
       this.reregisterTried = false;
       this.lastFrameAt = Date.now();
@@ -425,6 +434,7 @@ export class TunnelClient implements CollabLink {
   }
 
   private clearConnTimers(): void {
+    if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
     if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
     if (this.claimTimer) { clearTimeout(this.claimTimer); this.claimTimer = null; }
   }

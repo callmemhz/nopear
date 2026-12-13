@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@nopear/core": ["../../packages/core/src/index.ts"],
+      "@nopear/core/crypto": ["../../packages/core/src/crypto.ts"],
+      "@nopear/protocol": ["../../packages/protocol/src/index.ts"]
+    }
+  },
+  "include": ["*.ts"]
+}

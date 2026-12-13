@@ -4,9 +4,13 @@
   "type": "module",
   "workspaces": ["packages/*", "saas", "worker", "web", "mobile"],
   "scripts": {
-    "typecheck": "npm run typecheck --workspaces --if-present && tsc -p scripts",
+    "typecheck": "npm run typecheck --workspaces --if-present && tsc -p scripts && tsc -p macos/bridge/tsconfig.json",
     "test": "npm test --workspaces --if-present",
-    "e2e": "tsx scripts/e2e.ts"
+    "e2e": "tsx scripts/e2e.ts",
+    "mac:bridge": "tsc -p macos/bridge/tsconfig.json && node macos/bridge/build.mjs",
+    "mac:test": "npm run mac:bridge && swift test --package-path macos",
+    "mac:build": "bash macos/scripts/build-app.sh",
+    "mac:install": "bash macos/scripts/build-app.sh && rm -rf /Applications/NoPear.app && cp -R macos/build/NoPear.app /Applications/NoPear.app"
   },
   "engines": { "node": ">=22.13" },
   "devDependencies": { "typescript": "5.9.3", "tsx": "^4.20.0", "@types/node": "^24.0.0", "jsdom": "^29.0.0" }
