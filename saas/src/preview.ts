@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { randomId } from '@nopear/core/crypto';
-import { TUNNEL_MAX_FRAME_BYTES, type PreviewSessionResult } from '@nopear/protocol';
+import { TUNNEL_MAX_FRAME_BYTES, type BrowserStatus, type ListeningPort, type PreviewEntry, type PreviewListResult, type PreviewSessionResult } from '@nopear/protocol';
 import { accountUsable } from './allowlist';
 import type { WorkerHub, WorkerProxyFrame, WorkerProxyHandlers } from './hub';
 import type { SaasStore } from './store';
@@ -181,6 +181,8 @@ export class PreviewGateway implements WorkerProxyHandlers {
   private tickets = new Map<string, PreviewTicket>();
   private pendingHttp = new Map<string, PendingHttp>();
   private pendingWs = new Map<string, PendingWs>();
+  private pendingPorts = new Map<string, { workerId: string; resolve(ports: ListeningPort[]): void; timer: ReturnType<typeof setTimeout> }>();
+  private pendingBrowser = new Map<string, { workerId: string; resolve(out: { status?: BrowserStatus; error?: string }): void; timer: ReturnType<typeof setTimeout> }>();
   private sweepTimer: ReturnType<typeof setInterval>;
 
   constructor(private readonly opts: PreviewGatewayOpts) {
@@ -241,6 +243,91 @@ export class PreviewGateway implements WorkerProxyHandlers {
     const next = sanitizeNextPath(rawPath);
     const url = `${origin}${AUTH_PATH}?t=${encodeURIComponent(ticket)}&next=${encodeURIComponent(next)}`;
     return { id: route.id, url, origin, port };
+  }
+
+  /** List active proxied preview ports + currently listening TCP ports on `workerId`. */
+  async listSessions(userId: string, workerId: string): Promise<PreviewListResult> {
+    const previews: PreviewEntry[] = [];
+    if (this.opts.previewDomain) {
+      for (const r of this.routes.values()) {
+        if (r.userId !== userId || r.workerId !== workerId) continue;
+        const { origin } = this.previewOriginFor(r.id);
+        previews.push({ id: r.id, port: r.port, origin, lastAccessAt: new Date(r.lastAccessAt).toISOString() });
+      }
+      previews.sort((a, b) => a.port - b.port);
+    }
+    const listening = await this.queryListeningPorts(workerId);
+    return { previews, listening };
+  }
+
+  /** Stop/remove an active preview port route for `(userId, workerId, port)`. */
+  deleteSession(userId: string, workerId: string, port: number): boolean {
+    const key = `${userId}\0${workerId}\0${port}`;
+    const id = this.routeKeyToId.get(key);
+    if (!id) return false;
+    this.routeKeyToId.delete(key);
+    this.routes.delete(id);
+    for (const [t, v] of this.tickets) if (v.previewId === id) this.tickets.delete(t);
+    return true;
+  }
+
+  private queryListeningPorts(workerId: string): Promise<ListeningPort[]> {
+    if (!this.opts.hub.isOnline(workerId)) return Promise.resolve([]);
+    const id = randomId(12);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.pendingPorts.delete(id)) resolve([]);
+      }, 2500);
+      this.pendingPorts.set(id, { workerId, resolve, timer });
+      if (!this.opts.hub.sendToWorker(workerId, { t: 'proxy.ports', id })) {
+        this.pendingPorts.delete(id);
+        clearTimeout(timer);
+        resolve([]);
+      }
+    });
+  }
+
+  /** Send a `proxy.browser` command to the worker (`status` / `ensure` / `stop`). */
+  async browserAction(workerId: string, action: 'status' | 'ensure' | 'stop', timeoutMs = 20_000): Promise<BrowserStatus> {
+    if (!this.opts.hub.isOnline(workerId)) {
+      throw new PreviewError(503, 'machine_offline', '该机器当前离线');
+    }
+    const id = randomId(12);
+    const out = await new Promise<{ status?: BrowserStatus; error?: string }>((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.pendingBrowser.delete(id)) resolve({ error: 'worker 未响应浏览器指令（可能需要更新 worker）' });
+      }, timeoutMs);
+      this.pendingBrowser.set(id, { workerId, resolve, timer });
+      if (!this.opts.hub.sendToWorker(workerId, { t: 'proxy.browser', id, action })) {
+        this.pendingBrowser.delete(id);
+        clearTimeout(timer);
+        resolve({ error: '该机器当前离线' });
+      }
+    });
+    if (out.error || !out.status) {
+      throw new PreviewError(502, 'browser_error', out.error || '浏览器启动失败');
+    }
+    return out.status;
+  }
+
+  /** Ensure the built-in remote browser (or viewer UI for an existing CDP tab) is up and return its preview URL. */
+  async openBrowser(
+    userId: string,
+    workerId: string,
+    opts?: { cdpPort?: number; targetId?: string; url?: string },
+  ): Promise<PreviewSessionResult> {
+    const w = await this.opts.store.workers.get(workerId);
+    if (!w || w.userId !== userId) throw new PreviewError(404, 'not_found', 'machine not found');
+    const attachingExternal = typeof opts?.cdpPort === 'number' && typeof opts?.targetId === 'string';
+    let st = await this.browserAction(workerId, attachingExternal ? 'status' : 'ensure');
+    if (!st.uiPort) st = await this.browserAction(workerId, 'ensure');
+    if (!st.uiPort) throw new PreviewError(502, 'browser_error', '内置浏览器界面未就绪');
+    const q = new URLSearchParams();
+    if (opts?.cdpPort) q.set('port', String(opts.cdpPort));
+    if (opts?.targetId) q.set('target', opts.targetId);
+    if (opts?.url) q.set('url', opts.url);
+    const qs = q.toString();
+    return this.createSession(userId, workerId, st.uiPort, qs ? `/?${qs}` : '/');
   }
 
   private async authenticateRequest(req: IncomingMessage, previewId: string): Promise<PreviewRoute | null> {
@@ -397,7 +484,7 @@ export class PreviewGateway implements WorkerProxyHandlers {
       `${COOKIE_NAME}=${cookieVal}`,
       'Path=/',
       'HttpOnly',
-      'SameSite=Lax',
+      secure ? 'SameSite=None' : 'SameSite=Lax',
       `Max-Age=${Math.floor(COOKIE_TTL_MS / 1000)}`,
       ...(secure ? ['Secure'] : []),
     ];
@@ -575,6 +662,25 @@ export class PreviewGateway implements WorkerProxyHandlers {
         else rejectUpgrade(p.socket, f.status || 502, 'Bad Gateway');
         return;
       }
+      case 'proxy.ports.res': {
+        const p = this.pendingPorts.get(f.id);
+        if (!p || p.workerId !== workerId) return;
+        this.pendingPorts.delete(f.id);
+        clearTimeout(p.timer);
+        const ports = Array.isArray(f.ports)
+          ? f.ports.filter((x): x is ListeningPort => typeof x?.port === 'number' && Number.isInteger(x.port) && x.port >= 1 && x.port <= 65535)
+          : [];
+        p.resolve(ports);
+        return;
+      }
+      case 'proxy.browser.res': {
+        const p = this.pendingBrowser.get(f.id);
+        if (!p || p.workerId !== workerId) return;
+        this.pendingBrowser.delete(f.id);
+        clearTimeout(p.timer);
+        p.resolve({ ...(f.status ? { status: f.status } : {}), ...(f.error ? { error: f.error } : {}) });
+        return;
+      }
     }
   }
 
@@ -596,6 +702,18 @@ export class PreviewGateway implements WorkerProxyHandlers {
       } else {
         rejectUpgrade(p.socket, 503, 'Service Unavailable');
       }
+    }
+    for (const [id, p] of [...this.pendingPorts]) {
+      if (p.workerId !== workerId) continue;
+      this.pendingPorts.delete(id);
+      clearTimeout(p.timer);
+      p.resolve([]);
+    }
+    for (const [id, p] of [...this.pendingBrowser]) {
+      if (p.workerId !== workerId) continue;
+      this.pendingBrowser.delete(id);
+      clearTimeout(p.timer);
+      p.resolve({ error: 'machine went offline' });
     }
   }
 
@@ -625,6 +743,10 @@ export class PreviewGateway implements WorkerProxyHandlers {
       else p.socket.destroy();
     }
     this.pendingWs.clear();
+    for (const [, p] of this.pendingPorts) { clearTimeout(p.timer); p.resolve([]); }
+    this.pendingPorts.clear();
+    for (const [, p] of this.pendingBrowser) { clearTimeout(p.timer); p.resolve({ error: 'server closing' }); }
+    this.pendingBrowser.clear();
     this.tickets.clear();
   }
 }

@@ -83,7 +83,7 @@ test('imports a normal session (copy + meta) and skips temp / empty / invalid / 
   const m = store.get(NORMAL_ID)!;
   assert.deepEqual(m, {
     id: NORMAL_ID, kind: 'chat', title: longUser.trim().slice(0, 40), cwd: '/Users/me/proj', sessionFile: dest,
-    createdAt: '2026-02-20T06:47:06.295Z', lastActivityAt: '2026-02-20T06:52:00.000Z',
+    createdAt: '2026-02-20T06:47:06.295Z', lastActivityAt: '2026-02-20T06:50:00.000Z',
     preview: ('好的。 ' + 'x'.repeat(PREVIEW_MAX_CHARS)).slice(0, PREVIEW_MAX_CHARS),
     pinned: false, starred: false, archived: false, model: 'example-provider/claude-opus-4-5', thinking: 'high',
   });

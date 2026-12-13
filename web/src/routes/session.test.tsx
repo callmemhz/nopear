@@ -67,17 +67,44 @@ describe('SessionPage', () => {
     expect(q('button[aria-label="更多"]')).not.toBeNull();
   });
 
-  it('rename inline', async () => {
-    const spy = vi.spyOn(engine, 'updateSession').mockResolvedValue();
+  it('rename inline: ignores IME composing Enter, cancels on Escape, and shows pending title', async () => {
+    let resolveUpdate!: () => void;
+    const spy = vi.spyOn(engine, 'updateSession').mockImplementation(() => new Promise<void>((r) => { resolveUpdate = r; }));
     await mount(session());
     await act(async () => { q('header button[title="点击改名"]')!.click(); });
     const input = q<HTMLInputElement>('input[aria-label="会话标题"]')!;
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'New name');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '新名字');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    // IME composition Enter must not submit or close the input
+    await act(async () => {
+      const ev = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true });
+      Object.defineProperty(ev, 'isComposing', { value: true });
+      input.dispatchEvent(ev);
+    });
+    expect(spy).not.toHaveBeenCalled();
+    expect(q('input[aria-label="会话标题"]')).not.toBeNull();
+
+    // Real Enter submits once and displays pending title immediately
     await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
-    expect(spy).toHaveBeenCalledWith('w1', 's1', { title: 'New name' });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith('w1', 's1', { title: '新名字' });
+    expect(q('header button[title="点击改名"]')!.textContent).toBe('新名字');
+    await act(async () => { resolveUpdate(); });
+
+    // Escape cancels without calling updateSession even if blur fires
+    await act(async () => { q('header button[title="点击改名"]')!.click(); });
+    const input2 = q<HTMLInputElement>('input[aria-label="会话标题"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input2, 'Abandoned');
+      input2.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      input2.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it('文件 toggles the side panel on the files tab; 后台任务 switches tab', async () => {

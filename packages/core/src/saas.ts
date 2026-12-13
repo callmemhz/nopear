@@ -1,8 +1,8 @@
 // SaaS control-plane client (plaintext; SaaS is the counterparty) + raw data-plane POST.
 import { SSE_STALL_MS } from '@nopear/protocol';
 import type {
-  AccessRequest, AccountApiProviderPatch, AccountSettings, AdminMachine, AdminOverview, AdminUser, AllowlistEntry, AllowlistRole, ApiTokenInfo, AutoCompactSettings, Card, CardPatch, CardState, Client, InstallCodeResult, Machine, MemoryDoc, MemoryScope,
-  MeResult, PreviewSessionResult, Project, SaasConfig, SaasEvent, SessionIndexEntry, User,
+  AccessRequest, AccountApiProviderPatch, AccountSettings, AdminMachine, AdminOverview, AdminUser, AllowlistEntry, AllowlistRole, ApiTokenInfo, AutoCompactSettings, BrowserStatus, Card, CardPatch, CardState, Client, InstallCodeResult, Machine, MemoryDoc, MemoryScope,
+  MeResult, PreviewListResult, PreviewSessionResult, Project, SaasConfig, SaasEvent, SessionIndexEntry, User,
 } from '@nopear/protocol';
 import type { Platform } from './platform';
 import { readSse, stallWatchdog } from './sse';
@@ -79,6 +79,21 @@ export class SaasClient {
   async removeMachine(workerId: string): Promise<void> { await this.json('DELETE', `/api/machines/${encodeURIComponent(workerId)}`); }
   createPreview(workerId: string, port: number, path?: string): Promise<PreviewSessionResult> {
     return this.json('POST', `/api/machines/${encodeURIComponent(workerId)}/preview`, path !== undefined ? { port, path } : { port });
+  }
+  listPreviews(workerId: string): Promise<PreviewListResult> {
+    return this.json('GET', `/api/machines/${encodeURIComponent(workerId)}/previews`);
+  }
+  async deletePreview(workerId: string, port: number): Promise<void> {
+    await this.json('DELETE', `/api/machines/${encodeURIComponent(workerId)}/previews/${port}`);
+  }
+  browserStatus(workerId: string): Promise<BrowserStatus> {
+    return this.json('GET', `/api/machines/${encodeURIComponent(workerId)}/browser`);
+  }
+  openBrowser(workerId: string, opts?: { cdpPort?: number; targetId?: string; url?: string }): Promise<PreviewSessionResult> {
+    return this.json('POST', `/api/machines/${encodeURIComponent(workerId)}/browser/open`, opts ?? {});
+  }
+  stopBrowser(workerId: string): Promise<BrowserStatus> {
+    return this.json('POST', `/api/machines/${encodeURIComponent(workerId)}/browser/stop`, {});
   }
 
   // ---------- login allowlist admin ----------

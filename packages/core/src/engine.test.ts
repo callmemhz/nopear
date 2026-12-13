@@ -150,6 +150,14 @@ describe('NoPearEngine', () => {
     await until(() => notices.length > 0);
     expect(notices[0]).toMatchObject({ kind: 'session.idle', workerId: WID, sessionId: 's1', title: 'T' });
 
+    // updateSession syncs both sessions[workerId][id] and timelines[key].session immediately
+    fk.st.rpc = (h) => h.op === 'sessions.update'
+      ? { ok: true, result: { session: sess({ title: 'Renamed Title', status: 'idle' }) } }
+      : { ok: true, result: {} };
+    await engine.updateSession(WID, 's1', { title: 'Renamed Title' });
+    expect(engine.store.getState().sessions[WID]?.s1?.title).toBe('Renamed Title');
+    expect(engine.store.getState().timelines[`${WID}/s1`]?.session?.title).toBe('Renamed Title');
+
     engine.closeSession(WID, 's1');
   });
 

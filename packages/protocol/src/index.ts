@@ -840,6 +840,11 @@ export interface MachineUpdate {
 export const UPDATE_EXIT_CODE = 75;
 export interface SaasConfig { googleEnabled: boolean; devLogin: boolean; publicUrl: string; previewEnabled?: boolean }
 export interface PreviewSessionResult { id: string; url: string; origin: string; port: number }
+export interface ListeningPort { port: number; process?: string }
+export interface PreviewEntry { id: string; port: number; origin: string; lastAccessAt: string }
+export interface PreviewListResult { previews: PreviewEntry[]; listening: ListeningPort[] }
+export interface BrowserTarget { cdpPort: number; targetId: string; title: string; url: string; managed: boolean }
+export interface BrowserStatus { available: boolean; running: boolean; uiPort: number | null; cdpPort: number | null; targets: BrowserTarget[] }
 /** Login allowlist (stored on SaaS; empty = disabled / open mode). Unrelated to the OAuth redirect allowlist. */
 export type AllowlistRole = 'admin' | 'member';
 export interface AllowlistEntry { email: string; role: AllowlistRole; addedBy: string; createdAt: string }
@@ -905,6 +910,8 @@ export type WorkerToSaas =
   | { t: 'proxy.ws.data'; id: string; data: string; binary?: boolean }
   | { t: 'proxy.ws.close'; id: string; code?: number; reason?: string }
   | { t: 'proxy.ws.err'; id: string; status: number; message: string }
+  | { t: 'proxy.ports.res'; id: string; ports: ListeningPort[] }
+  | { t: 'proxy.browser.res'; id: string; status?: BrowserStatus; error?: string }
   | { t: 'ping' }
   | { t: 'pong' };
 export type SaasToWorker =
@@ -932,6 +939,8 @@ export type SaasToWorker =
   | { t: 'proxy.ws.open'; id: string; port: number; path: string; headers: [string, string][] }
   | { t: 'proxy.ws.data'; id: string; data: string; binary?: boolean }
   | { t: 'proxy.ws.close'; id: string; code?: number; reason?: string }
+  | { t: 'proxy.ports'; id: string }
+  | { t: 'proxy.browser'; id: string; action: 'status' | 'ensure' | 'stop' }
   | { t: 'ping' }
   | { t: 'pong' };
 export interface WorkerRegisterRequest { workerId: string; workerPub: string; secretHash: string; installCode?: string }

@@ -1,7 +1,7 @@
 // Session chat: clean top bar (title + files + … menu), streaming timeline of turns, composer card with
 // `🟢 执行机器 · 项目标签 · 工作目录` top strip and `引擎 · 模型 · 思考 · 权限` horizontally scrollable bottom toolbar.
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Linking, Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import {
   sessionKey,
@@ -18,7 +18,7 @@ import {
   THINKING_LABEL,
   type ViewItem,
 } from '@nopear/core';
-import { engine, errorText, useEngine } from '../../../src/engine';
+import { engine, errorText, saasClient, useEngine } from '../../../src/engine';
 import { modelLabel, sessionHref, sessionTitle, shortPath } from '../../../src/format';
 import { clearActiveSession, setActiveSession } from '../../../src/notifications';
 import { MessageList } from '../../../src/components/MessageList';
@@ -115,6 +115,38 @@ function SessionScreen({ workerId, sessionId }: { workerId: string; sessionId: s
     [workerId, sessionId],
   );
 
+  const openPorts = useCallback(async () => {
+    try {
+      const [res, browser] = await Promise.all([
+        saasClient().listPreviews(workerId),
+        saasClient().browserStatus(workerId).catch(() => null),
+      ]);
+      const procByPort = new Map(res.listening.map((l) => [l.port, l.process]));
+      const activeSet = new Set(res.previews.map((p) => p.port));
+      const items = [
+        {
+          label: browser?.running ? '打开内置浏览器（运行中）' : '启动并打开内置浏览器',
+          run: () => void saasClient().openBrowser(workerId).then((r) => Linking.openURL(r.url)).catch(fail('打开浏览器失败')),
+        },
+        ...(browser?.targets ?? []).map((t) => ({
+          label: `接管标签页：${(t.title || t.url).slice(0, 32)}`,
+          run: () => void saasClient().openBrowser(workerId, { cdpPort: t.cdpPort, targetId: t.targetId }).then((r) => Linking.openURL(r.url)).catch(fail('接管失败')),
+        })),
+        ...res.previews.map((p) => ({
+          label: `打开 :${p.port}${procByPort.get(p.port) ? ` (${procByPort.get(p.port)})` : ''} · 已代理`,
+          run: () => void saasClient().createPreview(workerId, p.port, '/').then((r) => Linking.openURL(r.url)).catch(fail('打开预览失败')),
+        })),
+        ...res.listening.filter((l) => !activeSet.has(l.port) && l.port !== browser?.uiPort).map((l) => ({
+          label: `打开 :${l.port}${l.process ? ` (${l.process})` : ''}`,
+          run: () => void saasClient().createPreview(workerId, l.port, '/').then((r) => Linking.openURL(r.url)).catch(fail('打开预览失败')),
+        })),
+      ];
+      actionMenu('浏览器与端口预览', items);
+    } catch (e) {
+      fail('获取端口列表失败')(e);
+    }
+  }, [workerId]);
+
   const openMenu = useCallback(() => {
     if (!session) return;
     const tag = session.projectId ? (projects[session.projectId]?.name ?? session.projectId) : null;
@@ -123,6 +155,7 @@ function SessionScreen({ workerId, sessionId }: { workerId: string; sessionId: s
       { label: '复制 / 分享对话链接', run: () => void Share.share({ message: link }) },
       { label: '文件浏览', run: () => setFilesOpen(true) },
       { label: `后台任务${runningTasks ? `（${runningTasks}）` : ''}`, run: () => setTasksOpen(true) },
+      { label: '端口预览', run: () => void openPorts() },
       ...flagOptions(session).slice(0, 2),
       { label: tag ? `项目标签：${tag}…` : '设置项目标签…', run: () => pickProjectTag(session, projects) },
       { label: '重命名', run: () => renameSession(session) },
@@ -131,7 +164,7 @@ function SessionScreen({ workerId, sessionId }: { workerId: string; sessionId: s
       { label: '引擎、模型与思考…', run: () => setModelOpen(true) },
       ...flagOptions(session).slice(2),
     ]);
-  }, [session, projects, runningTasks, workerId, sessionId, forkAt]);
+  }, [session, projects, runningTasks, workerId, sessionId, forkAt, openPorts]);
 
   const actions = useMemo(
     () => ({

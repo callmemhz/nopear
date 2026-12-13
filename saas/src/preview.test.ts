@@ -184,6 +184,10 @@ describe('preview subdomain end-to-end tunnel', async () => {
   });
   workerWs.on('message', (data) => {
     const f = JSON.parse(String(data)) as SaasToWorker;
+    if (f.t === 'proxy.ports') {
+      workerWs.send(JSON.stringify({ t: 'proxy.ports.res', id: f.id, ports: [{ port: localPort, process: 'node' }] }));
+      return;
+    }
     if (f.t.startsWith('proxy.')) {
       localProxy.handle(f as Parameters<LocalProxy['handle']>[0]);
     }
@@ -290,5 +294,13 @@ describe('preview subdomain end-to-end tunnel', async () => {
     ws.send(Buffer.from([1, 2, 3, 4]), { binary: true });
     assert.deepEqual(await binReply, Buffer.from([1, 2, 3, 4]));
     ws.close();
+
+    // 8) listSessions returns active previews + listening ports; deleteSession revokes the port.
+    const listed = await preview.listSessions(userId, workerId);
+    assert.ok(listed.previews.some((p) => p.port === localPort && p.id === created.id));
+    assert.deepEqual(listed.listening, [{ port: localPort, process: 'node' }]);
+    assert.equal(preview.deleteSession(userId, workerId, localPort), true);
+    const afterDelete = await httpReq({ port: saasPort, hostHeader: previewHost, path: '/', headers: { cookie: cookiePair } });
+    assert.equal(afterDelete.status, 401);
   });
 });

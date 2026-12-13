@@ -32,7 +32,7 @@ type Scan =
   | { kind: 'invalid' }
   | { kind: 'temp'; header: Header }
   | { kind: 'seen'; header: Header }
-  | { kind: 'ok'; header: Header; hasUser: boolean; title: string; preview: string; model?: string; thinking?: ThinkingLevel; lastTs?: string };
+  | { kind: 'ok'; header: Header; hasUser: boolean; title: string; preview: string; model?: string; thinking?: ThinkingLevel; lastUserTs?: string };
 
 const textOf = (content: unknown): string =>
   typeof content === 'string' ? content
@@ -54,7 +54,7 @@ async function scan(file: string, seen: (id: string) => boolean): Promise<Scan> 
   let header: Header | null = null;
   let first = true;
   const out = { hasUser: false, title: '', preview: '', model: undefined as string | undefined,
-    thinking: undefined as ThinkingLevel | undefined, lastTs: undefined as string | undefined };
+    thinking: undefined as ThinkingLevel | undefined, lastUserTs: undefined as string | undefined };
   try {
     for await (const line of rl) {
       if (first) {
@@ -69,7 +69,6 @@ async function scan(file: string, seen: (id: string) => boolean): Promise<Scan> 
       let e: Record<string, unknown>;
       try { e = JSON.parse(line) as Record<string, unknown>; } catch { continue; } // tolerate a torn trailing line
       if (!e || typeof e !== 'object') continue;
-      if (typeof e.timestamp === 'string' && !Number.isNaN(Date.parse(e.timestamp))) out.lastTs = e.timestamp;
       if (e.type === 'model_change' && typeof e.provider === 'string' && typeof e.modelId === 'string') out.model = `${e.provider}/${e.modelId}`;
       else if (e.type === 'thinking_level_change' && typeof e.thinkingLevel === 'string') {
         out.thinking = (THINKING_LEVELS as readonly string[]).includes(e.thinkingLevel) ? e.thinkingLevel as ThinkingLevel : undefined;
@@ -78,6 +77,7 @@ async function scan(file: string, seen: (id: string) => boolean): Promise<Scan> 
         if (m.role === 'user') {
           if (!out.hasUser) out.title = textOf(m.content).trim().slice(0, 40);
           out.hasUser = true;
+          if (typeof e.timestamp === 'string' && !Number.isNaN(Date.parse(e.timestamp))) out.lastUserTs = e.timestamp;
         } else if (m.role === 'assistant') {
           // Same preview rule as the host: text blocks, whitespace collapsed, PREVIEW_MAX_CHARS.
           const p = previewOf({ id: '', sessionId: '', role: 'assistant', blocks: assistantBlocks(m.content), ts: '', status: 'complete' });
@@ -124,7 +124,7 @@ export async function importPiSessions(opts: { source: string; cfg: LocalConfig;
     const st = await stat(f.path);
     const meta: SessionMeta = {
       id: s.header.id, kind: 'chat', title: s.title || TITLE_FALLBACK, cwd: s.header.cwd, sessionFile: dest,
-      createdAt: s.header.timestamp, lastActivityAt: s.lastTs ?? st.mtime.toISOString(), preview: s.preview,
+      createdAt: s.header.timestamp, lastActivityAt: s.lastUserTs ?? st.mtime.toISOString(), preview: s.preview,
       pinned: false, starred: false, archived: false, model: s.model ?? cfg.defaultModel, thinking: s.thinking ?? cfg.defaultThinking,
     };
     thisRun.add(meta.id);

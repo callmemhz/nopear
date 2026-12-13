@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { activeTaskCount, buildSessionUrl, emptyTimeline } from '@nopear/core';
-import { sessionKey, type Session } from '@nopear/protocol';
-import { engine, useEngine } from '../engine';
+import { sessionKey, type ListeningPort, type PreviewEntry, type Session } from '@nopear/protocol';
+import { engine, saasClient, useEngine } from '../engine';
 import { MessageList } from '../components/MessageList';
 import { FilePreviewProvider } from '../components/FilePreviewModal';
 import { BtwPanel } from '../components/BtwPanel';
 import { Composer } from '../components/Composer';
 import { AskCard } from '../components/AskCard';
 import { SidePanel, type SidePanelTab } from '../components/SidePanel';
+import { PreviewPane } from '../components/PreviewPane';
 import { ModelPicker } from '../components/ModelPicker';
 import { StatusDot } from '../components/SessionList';
 import { writeClipboard } from '../components/CopyButton';
@@ -17,6 +18,7 @@ import { Popover } from '../components/Popover';
 import { SelectMenu, type SelectOption } from '../components/SelectMenu';
 import { MobileMenuButton } from '../components/Drawer';
 import { useIsCompact } from '../lib/useMediaQuery';
+import { registerInlinePreviewHandler, type InlinePreviewTarget } from '../lib/preview';
 import { clearActiveSession, setActiveSession } from '../lib/notifications';
 import { reportError } from './root';
 
@@ -160,12 +162,25 @@ export function SessionView({
   const panel = externalPanel !== undefined ? externalPanel : internalPanel;
   const setPanel = onExternalPanelChange ?? setInternalPanel;
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [pendingTitle, setPendingTitle] = useState<string | null>(null);
+  const renameSkipBlurRef = useRef(false);
+  const [previews, setPreviews] = useState<PreviewEntry[]>([]);
+  const [listeningPorts, setListeningPorts] = useState<ListeningPort[]>([]);
+  const [previewPane, setPreviewPane] = useState<InlinePreviewTarget | null>(null);
   const dockRef = useRef<HTMLDivElement>(null);
   const promptsRef = useRef<HTMLDivElement>(null);
   const composerWrapRef = useRef<HTMLDivElement>(null);
   const composerTaRef = useRef<HTMLTextAreaElement>(null);
   const [dockHeight, setDockHeight] = useState(160);
   const [promptsHeight, setPromptsHeight] = useState(0);
+
+  useEffect(() => {
+    if (embedded || isCompact) return;
+    return registerInlinePreviewHandler((target) => {
+      setPreviewPane(target);
+      setPanel(null);
+    });
+  }, [embedded, isCompact, setPanel]);
 
   useEffect(() => {
     if (!embedded || typeof ResizeObserver === 'undefined') return;
@@ -200,6 +215,26 @@ export function SessionView({
 
   const offline = !machine?.online || conn === 'offline';
   const running = session?.status === 'running';
+  const onPreviewsChange = useCallback((p: PreviewEntry[], l: ListeningPort[]) => {
+    setPreviews(p);
+    setListeningPorts(l);
+  }, []);
+  useEffect(() => {
+    if (offline) return;
+    let cancelled = false;
+    const load = () => {
+      void saasClient().listPreviews(workerId).then((res) => {
+        if (!cancelled) { setPreviews(res.previews); setListeningPorts(res.listening); }
+      }).catch(() => {});
+    };
+    load();
+    const onChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ workerId?: string }>).detail;
+      if (!detail?.workerId || detail.workerId === workerId) load();
+    };
+    window.addEventListener('nopear:previews-changed', onChanged);
+    return () => { cancelled = true; window.removeEventListener('nopear:previews-changed', onChanged); };
+  }, [workerId, offline]);
   // Stable callbacks so memo(MessageItem) actually skips unchanged items; `running` is read from the store at call time.
   const onRewind = useCallback((messageId: string) => {
     const st = engine.store.getState();
@@ -222,10 +257,28 @@ export function SessionView({
     onRetry: (cid: string) => { engine.retrySend(workerId, sessionId, cid).catch(reportError); },
     onReedit: (cid: string) => { engine.setDraft(workerId, sessionId, engine.discardSend(workerId, sessionId, cid)); },
   }), [onRewind, onFork, workerId, sessionId]);
-  const rename = () => {
-    const typed = renaming?.trim();
+  const startRename = () => {
+    renameSkipBlurRef.current = false;
+    setRenaming(pendingTitle ?? session?.title ?? '');
+  };
+  const cancelRename = () => {
+    renameSkipBlurRef.current = true;
     setRenaming(null);
-    if (typed && session && typed !== session.title) engine.updateSession(workerId, sessionId, { title: typed }).catch(reportError);
+  };
+  const commitRename = () => {
+    if (renameSkipBlurRef.current) {
+      renameSkipBlurRef.current = false;
+      return;
+    }
+    const typed = renaming?.trim();
+    renameSkipBlurRef.current = true;
+    setRenaming(null);
+    if (typed && session && typed !== session.title) {
+      setPendingTitle(typed);
+      engine.updateSession(workerId, sessionId, { title: typed })
+        .catch(reportError)
+        .finally(() => setPendingTitle((cur) => (cur === typed ? null : cur)));
+    }
   };
   const togglePanel = (t: SidePanelTab) => setPanel(panel === t ? null : t);
   const taskCount = session?.taskCount ?? activeTaskCount(timeline.tasks);
@@ -239,11 +292,22 @@ export function SessionView({
             <MobileMenuButton />
             {session && <StatusDot status={session.status} taskCount={taskCount} />}
             {renaming !== null ? (
-              <input className="input h-8 min-w-0 flex-1 max-w-sm py-0 text-[16px] md:text-[14px] font-medium" autoFocus aria-label="会话标题" value={renaming} onChange={(e) => setRenaming(e.target.value)}
-                onBlur={rename} onKeyDown={(e) => { if (e.key === 'Enter') rename(); if (e.key === 'Escape') setRenaming(null); }} />
+              <input
+                className="input h-8 min-w-0 flex-1 max-w-sm py-0 text-[16px] md:text-[14px] font-medium"
+                autoFocus
+                aria-label="会话标题"
+                value={renaming}
+                onChange={(e) => setRenaming(e.target.value)}
+                onBlur={commitRename}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === 'Enter') { e.preventDefault(); commitRename(); }
+                  if (e.key === 'Escape') { e.preventDefault(); cancelRename(); }
+                }}
+              />
             ) : (
-              <button className="min-w-0 truncate rounded-md px-1 py-0.5 text-left text-[14px] font-medium hover:bg-hover" title="点击改名" onClick={() => setRenaming(session?.title ?? '')}>
-                {session?.title || '未命名会话'}
+              <button className="min-w-0 truncate rounded-md px-1 py-0.5 text-left text-[14px] font-medium hover:bg-hover" title="点击改名" onClick={startRename}>
+                {pendingTitle || session?.title || '未命名会话'}
               </button>
             )}
             <div className="flex-1" />
@@ -253,6 +317,33 @@ export function SessionView({
             <button className={`btn-icon relative ${panel === 'tasks' ? 'bg-active text-ink' : ''}`} title="后台任务" aria-label="后台任务" aria-pressed={panel === 'tasks'} onClick={() => togglePanel('tasks')}>
               <Icon name="tasks" size={17} />
               {taskCount > 0 && <span className="absolute right-0.5 top-0.5 md:-right-0.5 md:-top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">{taskCount}</span>}
+            </button>
+            <button
+              className={`relative inline-flex items-center justify-center rounded-lg text-subtle hover:bg-hover hover:text-ink ${
+                previews.length > 0 ? 'h-8 gap-1 px-2 text-[12px] font-mono' : 'btn-icon'
+              } ${panel === 'ports' ? 'bg-active text-ink' : ''}`}
+              title={
+                previews.length > 0
+                  ? `已代理端口：${previews.map((p) => ':' + p.port).join(', ')}`
+                  : listeningPorts.length > 0
+                    ? `端口预览（检测到 ${listeningPorts.length} 个监听端口）`
+                    : '端口预览'
+              }
+              aria-label="端口预览"
+              aria-pressed={panel === 'ports'}
+              onClick={() => togglePanel('ports')}
+            >
+              <Icon name="globe" size={17} className={previews.length > 0 ? 'text-emerald-600 dark:text-emerald-400' : ''} />
+              {previews.length > 0 && (
+                <>
+                  <span className="hidden md:inline font-medium text-ink">
+                    :{previews[0]!.port}{previews.length > 1 ? ` +${previews.length - 1}` : ''}
+                  </span>
+                  <span className="absolute right-0.5 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-emerald-600 px-1 text-[10px] font-semibold text-white md:hidden">
+                    {previews.length}
+                  </span>
+                </>
+              )}
             </button>
             <SessionMoreMenu session={session} workerId={workerId} sessionId={sessionId} onFork={() => actions.onFork()} />
           </header>
@@ -385,7 +476,22 @@ export function SessionView({
           </>
         )}
       </div>
-      {panel && <SidePanel workerId={workerId} sessionId={sessionId} tasks={timeline.tasks} tab={panel} onTab={setPanel} onClose={() => setPanel(null)} />}
+      {panel && (
+        <SidePanel
+          workerId={workerId}
+          sessionId={sessionId}
+          tasks={timeline.tasks}
+          offline={offline}
+          portCount={previews.length}
+          onPreviewsChange={onPreviewsChange}
+          tab={panel}
+          onTab={setPanel}
+          onClose={() => setPanel(null)}
+        />
+      )}
+      {!isCompact && previewPane && (
+        <PreviewPane target={previewPane} onClose={() => setPreviewPane(null)} />
+      )}
     </div>
     </FilePreviewProvider>
   );

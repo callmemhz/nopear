@@ -93,3 +93,46 @@ test('a moved home directory re-points missing session files under the new home'
   // persisted, so the next start does not need to rebase again
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).sessions.a.sessionFile, join(newHome, rel));
 });
+
+test('one-time migration aligns lastActivityAt with last user message timestamp', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'meta-mig-'));
+  const acpFile = join(home, 'sessions', 's_acp.cli.jsonl');
+  const piFile = join(home, 'sessions', 's_pi.jsonl');
+  const emptyFile = join(home, 'sessions', 's_empty.cli.jsonl');
+  mkdirSync(dirname(acpFile), { recursive: true });
+  writeFileSync(acpFile, [
+    JSON.stringify({ id: 'u1', role: 'user', ts: '2026-12-01T10:00:00.000Z', blocks: [] }),
+    JSON.stringify({ id: 'a1', role: 'assistant', ts: '2026-12-01T10:05:00.000Z', blocks: [] }),
+    JSON.stringify({ id: 'u2', role: 'user', ts: '2026-12-01T11:00:00.000Z', blocks: [] }),
+    JSON.stringify({ id: 't1', role: 'tool', ts: '2026-12-01T11:10:00.000Z', blocks: [] }),
+    JSON.stringify({ id: 'a2', role: 'assistant', ts: '2026-12-01T11:20:00.000Z', blocks: [] }),
+  ].join('\n') + '\n');
+  writeFileSync(piFile, [
+    JSON.stringify({ type: 'session', id: 's_pi', timestamp: '2026-12-01T09:00:00.000Z', cwd: '/tmp' }),
+    JSON.stringify({ type: 'message', id: 'u1', timestamp: '2026-12-01T09:30:00.000Z', message: { role: 'user', content: 'hi' } }),
+    JSON.stringify({ type: 'message', id: 'a1', timestamp: '2026-12-01T09:45:00.000Z', message: { role: 'assistant', content: 'yo' } }),
+  ].join('\n') + '\n');
+  writeFileSync(emptyFile, '');
+
+  const path = join(home, 'sessions.json');
+  writeFileSync(path, JSON.stringify({
+    version: 1,
+    sessions: {
+      s_acp: meta('s_acp', { runtime: 'agy', sessionFile: acpFile, createdAt: '2026-12-01T09:59:00.000Z', lastActivityAt: '2026-12-01T11:20:00.000Z' }),
+      s_pi: meta('s_pi', { sessionFile: piFile, createdAt: '2026-12-01T09:00:00.000Z', lastActivityAt: '2026-12-01T09:45:00.000Z' }),
+      s_empty: meta('s_empty', { runtime: 'agy', sessionFile: emptyFile, createdAt: '2026-12-01T08:00:00.000Z', lastActivityAt: '2026-12-01T08:00:00.000Z' }),
+    },
+  }));
+
+  const s = new MetaStore(path);
+  await s.load();
+  assert.equal(s.get('s_acp')!.lastActivityAt, '2026-12-01T11:00:00.000Z');
+  assert.equal(s.get('s_pi')!.lastActivityAt, '2026-12-01T09:30:00.000Z');
+  assert.equal(s.get('s_empty')!.lastActivityAt, '2026-12-01T08:00:00.000Z');
+
+  // Persisted with migration marker; subsequent loads do not re-run the migration.
+  await s.patch('s_acp', { lastActivityAt: '2026-12-02T00:00:00.000Z' });
+  const s2 = new MetaStore(path);
+  await s2.load();
+  assert.equal(s2.get('s_acp')!.lastActivityAt, '2026-12-02T00:00:00.000Z');
+});

@@ -741,11 +741,14 @@ export class SessionHost {
         }
         live.pubMessages.push(msg);
         const p = msg.role !== 'tool' ? previewOf(msg) : '';
-        const patch: Partial<SessionMeta> = { lastActivityAt: msg.ts };
+        const patch: Partial<SessionMeta> = msg.role === 'user' ? { lastActivityAt: msg.ts } : {};
         if (p) patch.preview = p;
         const unset: Array<keyof SessionMeta> = shouldMigrate && live.meta.leafId !== undefined ? ['leafId'] : [];
-        await this.deps.meta.patch(id, patch, unset);
-        live.meta = this.metaOf(id);
+        if (Object.keys(patch).length > 0 || unset.length > 0) {
+          await this.deps.meta.patch(id, patch, unset);
+          live.meta = this.metaOf(id);
+        }
+        if (msg.role === 'user') this.notify(id);
         return replaces ? { type: 'message.upsert', message: msg, replaces } : { type: 'message.upsert', message: msg };
       },
       `message.upsert(${msg.role})`,
@@ -1175,7 +1178,6 @@ export class SessionHost {
     if (idx < 0 || live.messages[idx]!.role !== 'user') {
       throw new OpError('bad_request', 'rewind target must be a user message on the active path');
     }
-
     const target = live.messages[idx]!;
     const editorText = target.blocks
       .filter((b): b is Extract<Block, { type: 'text' }> => b.type === 'text')
@@ -1194,8 +1196,10 @@ export class SessionHost {
     await writeNativeTranscript(live.meta.sessionFile, kept);
 
     const preview = previewOfBranch(kept);
+    const lastUser = [...kept].reverse().find((m) => m.role === 'user');
+    const lastActivityAt = lastUser?.ts ?? live.meta.createdAt;
     // Update in-memory meta immediately so synchronous host.get(id).preview reflects the rewound tip right away
-    live.meta = { ...live.meta, preview };
+    live.meta = { ...live.meta, preview, lastActivityAt };
     delete live.meta.leafId;
 
     this.enqueue(
@@ -1204,7 +1208,7 @@ export class SessionHost {
         const dropSet = new Set(removedIds);
         live.pubMessages = live.pubMessages.filter((m) => !dropSet.has(m.id));
         try {
-          await this.deps.meta.patch(id, { preview }, ['leafId']);
+          await this.deps.meta.patch(id, { preview, lastActivityAt }, ['leafId']);
           live.meta = this.metaOf(id);
         } catch (err) {
           console.warn(`[nopear] rewind meta patch failed (${id}): ${(err as Error)?.message ?? err}`);

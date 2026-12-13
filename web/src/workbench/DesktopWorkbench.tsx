@@ -897,6 +897,17 @@ function PaneGroupContainer({
                 )}
               </button>
 
+              <button
+                type="button"
+                onClick={() => setPanel((p) => (p === 'ports' ? null : 'ports'))}
+                title="机器监听端口与远程浏览器预览"
+                className={`grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink ${
+                  panel === 'ports' ? 'bg-active text-ink' : ''
+                }`}
+              >
+                <Icon name="globe" size={13.5} />
+              </button>
+
               <SessionMoreMenu
                 session={activeSession}
                 workerId={activeRef.workerId}
