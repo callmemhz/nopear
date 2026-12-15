@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { FILE_ICONS, fileBlobType, fileKind } from './fileKind';
+import {
+  FILE_ICONS,
+  fileBaseName,
+  fileBlobType,
+  fileKind,
+  inferFileKindAndMime,
+  parseFileLineRange,
+} from './fileKind';
 
 describe('fileKind', () => {
   it('classifies media types', () => {
@@ -20,5 +27,34 @@ describe('fileKind', () => {
     expect(fileBlobType('markdown', 'text/markdown')).toBe('text/plain;charset=utf-8');
     expect(fileBlobType('other', 'application/x-evil')).toBe('application/octet-stream');
     expect(Object.keys(FILE_ICONS)).toHaveLength(9);
+  });
+
+  it('infers rich preview kinds from path extensions and byte sniffing', () => {
+    expect(inferFileKindAndMime({ path: '/repo/README.md', mediaType: 'text/plain' })).toEqual({
+      kind: 'markdown',
+      mime: 'text/markdown',
+    });
+    expect(inferFileKindAndMime({ path: '/docs/spec.pdf', mediaType: 'application/octet-stream' })).toEqual({
+      kind: 'pdf',
+      mime: 'application/pdf',
+    });
+    expect(inferFileKindAndMime({ path: '/clips/demo.mp4' })).toEqual({
+      kind: 'video',
+      mime: 'video/mp4',
+    });
+    expect(inferFileKindAndMime({ path: '/clips/screen.mov' })).toEqual({
+      kind: 'video',
+      mime: 'video/quicktime',
+    });
+    expect(inferFileKindAndMime({ path: '/src/app.tsx' })).toEqual({
+      kind: 'text',
+      mime: 'text/plain',
+    });
+    expect(inferFileKindAndMime({ path: '/bin/archive.bin', bytes: new Uint8Array([0x89, 0x50, 0x00, 0x01]) }).kind).toBe('other');
+    expect(inferFileKindAndMime({ path: '/notes/CHANGELOG', bytes: new TextEncoder().encode('hello') }).kind).toBe('text');
+    expect(fileBaseName('/Users/zhaohe/src/nopear/AGENTS.md')).toBe('AGENTS.md');
+    expect(parseFileLineRange('#L12-L34')).toEqual([12, 34]);
+    expect(parseFileLineRange('L9')).toEqual([9, 9]);
+    expect(parseFileLineRange('#section')).toBeNull();
   });
 });

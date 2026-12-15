@@ -3,7 +3,7 @@
 // - `file:///...` links (including `#L10-L20`): opens an in-app preview Sheet via `files.read` RPC instead of failing with `Linking.openURL('file://...')` on iOS.
 // - `http://localhost:<port>/...` loopback links: routed through NoPear's preview subdomain tunnel.
 import { Fragment, memo, useRef, useState, type ReactNode } from 'react';
-import { Alert, Linking, Text, View, useColorScheme, type ImageStyle, type TextStyle } from 'react-native';
+import { Alert, Linking, StyleSheet, Text, View, useColorScheme, type ImageStyle, type TextStyle } from 'react-native';
 import { Renderer, useMarkdown } from 'react-native-marked';
 import { parseLoopbackUrl, type LoopbackTarget } from '@nopear/core';
 import { errorText, saasClient } from '../engine';
@@ -109,16 +109,25 @@ function MarkdownImpl({
     renderer,
     theme: { colors: { text: c.text, link: c.tint, code: c.code, border: c.sep } },
     styles: {
-      text: { fontSize: 16, lineHeight: 23, color: c.text },
-      paragraph: { paddingVertical: 3 },
-      codespan: { ...mono, fontSize: 14, backgroundColor: c.code },
-      code: { backgroundColor: c.code, borderRadius: 8, padding: 10, marginVertical: 6 },
-      codeText: { ...mono, fontSize: 13, color: c.text },
-      h1: { fontSize: 22, fontWeight: '700', color: c.text, marginVertical: 6 },
-      h2: { fontSize: 19, fontWeight: '700', color: c.text, marginVertical: 5 },
-      h3: { fontSize: 17, fontWeight: '700', color: c.text, marginVertical: 4 },
-      blockquote: { borderLeftWidth: 3, borderLeftColor: c.sep, paddingLeft: 10, marginVertical: 4 },
-      li: { fontSize: 16, lineHeight: 23, color: c.text },
+      text: { fontSize: 15.5, lineHeight: 24, color: c.text },
+      strong: { fontWeight: '600', color: c.text },
+      paragraph: { paddingVertical: 4 },
+      hr: {
+        backgroundColor: c.sep,
+        height: StyleSheet.hairlineWidth,
+        marginVertical: 14,
+        opacity: 0.65,
+      },
+      codespan: { ...mono, fontSize: 13.5, backgroundColor: c.code, paddingHorizontal: 4, borderRadius: 4 },
+      code: { backgroundColor: c.code, borderRadius: 10, padding: 11, marginVertical: 8, borderWidth: StyleSheet.hairlineWidth, borderColor: c.sep },
+      codeText: { ...mono, fontSize: 13, lineHeight: 20, color: c.text },
+      h1: { fontSize: 20, lineHeight: 27, fontWeight: '700', color: c.text, marginTop: 12, marginBottom: 6 },
+      h2: { fontSize: 17.5, lineHeight: 24, fontWeight: '600', color: c.text, marginTop: 10, marginBottom: 5 },
+      h3: { fontSize: 16, lineHeight: 22, fontWeight: '600', color: c.text, marginTop: 8, marginBottom: 4 },
+      h4: { fontSize: 15, lineHeight: 21, fontWeight: '600', color: c.sub, marginTop: 6, marginBottom: 3 },
+      blockquote: { borderLeftWidth: 3, borderLeftColor: c.tint, paddingLeft: 11, paddingVertical: 3, marginVertical: 6 },
+      li: { fontSize: 15.5, lineHeight: 23.5, color: c.text },
+      table: { borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, borderColor: c.sep, marginVertical: 8 },
     },
   });
   return (

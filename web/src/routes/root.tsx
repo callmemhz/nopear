@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
-import { sessionActivity } from '@nopear/core';
-import { engine, useEngine } from '../engine';
+import { parseLoopbackUrl, sessionActivity } from '@nopear/core';
+import { engine, saasClient, useEngine } from '../engine';
 import { Sidebar } from '../components/Sidebar';
 import { OfflineBanner } from '../components/OfflineBanner';
 import { Drawer, MobileNavProvider, useMobileNav } from '../components/Drawer';
@@ -102,7 +102,39 @@ function DesktopRuntimeSync() {
     });
   }, []);
 
-  // 4) Menu bar, Tray, and `nopear://` Deep-Link commands
+  // 3b) Remote / Local Worker → Desktop Client `BrowserPane` E2EE Relay:
+  //     Executes `browser` tool calls directly inside this client's local BrowserPane (zero datacenter IP anti-fraud!).
+  //     If a remote machine navigates to its own `http://localhost:<port>`, transparently tunnels it via `createPreview`.
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge?.browser?.act) return;
+    return engine.onBrowserRequest(({ workerId, reqId, action }) => {
+      void (async () => {
+        let finalAction: Record<string, unknown> = action;
+        try {
+          if (action.action === 'navigate' && typeof action.url === 'string') {
+            const loopback = parseLoopbackUrl(action.url);
+            if (loopback) {
+              const lw = await bridge.localWorker.getState().catch(() => null);
+              if (!lw?.localWorkerId || lw.localWorkerId !== workerId) {
+                const preview = await saasClient().createPreview(workerId, loopback.port, loopback.path);
+                finalAction = { ...action, url: preview.url };
+              }
+            }
+          }
+          const result = await bridge.browser!.act(finalAction);
+          await engine.rpc(workerId, 'browser.clientResult', { reqId, result });
+        } catch (err) {
+          await engine
+            .rpc(workerId, 'browser.clientResult', {
+              reqId,
+              result: { ok: false, error: err instanceof Error ? err.message : String(err) },
+            })
+            .catch(() => {});
+        }
+      })();
+    });
+  }, []);
   useEffect(() => {
     const bridge = getDesktopBridge();
     if (!bridge) return;
@@ -161,7 +193,19 @@ function DesktopRuntimeSync() {
           void navigate({ to: '/' });
           break;
         case 'open-browser':
-          wb.openBrowser(cmd.url ?? 'about:blank', { split: cmd.split ?? 'horizontal', reuseExisting: true });
+          wb.openBrowser(cmd.url ?? 'about:blank', {
+            split: cmd.split ?? 'horizontal',
+            reuseExisting: !cmd.newTab,
+            dockInAuxiliary: Boolean(cmd.newTab),
+            preserveFocus: cmd.preserveFocus,
+          });
+          void navigate({ to: '/' });
+          break;
+        case 'select-browser-tab-index':
+          wb.selectBrowserTabByIndex(cmd.index);
+          break;
+        case 'open-simulator':
+          wb.openSimulator(cmd.udid, { split: cmd.split ?? 'horizontal', reuseExisting: true });
           void navigate({ to: '/' });
           break;
         case 'deep-link': {

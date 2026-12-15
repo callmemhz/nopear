@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { activeTaskCount, buildSessionUrl, emptyTimeline } from '@nopear/core';
+import { activeTaskCount, buildSessionUrl, emptyTimeline, type GroupSessionSeed } from '@nopear/core';
 import { sessionKey, type ListeningPort, type PreviewEntry, type Session } from '@nopear/protocol';
 import { engine, saasClient, useEngine } from '../engine';
 import { MessageList } from '../components/MessageList';
@@ -9,7 +9,7 @@ import { BtwPanel } from '../components/BtwPanel';
 import { Composer } from '../components/Composer';
 import { AskCard } from '../components/AskCard';
 import { SidePanel, type SidePanelTab } from '../components/SidePanel';
-import { PreviewPane } from '../components/PreviewPane';
+import { RightDockPane, type RightDockItem } from '../components/RightDockPane';
 import { ModelPicker } from '../components/ModelPicker';
 import { StatusDot } from '../components/SessionList';
 import { writeClipboard } from '../components/CopyButton';
@@ -17,15 +17,26 @@ import { Icon, type IconName } from '../components/Icons';
 import { Popover } from '../components/Popover';
 import { SelectMenu, type SelectOption } from '../components/SelectMenu';
 import { MobileMenuButton } from '../components/Drawer';
+import { fileViewerTargetKey, type FileViewerTarget } from '../lib/fileViewer';
 import { useIsCompact } from '../lib/useMediaQuery';
-import { registerInlinePreviewHandler, type InlinePreviewTarget } from '../lib/preview';
+import { registerInlinePreviewHandler } from '../lib/preview';
 import { clearActiveSession, setActiveSession } from '../lib/notifications';
 import { reportError } from './root';
 
 const EMPTY = emptyTimeline();
 
 /** Project tag picker styled as a chip (sessions.update projectId; '' clears the tag). */
-function ProjectTag({ workerId, sessionId, projectId }: { workerId: string; sessionId: string; projectId: string | null }) {
+function ProjectTag({
+  workerId,
+  sessionId,
+  projectId,
+  onProjectChange,
+}: {
+  workerId: string;
+  sessionId: string;
+  projectId: string | null;
+  onProjectChange?: (projectId: string) => void;
+}) {
   const projects = useEngine((s) => s.projects);
   const list = useMemo(() => Object.values(projects).sort((a, b) => a.name.localeCompare(b.name)), [projects]);
   const stale = projectId !== null && !projects[projectId];
@@ -42,7 +53,10 @@ function ProjectTag({ workerId, sessionId, projectId }: { workerId: string; sess
       aria-label="项目标签"
       value={projectId ?? ''}
       options={options}
-      onChange={(next) => engine.updateSession(workerId, sessionId, { projectId: next || null }).catch(reportError)}
+      onChange={(next) => {
+        onProjectChange?.(next);
+        engine.updateSession(workerId, sessionId, { projectId: next || null }).catch(reportError);
+      }}
     />
   );
 }
@@ -139,6 +153,7 @@ export function SessionView({
   externalPanel,
   onExternalPanelChange,
   onOpenForked,
+  onConfigTouch,
 }: {
   workerId: string;
   sessionId: string;
@@ -149,6 +164,7 @@ export function SessionView({
   externalPanel?: SidePanelTab | null;
   onExternalPanelChange?: (next: SidePanelTab | null) => void;
   onOpenForked?: (workerId: string, newSessionId: string) => void;
+  onConfigTouch?: (patch: Partial<GroupSessionSeed>) => void;
 }) {
   const key = sessionKey(workerId, sessionId);
   const timeline = useEngine((s) => s.timelines[key]) ?? EMPTY;
@@ -166,7 +182,10 @@ export function SessionView({
   const renameSkipBlurRef = useRef(false);
   const [previews, setPreviews] = useState<PreviewEntry[]>([]);
   const [listeningPorts, setListeningPorts] = useState<ListeningPort[]>([]);
-  const [previewPane, setPreviewPane] = useState<InlinePreviewTarget | null>(null);
+  const [dockItems, setDockItems] = useState<RightDockItem[]>([]);
+  const [activeDockId, setActiveDockId] = useState<string>('');
+  const dockItemsRef = useRef<RightDockItem[]>([]);
+  dockItemsRef.current = dockItems;
   const dockRef = useRef<HTMLDivElement>(null);
   const promptsRef = useRef<HTMLDivElement>(null);
   const composerWrapRef = useRef<HTMLDivElement>(null);
@@ -174,12 +193,59 @@ export function SessionView({
   const [dockHeight, setDockHeight] = useState(160);
   const [promptsHeight, setPromptsHeight] = useState(0);
 
+  const openDockFile = useCallback((target: FileViewerTarget) => {
+    const key = fileViewerTargetKey(target);
+    const itemId = `file:${key}`;
+    setDockItems((prev) => {
+      const idx = prev.findIndex(
+        (i) => i.kind === 'file' && fileViewerTargetKey(i.target) === key,
+      );
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = { ...copy[idx]!, kind: 'file', target };
+        return copy;
+      }
+      return [...prev, { id: itemId, kind: 'file', target }];
+    });
+    setActiveDockId(itemId);
+  }, []);
+
+  const closeDockItem = useCallback((id: string) => {
+    setDockItems((prev) => {
+      const idx = prev.findIndex((i) => i.id === id);
+      if (idx < 0) return prev;
+      const next = prev.filter((i) => i.id !== id);
+      setActiveDockId((curActive) => {
+        if (curActive !== id) return curActive;
+        return next[Math.min(idx, next.length - 1)]?.id ?? '';
+      });
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     if (embedded || isCompact) return;
-    return registerInlinePreviewHandler((target) => {
-      setPreviewPane(target);
-      setPanel(null);
-    });
+    return registerInlinePreviewHandler(
+      (target) => {
+        const itemId =
+          target.kind === 'browser'
+            ? `preview:browser:${target.workerId}`
+            : `preview:port:${target.workerId}:${target.port}`;
+        setDockItems((prev) => {
+          const idx = prev.findIndex((i) => i.id === itemId);
+          if (idx >= 0) {
+            if (target.auto) return prev;
+            const copy = [...prev];
+            copy[idx] = { id: itemId, kind: 'preview', target };
+            return copy;
+          }
+          return [...prev, { id: itemId, kind: 'preview', target }];
+        });
+        setActiveDockId(itemId);
+        setPanel(null);
+      },
+      (wid) => dockItemsRef.current.some((i) => i.id === `preview:browser:${wid}`),
+    );
   }, [embedded, isCompact, setPanel]);
 
   useEffect(() => {
@@ -284,7 +350,7 @@ export function SessionView({
   const taskCount = session?.taskCount ?? activeTaskCount(timeline.tasks);
 
   return (
-    <FilePreviewProvider workerId={workerId} sessionId={sessionId}>
+    <FilePreviewProvider workerId={workerId} sessionId={sessionId} onOpenTarget={openDockFile}>
     <div className="flex h-full">
       <div className="flex min-w-0 flex-1 flex-col">
         {!embedded && (
@@ -409,7 +475,22 @@ export function SessionView({
                         {offline && <span className="text-amber-600 dark:text-amber-400">· 离线</span>}
                       </span>
                       <span className="text-faint">·</span>
-                      <ProjectTag workerId={workerId} sessionId={sessionId} projectId={session.projectId ?? null} />
+                      <ProjectTag
+                        workerId={workerId}
+                        sessionId={sessionId}
+                        projectId={session.projectId ?? null}
+                        onProjectChange={(pid) =>
+                          onConfigTouch?.({
+                            workerId,
+                            projectId: pid,
+                            cwd: session.cwd,
+                            runtime: session.runtime ?? 'pi',
+                            model: session.model,
+                            thinking: session.thinking,
+                            approvalMode: session.approvalMode ?? 'yolo',
+                          })
+                        }
+                      />
                       {session.cwd && (
                         <>
                           <span className="hidden text-faint sm:inline">·</span>
@@ -423,11 +504,42 @@ export function SessionView({
                       approvalMode={session.approvalMode ?? 'yolo'}
                       disabled={running}
                       approvalDisabled={offline}
-                      onRuntimeChange={(runtime, defaultModel) =>
-                        engine.updateSession(workerId, sessionId, { runtime, ...(defaultModel ? { model: defaultModel } : {}) }).catch(reportError)}
-                      onApprovalChange={(approvalMode) =>
-                        engine.updateSession(workerId, sessionId, { approvalMode }).catch(reportError)}
-                      onChange={(v) => engine.updateSession(workerId, sessionId, v).catch(reportError)} />
+                      onRuntimeChange={(runtime, defaultModel) => {
+                        onConfigTouch?.({
+                          workerId,
+                          projectId: session.projectId ?? '',
+                          cwd: session.cwd,
+                          runtime,
+                          model: defaultModel ?? session.model,
+                          thinking: session.thinking,
+                          approvalMode: session.approvalMode ?? 'yolo',
+                        });
+                        engine.updateSession(workerId, sessionId, { runtime, ...(defaultModel ? { model: defaultModel } : {}) }).catch(reportError);
+                      }}
+                      onApprovalChange={(approvalMode) => {
+                        onConfigTouch?.({
+                          workerId,
+                          projectId: session.projectId ?? '',
+                          cwd: session.cwd,
+                          runtime: session.runtime ?? 'pi',
+                          model: session.model,
+                          thinking: session.thinking,
+                          approvalMode,
+                        });
+                        engine.updateSession(workerId, sessionId, { approvalMode }).catch(reportError);
+                      }}
+                      onChange={(v) => {
+                        onConfigTouch?.({
+                          workerId,
+                          projectId: session.projectId ?? '',
+                          cwd: session.cwd,
+                          runtime: session.runtime ?? 'pi',
+                          model: v.model,
+                          thinking: v.thinking,
+                          approvalMode: session.approvalMode ?? 'yolo',
+                        });
+                        engine.updateSession(workerId, sessionId, v).catch(reportError);
+                      }} />
                   )}
                 />
               </div>
@@ -489,8 +601,15 @@ export function SessionView({
           onClose={() => setPanel(null)}
         />
       )}
-      {!isCompact && previewPane && (
-        <PreviewPane target={previewPane} onClose={() => setPreviewPane(null)} />
+      {!embedded && dockItems.length > 0 && (
+        <RightDockPane
+          items={dockItems}
+          activeId={activeDockId}
+          compact={isCompact}
+          onSelect={setActiveDockId}
+          onCloseItem={closeDockItem}
+          onCloseAll={() => setDockItems([])}
+        />
       )}
     </div>
     </FilePreviewProvider>

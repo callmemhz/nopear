@@ -18,6 +18,7 @@ import type { EventBus, RunStatus, StepStatus } from '../tasks';
 import { writeNativeTranscript } from '../transcript';
 import { createBrowserTool } from './browser';
 import { createCoreCodingTools } from './builtin';
+import type { ClientBrowserRelay } from '../../client-browser-relay';
 import { defineTool, type ToolDefinition } from './types';
 
 interface AgentProfile {
@@ -155,6 +156,7 @@ export class SubagentCoordinator {
       runsDir: string;
       bus: EventBus;
       onBackgroundNotice: (text: string) => void;
+      clientBrowser?: ClientBrowserRelay;
     },
   ) {
     this.unsubRpc = opts.bus.on('subagents:rpc:v1:request', (raw) => {
@@ -1120,7 +1122,10 @@ export class SubagentCoordinator {
     const model = this.pickSubagentModel(cfg.modelOverride ?? profile?.model);
     const thinking = this.opts.getThinking();
 
-    const tools = [...createCoreCodingTools(cwd), createBrowserTool({ nopearHome: this.opts.nopearHome })];
+    const tools = [
+      ...createCoreCodingTools(cwd),
+      createBrowserTool({ nopearHome: this.opts.nopearHome, clientBrowser: this.opts.clientBrowser }),
+    ];
     const toolByName = new Map(tools.map((t) => [t.name, t]));
     const llmTools = tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
     const roleSection = profile

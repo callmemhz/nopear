@@ -5,6 +5,7 @@ import type { AllowlistRole } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { ApiProvidersSection } from '../components/ApiProvidersSection';
 import { Icon, type IconName } from '../components/Icons';
+import { LocalAsrSection } from '../components/LocalAsrSection';
 import { PageContainer, PageHeader } from '../components/PageHeader';
 import { QuickAdd } from '../components/QuickAdd';
 import { UsagePanel } from '../components/UsagePanel';
@@ -336,6 +337,7 @@ export function SettingsPage() {
         <UsagePanel />
         <WorkspaceSection />
         <ApiProvidersSection />
+        <LocalAsrSection />
         <BrowserNotifications />
         <CrossMachineSpawnToggle />
         <E2eToggle />

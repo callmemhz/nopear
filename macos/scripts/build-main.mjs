@@ -13,7 +13,7 @@ await Promise.all([
     platform: 'node',
     target: 'node22',
     format: 'cjs',
-    external: ['electron'],
+    external: ['electron', 'sherpa-onnx-node'],
     define: {
       __NOPEAR_DEV_REPO_ROOT__: JSON.stringify(repoRoot),
     },

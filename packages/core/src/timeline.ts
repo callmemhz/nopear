@@ -95,11 +95,27 @@ function snapshot(s: TimelineState, e: Extract<SessionEvent, { type: 'snapshot' 
   const kept = at >= 0 ? confirmed.slice(0, at) : [];
   const ids = new Set(e.messages.map((m) => m.id));
   const messages = [...kept.filter((m) => !ids.has(m.id)), ...e.messages];
-  // optimistic sends already reflected in the snapshot are dropped
+  const nextQueue = Array.isArray(e.queue) ? e.queue : [];
+  const nextQueueIds = new Set(nextQueue.map((q) => q.id));
+
+  // Optimistic sends already reflected in `e.messages` are dropped;
+  // any `'sent'` or previously-queued send that is missing from BOTH `e.messages` and `e.queue` across a fresh snapshot
+  // (e.g. worker restarted before persisting/executing it) is preserved as `'failed'` so the user can retry or re-edit without losing text!
   const done: string[] = [];
+  const nextPending: Record<string, PendingSend> = { ...s.pending };
   for (const p of Object.values(s.pending)) {
-    const hit = e.messages.some((m) => m.role === 'user' && (m.clientMsgId === p.clientMsgId || (p.status === 'sent' && textOf(m) === p.text)));
-    if (hit) done.push(p.clientMsgId);
+    const hit = e.messages.some(
+      (m) => m.role === 'user' && (m.clientMsgId === p.clientMsgId || (p.status === 'sent' && textOf(m) === p.text)),
+    );
+    if (hit) {
+      done.push(p.clientMsgId);
+    } else if (!nextQueueIds.has(p.clientMsgId) && p.status === 'sent') {
+      nextPending[p.clientMsgId] = {
+        ...p,
+        status: 'failed',
+        error: 'Worker 重启或连接中断，消息未执行，可点击重发',
+      };
+    }
   }
   const next: TimelineState = {
     ...s,
@@ -108,9 +124,11 @@ function snapshot(s: TimelineState, e: Extract<SessionEvent, { type: 'snapshot' 
     hasMore: at > 0 ? s.hasMore : e.hasMore,
     prompts: e.prompts,
     tasks: e.tasks,
+    queue: nextQueue,
+    pending: nextPending,
     progress: {},
   };
-  return withQueue(withoutPending(next, done), Array.isArray(e.queue) ? e.queue : []);
+  return withoutPending(next, done);
 }
 
 /** Replace the queue. An id that left it was delivered (its user message follows as an upsert) or cancelled: its

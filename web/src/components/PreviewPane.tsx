@@ -13,21 +13,15 @@ function extractNextPath(url: string): string {
   }
 }
 
-export function PreviewPane({
+export function PreviewPaneBody({
   target,
+  dragging = false,
   onClose,
 }: {
   target: InlinePreviewTarget;
-  onClose: () => void;
+  dragging?: boolean;
+  onClose?: () => void;
 }) {
-  const { width, dragging, handleProps } = useResizable({
-    storageKey: 'nopear:preview-pane-w',
-    min: 360,
-    max: 1280,
-    defaultWidth: 640,
-    edge: 'left',
-  });
-
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [nav, setNav] = useState<{ entries: { url: string; path: string }[]; index: number }>(() => ({
     entries: [{ url: target.url, path: extractNextPath(target.url) }],
@@ -124,22 +118,8 @@ export function PreviewPane({
   };
 
   return (
-    <aside
-      data-testid="preview-pane"
-      style={{ width }}
-      className="surface panel relative flex h-full shrink-0 flex-col border-l"
-    >
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="拖拽调整预览宽度"
-        title="拖拽调整宽度（双击恢复默认）"
-        {...handleProps}
-        className={`absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize select-none transition-colors ${
-          dragging ? 'bg-accent/60' : 'hover:bg-accent/40'
-        }`}
-      />
-      <div className="panel flex h-12 shrink-0 items-center gap-1 border-b px-2">
+    <div className="flex h-full min-h-0 flex-1 flex-col">
+      <div className="panel flex h-10 shrink-0 items-center gap-1 border-b px-2">
         <button
           type="button"
           disabled={!canBack}
@@ -173,7 +153,7 @@ export function PreviewPane({
         {isBrowser ? (
           <div className="mx-1 flex min-w-0 flex-1 items-center gap-1.5">
             <Icon name="monitor" size={14} className="text-emerald-600 dark:text-emerald-400" />
-            <span className="truncate text-[13px] font-medium text-ink">{target.title}</span>
+            <span className="truncate text-[12.5px] font-medium text-ink">{target.title}</span>
           </div>
         ) : (
           <form onSubmit={onPathSubmit} className="mx-1 flex min-w-0 flex-1 items-center">
@@ -200,15 +180,17 @@ export function PreviewPane({
         >
           <Icon name="externalLink" size={14} />
         </button>
-        <button
-          type="button"
-          className="btn-icon h-7 w-7"
-          title="关闭预览"
-          aria-label="关闭预览"
-          onClick={onClose}
-        >
-          <Icon name="x" size={14} />
-        </button>
+        {onClose && (
+          <button
+            type="button"
+            className="btn-icon h-7 w-7"
+            title="关闭预览"
+            aria-label="关闭预览"
+            onClick={onClose}
+          >
+            <Icon name="x" size={14} />
+          </button>
+        )}
       </div>
       <div className="relative min-h-0 flex-1 bg-white">
         <iframe
@@ -220,6 +202,42 @@ export function PreviewPane({
           className={`h-full w-full border-0 ${dragging ? 'pointer-events-none' : ''}`}
         />
       </div>
+    </div>
+  );
+}
+
+export function PreviewPane({
+  target,
+  onClose,
+}: {
+  target: InlinePreviewTarget;
+  onClose: () => void;
+}) {
+  const { width, dragging, handleProps } = useResizable({
+    storageKey: 'nopear:preview-pane-w',
+    min: 360,
+    max: 1280,
+    defaultWidth: 640,
+    edge: 'left',
+  });
+
+  return (
+    <aside
+      data-testid="preview-pane"
+      style={{ width }}
+      className="surface panel relative flex h-full shrink-0 flex-col border-l"
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖拽调整预览宽度"
+        title="拖拽调整宽度（双击恢复默认）"
+        {...handleProps}
+        className={`absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize select-none transition-colors ${
+          dragging ? 'bg-accent/60' : 'hover:bg-accent/40'
+        }`}
+      />
+      <PreviewPaneBody target={target} dragging={dragging} onClose={onClose} />
     </aside>
   );
 }

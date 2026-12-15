@@ -16,6 +16,7 @@ const DENSITY_LABEL: Record<SessionDensity, string> = { compact: '精简', detai
 const SORT_LABEL: Record<SessionSortMode, string> = { project: '按项目', time: '按时间' };
 const DENSITY_KEY = 'nopear.sessionDensity';
 const SORT_KEY = 'nopear.sessionSortMode';
+const SHOW_AGENT_KEY = 'nopear.showAgentBadge';
 
 function loadDensity(): SessionDensity {
   try {
@@ -33,11 +34,20 @@ function loadSortMode(): SessionSortMode {
   }
 }
 
-function FilterMenu({ filter, setFilter, project, setProject, density, setDensity, sortMode, setSortMode }: {
+function loadShowAgentBadge(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(SHOW_AGENT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function FilterMenu({ filter, setFilter, project, setProject, density, setDensity, sortMode, setSortMode, showAgentBadge, setShowAgentBadge }: {
   filter: SessionFilter; setFilter: (f: SessionFilter) => void;
   project: string; setProject: (p: string) => void;
   density: SessionDensity; setDensity: (d: SessionDensity) => void;
   sortMode: SessionSortMode; setSortMode: (m: SessionSortMode) => void;
+  showAgentBadge: boolean; setShowAgentBadge: (v: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const projects = useEngine((s) => s.projects);
@@ -74,6 +84,27 @@ function FilterMenu({ filter, setFilter, project, setProject, density, setDensit
             <button key={m} aria-pressed={sortMode === m} onClick={() => setSortMode(m)}
               className={`flex-1 rounded-md px-2 py-1 text-xs ${sortMode === m ? 'bg-elev text-ink shadow-sm' : 'text-subtle hover:text-ink'}`}>{SORT_LABEL[m]}</button>
           ))}
+        </div>
+      </div>
+      <div className="space-y-1">
+        <div className="px-0.5 text-[11px] text-subtle">Agent 类型标签</div>
+        <div className="flex gap-1 rounded-lg bg-side p-0.5" role="group" aria-label="Agent 类型标签">
+          <button
+            type="button"
+            aria-pressed={!showAgentBadge}
+            onClick={() => setShowAgentBadge(false)}
+            className={`flex-1 rounded-md px-2 py-1 text-xs ${!showAgentBadge ? 'bg-elev text-ink shadow-sm' : 'text-subtle hover:text-ink'}`}
+          >
+            隐藏
+          </button>
+          <button
+            type="button"
+            aria-pressed={showAgentBadge}
+            onClick={() => setShowAgentBadge(true)}
+            className={`flex-1 rounded-md px-2 py-1 text-xs ${showAgentBadge ? 'bg-elev text-ink shadow-sm' : 'text-subtle hover:text-ink'}`}
+          >
+            显示
+          </button>
         </div>
       </div>
       <div className="space-y-1">
@@ -148,6 +179,11 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
   const setSortMode = (m: SessionSortMode) => {
     setSortModeState(m);
     try { if (typeof localStorage !== 'undefined') localStorage.setItem(SORT_KEY, m); } catch { /* ignore */ }
+  };
+  const [showAgentBadge, setShowAgentBadgeState] = useState<boolean>(loadShowAgentBadge);
+  const setShowAgentBadge = (v: boolean) => {
+    setShowAgentBadgeState(v);
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem(SHOW_AGENT_KEY, v ? '1' : '0'); } catch { /* ignore */ }
   };
   const unreadCount = useUnreadCount();
   const { permission } = useNotificationSettings();
@@ -228,7 +264,18 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
           <input className="input h-9 md:h-8 bg-transparent py-0 pl-8 text-[14px] md:text-[13px]" type="search" placeholder="搜索会话" aria-label="搜索会话"
             value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setQuery(''); }} />
         </label>
-        <FilterMenu filter={filter} setFilter={setFilter} project={project} setProject={setProject} density={density} setDensity={setDensity} sortMode={sortMode} setSortMode={setSortMode} />
+        <FilterMenu
+          filter={filter}
+          setFilter={setFilter}
+          project={project}
+          setProject={setProject}
+          density={density}
+          setDensity={setDensity}
+          sortMode={sortMode}
+          setSortMode={setSortMode}
+          showAgentBadge={showAgentBadge}
+          setShowAgentBadge={setShowAgentBadge}
+        />
       </div>
       {unreadCount > 0 && (
         <div data-testid="unread-bar" className="mx-2 mt-1 flex items-center gap-2 rounded-lg bg-accent-soft px-2.5 py-1.5 text-[11.5px]">
@@ -247,8 +294,8 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
       {filter !== 'all' && (
         <div className="px-4 pt-1 text-[11px] text-subtle">只看{FILTER_LABEL[filter]}</div>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        <SessionList filter={filter} project={project} query={query} density={density} sortMode={sortMode} onNewInProject={newInProject} onSelect={onNavigate} />
+      <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-3">
+        <SessionList filter={filter} project={project} query={query} density={density} sortMode={sortMode} showAgentBadge={showAgentBadge} onNewInProject={newInProject} onSelect={onNavigate} />
       </div>
       <Account onNavigate={onNavigate} />
     </aside>

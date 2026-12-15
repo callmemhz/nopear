@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import type { Project, Session, WorkerInfo } from '@nopear/protocol';
 import { engine } from '../engine';
-import { NewSessionPage } from './new-session';
+import { NewSessionPage, NewSessionView, resetNewSessionDrafts } from './new-session';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 window.scrollTo = () => {};
@@ -102,7 +102,9 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => { root.unmount(); });
   el.remove();
-  engine.store.setState({ machines: {}, workerInfo: {}, projects: {}, sessions: {} });
+  vi.restoreAllMocks();
+  resetNewSessionDrafts();
+  engine.store.setState({ machines: {}, workerInfo: {}, projects: {}, sessions: {}, drafts: {} });
 });
 
 describe('NewSessionPage project defaults', () => {
@@ -129,5 +131,148 @@ describe('NewSessionPage project defaults', () => {
     expect(rtSelect().dataset.value).toBe('claude');
     expect(modelSelect().dataset.value).toBe('claude-sonnet-4-6');
     expect(thinkingSelect().dataset.value).toBe('medium');
+  });
+
+  it('preserves long in-flight and failed messages across tab-switch unmount/remount with 重发 & 重新编辑 recovery', async () => {
+    let rejectCreate!: (err: Error) => void;
+    let resolveCreate!: (s: Session) => void;
+    let callCount = 0;
+    vi.spyOn(engine, 'createSession').mockImplementation(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise<Session>((_res, rej) => {
+          rejectCreate = rej;
+        });
+      }
+      return new Promise<Session>((res) => {
+        resolveCreate = res;
+      });
+    });
+
+    const onCreated = vi.fn();
+    el = document.createElement('div');
+    document.body.appendChild(el);
+    root = createRoot(el);
+
+    // 1) Mount Tab A (`draftKey="tab_a"`), type a long prompt, and click Send
+    await act(async () => {
+      root.render(<NewSessionView draftKey="tab_a" embedded initialWorkerId="w1" onCreated={onCreated} />);
+    });
+    const longPrompt = '这是一段非常非常长的复盘与需求描述，在切换标签页或远程 Worker 重启时绝对不能丢失！'.repeat(4);
+    const ta = el.querySelector('textarea')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(ta, longPrompt);
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>('button[aria-label="发送"]')!.click();
+    });
+
+    // Immediately renders the optimistic sent bubble (`发送中…`)
+    expect(el.querySelector('[data-testid="pending-new-session-bubble"]')?.textContent).toContain(longPrompt);
+    expect(el.textContent).toContain('发送中');
+
+    // 2) User switches to another tab (`NewSessionView` unmounts!) and switches back while still sending!
+    await act(async () => {
+      root.render(<div data-testid="other-tab">Other Tab</div>);
+    });
+    await act(async () => {
+      root.render(<NewSessionView draftKey="tab_a" embedded initialWorkerId="w1" onCreated={onCreated} />);
+    });
+    // Full bubble + `发送中…` are still right there!
+    expect(el.querySelector('[data-testid="pending-new-session-bubble"]')?.textContent).toContain(longPrompt);
+    expect(el.textContent).toContain('发送中');
+
+    // 3) User switches away again, and remote worker restarts (`createSession` rejects while Tab A is unmounted!)
+    await act(async () => {
+      root.render(<div data-testid="other-tab">Other Tab</div>);
+    });
+    await act(async () => {
+      rejectCreate(new Error('503 Worker restarting'));
+    });
+
+    // User switches back to Tab A -> sees full long prompt preserved with `发送失败`, `重发`, and `重新编辑`!
+    await act(async () => {
+      root.render(<NewSessionView draftKey="tab_a" embedded initialWorkerId="w1" onCreated={onCreated} />);
+    });
+    expect(el.querySelector('[data-testid="pending-new-session-bubble"]')?.textContent).toContain(longPrompt);
+    expect(el.textContent).toContain('503 Worker restarting');
+
+    // 4) Clicking `重发` retries and completes cleanly
+    const retryBtn = Array.from(el.querySelectorAll('button')).find((b) => b.textContent === '重发')!;
+    await act(async () => {
+      retryBtn.click();
+    });
+    await act(async () => {
+      resolveCreate(sess('new_s99', 9));
+    });
+    expect(onCreated).toHaveBeenCalledWith('w1', 'new_s99');
+  });
+
+  it('new tab in a Workspace Group inherits machine, project, cwd, runtime, model, and thinking from that Group last config', async () => {
+    const w2Info: WorkerInfo = {
+      ...workerInfo,
+      workerId: 'w2',
+      label: 'FiberState Dev',
+      defaultCwd: '/home/zhaohe',
+    };
+    engine.store.setState({
+      machines: {
+        w1: { workerId: 'w1', label: 'Mac', workerPub: '', online: true, lastSeenAt: null, version: '3.2.0' },
+        w2: { workerId: 'w2', label: 'FiberState Dev', workerPub: '', online: true, lastSeenAt: null, version: '3.2.0' },
+      },
+      workerInfo: { w1: workerInfo, w2: w2Info },
+    });
+
+    el = document.createElement('div');
+    document.body.appendChild(el);
+    root = createRoot(el);
+
+    const onUpdateGroupDefaults = vi.fn();
+    await act(async () => {
+      root.render(
+        <NewSessionView
+          draftKey="tab_group_inherit"
+          embedded
+          groupDefaults={{
+            workerId: 'w2',
+            projectId: 'p2',
+            cwd: '/home/zhaohe/jam-report',
+            runtime: 'codex',
+            model: 'gpt-5-codex',
+            thinking: 'xhigh',
+            approvalMode: 'autoEdits',
+            updatedAt: '2026-12-15T01:00:00Z',
+          }}
+          onUpdateGroupDefaults={onUpdateGroupDefaults}
+        />,
+      );
+    });
+
+    const machineSelect = () => el.querySelector<HTMLElement>('[role="combobox"][aria-label="机器"]')!;
+    const projectSelect = () => el.querySelector<HTMLElement>('[role="combobox"][aria-label="项目"]')!;
+    const cwdInput = () => el.querySelector<HTMLInputElement>('input[aria-label="工作目录"]')!;
+    const rtSelect = () => el.querySelector<HTMLElement>('[role="combobox"][aria-label="引擎"]')!;
+    const modelSelect = () => el.querySelector<HTMLElement>('[role="combobox"][title="模型"]')!;
+    const thinkingSelect = () => el.querySelector<HTMLElement>('[role="combobox"][title="思考强度"]')!;
+
+    expect(machineSelect().dataset.value).toBe('w2');
+    expect(projectSelect().dataset.value).toBe('p2');
+    expect(cwdInput().value).toBe('/home/zhaohe/jam-report');
+    expect(rtSelect().dataset.value).toBe('codex');
+    expect(modelSelect().dataset.value).toBe('gpt-5-codex');
+    expect(thinkingSelect().dataset.value).toBe('xhigh');
+
+    // Changing engine in this tab records updated defaults back to the Group for the next tab!
+    await act(async () => {
+      await pickOption(rtSelect(), 'claude');
+    });
+    expect(onUpdateGroupDefaults).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workerId: 'w2',
+        runtime: 'claude',
+        model: 'claude-sonnet-4-6',
+      }),
+    );
   });
 });

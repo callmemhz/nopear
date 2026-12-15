@@ -40,6 +40,12 @@
           "photosPermission": "用于选择要发送给会话的图片附件"
         }
       ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "NoPear 需要访问麦克风以使用本地 SenseVoice 语音输入。"
+        }
+      ],
       "expo-web-browser",
       "expo-sharing",
       "expo-video"

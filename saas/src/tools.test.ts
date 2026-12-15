@@ -231,12 +231,33 @@ test('session_start and session_tag', async () => {
 
   hub.outcomes.set('sessions.get', { ok: true, result: { session: session('s-new', { status: 'idle', preview: 'done!' }) } });
   hub.outcomes.set('messages.page', { ok: true, result: { messages: [
-    { id: 'm1', sessionId: 's-new', role: 'assistant', ts: '2026-01-01T00:00:01Z', status: 'complete', blocks: [{ type: 'text', text: 'done!' }] },
+    {
+      id: 'm1', sessionId: 's-new', role: 'assistant', ts: '2026-01-01T00:00:01Z', status: 'complete',
+      usage: { input: 120, output: 80, costUsd: 0.0125 },
+      blocks: [
+        { type: 'thinking', text: 'Run test suite first' },
+        { type: 'tool_call', id: 'tc1', name: 'bash', input: { command: 'npm test' } },
+      ],
+    },
+    {
+      id: 'm2', sessionId: 's-new', role: 'tool', ts: '2026-01-01T00:00:02Z', status: 'complete',
+      blocks: [{ type: 'tool_result', toolCallId: 'tc1', toolName: 'bash', text: 'PASS 14 tests', isError: false }],
+    },
+    {
+      id: 'm3', sessionId: 's-new', role: 'assistant', ts: '2026-01-01T00:00:03Z', status: 'complete',
+      blocks: [{ type: 'text', text: 'done!' }],
+    },
   ], hasMore: false } });
   const waited = await ok(asUser, 'session_wait', { workerId: 'w_b', sessionId: 's-new', timeoutMs: 500 });
   assert.equal(waited.settled, true);
   assert.equal(waited.status, 'idle');
-  assert.equal(waited.messages[0].text, 'done!');
+  assert.equal(waited.costUsd, 0.0125);
+  assert.equal(waited.messages.at(-1).text, 'done!');
+  assert.deepEqual(waited.timeline, [
+    { kind: 'thinking', text: 'Run test suite first' },
+    { kind: 'tool', name: 'bash', summary: 'npm test', state: 'ok', input: '{"command":"npm test"}', output: 'PASS 14 tests' },
+    { kind: 'text', text: 'done!' },
+  ]);
 });
 
 test('session-class tool gates', async () => {

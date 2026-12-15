@@ -13,7 +13,8 @@
   },
   "dependencies": {
     "@nopear/core": "*",
-    "@nopear/protocol": "*"
+    "@nopear/protocol": "*",
+    "sherpa-onnx-node": "^2.0.4"
   },
   "devDependencies": {
     "electron": "^35.2.0",

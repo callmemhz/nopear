@@ -29,6 +29,10 @@ import type {
   WorkerUsageResult,
 } from '@nopear/protocol';
 import {
+  formatModelBytes,
+  SENSEVOICE_SMALL_TOTAL_APPROX_BYTES,
+} from '@nopear/core';
+import {
   CHANNEL_TEMPLATES,
   mcpConfigJson,
   parseModelsInput,
@@ -39,6 +43,7 @@ import {
   type ChannelTemplate,
 } from '../src/apiChannelForm';
 import { engine, errorText, useEngine } from '../src/engine';
+import { mobileSenseVoice, useMobileAsrStatus } from '../src/asr/sensevoice';
 import { relativeTime } from '../src/format';
 import { QuickAdd } from '../src/QuickAdd';
 import { Icon, type IconName } from '../src/components/Icon';
@@ -184,13 +189,13 @@ function UsageSection() {
     <View>
       <SectionHeader
         title="Agent 额度"
-        subtitle="实时查询在线机器上的 Antigravity (agy usage) 与 Claude Code (/usage) 剩余配额。"
+        subtitle="实时查询在线机器上的 Antigravity、Claude Code 与 Codex 账号剩余配额，并同步最新可用模型。"
         right={
           online.length > 0 ? (
             <Button
               kind="tinted"
               small
-              title={refreshingAll ? '查询中…' : '刷新额度'}
+              title={refreshingAll ? '同步中…' : '刷新额度与模型'}
               busy={refreshingAll}
               disabled={refreshingAll}
               onPress={() => void loadForWorkers(online.map((m) => m.workerId), true)}
@@ -1280,6 +1285,122 @@ function ApiTokensSection() {
 }
 
 // ---------- Main Settings Screen ----------
+// ---------- 3.5 本地离线语音识别（SenseVoice Small） ----------
+function LocalAsrSection() {
+  const c = usePalette();
+  const status = useMobileAsrStatus();
+  const [busy, setBusy] = useState(false);
+
+  const approxSize = formatModelBytes(status.sizeBytes ?? SENSEVOICE_SMALL_TOTAL_APPROX_BYTES);
+  const isDownloading = status.downloading || (busy && !status.ready);
+
+  const handleDownload = async () => {
+    setBusy(true);
+    try {
+      await mobileSenseVoice.prepare();
+    } catch (err) {
+      Alert.alert('下载模型失败', errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClear = () => {
+    Alert.alert(
+      '清理本地语音模型',
+      '删除已下载的 SenseVoice Small 离线模型（约 228 MB）？下次点击麦克风时将自动重新下载。',
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '清理缓存',
+          style: 'destructive',
+          onPress: () => {
+            setBusy(true);
+            mobileSenseVoice
+              .clear()
+              .catch(fail('清理失败'))
+              .finally(() => setBusy(false));
+          },
+        },
+      ],
+    );
+  };
+
+  return (
+    <View>
+      <SectionHeader
+        title="本地语音输入（SenseVoice Small）"
+        subtitle="在 iPhone 本机端侧离线运行量化版 SenseVoice Small（int8），支持中/英/粤/日/韩语音转文字，音频不上传云端。"
+      />
+      <Section style={{ marginTop: 0 }}>
+        <View style={{ padding: 14, gap: 10 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={{ color: c.text, fontSize: 15, fontWeight: '600' }}>
+                {status.ready
+                  ? '离线模型已就绪'
+                  : isDownloading
+                    ? `正在下载模型 ${status.progressPct}%`
+                    : '尚未下载离线模型'}
+              </Text>
+              <Text style={{ color: c.sub, fontSize: 12.5 }}>
+                {status.ready
+                  ? `占用空间 ${approxSize} · 完全离线推理`
+                  : isDownloading && status.downloadedBytes !== undefined && status.totalBytes
+                    ? `${formatModelBytes(status.downloadedBytes)} / ${formatModelBytes(status.totalBytes)}`
+                    : `首次点击输入框麦克风或在此预下载（约 ${approxSize}）`}
+              </Text>
+            </View>
+
+            {status.ready ? (
+              <Button
+                kind="danger"
+                small
+                title="清理缓存"
+                disabled={busy}
+                onPress={handleClear}
+              />
+            ) : (
+              <Button
+                kind="tinted"
+                small
+                title={isDownloading ? `${status.progressPct}%` : '下载模型'}
+                busy={isDownloading}
+                disabled={isDownloading}
+                onPress={() => void handleDownload()}
+              />
+            )}
+          </View>
+
+          {isDownloading ? (
+            <View
+              style={{
+                height: 6,
+                borderRadius: 3,
+                backgroundColor: c.elevated,
+                overflow: 'hidden',
+              }}
+            >
+              <View
+                style={{
+                  height: '100%',
+                  width: `${Math.max(3, Math.min(100, status.progressPct))}%`,
+                  borderRadius: 3,
+                  backgroundColor: c.tint,
+                }}
+              />
+            </View>
+          ) : null}
+
+          {status.error ? (
+            <Text style={{ color: c.danger, fontSize: 12.5 }}>{status.error}</Text>
+          ) : null}
+        </View>
+      </Section>
+    </View>
+  );
+}
+
 export default function Settings() {
   const c = usePalette();
   const user = useEngine((s) => s.user);
@@ -1304,6 +1425,7 @@ export default function Settings() {
         <UsageSection />
         <WorkspaceSection />
         <ApiProvidersSection />
+        <LocalAsrSection />
         <AccountSwitchesSection />
         <ApiTokensSection />
 

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { parseBtw, sessionKey, type Attachment } from '@nopear/protocol';
+import { mergeTranscribedText } from '@nopear/core';
 import { engine, useEngine } from '../engine';
 import { attachmentBytes } from '../lib/compress';
 import { formatBytes } from '../lib/format';
@@ -8,6 +9,7 @@ import { ImageGroup, ViewableImage } from './ImageViewer';
 import { reportError } from '../routes/root';
 import { Icon, Spinner } from './Icons';
 import { QueueList } from './QueueList';
+import { VoiceInputButton, type VoiceInputHandle, type VoicePhase } from './VoiceInputButton';
 
 /** 📎 button (or a round ＋ icon when `compact`): hands picked files to the shared paste/drop pipeline (`usePasteAttachments().addFiles`). */
 export function AttachmentPicker({ busy, onFiles, compact }: { busy: boolean; onFiles: (files: File[]) => void | Promise<void>; compact?: boolean }) {
@@ -79,6 +81,8 @@ export function Composer({ workerId, sessionId, running, disabled, dimmed, texta
   const key = sessionKey(workerId, sessionId);
   const draft = useEngine((s) => s.drafts[key] ?? '');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [voicePhase, setVoicePhase] = useState<VoicePhase>('idle');
+  const voiceRef = useRef<VoiceInputHandle>(null);
   const internalTa = useRef<HTMLTextAreaElement>(null);
   const ta = textareaRef ?? internalTa;
   const attach = usePasteAttachments({
@@ -96,9 +100,9 @@ export function Composer({ workerId, sessionId, running, disabled, dimmed, texta
     el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
   }, [draft]);
 
-  const send = (steer = false) => {
+  const sendWithText = (rawText: string, steer = false) => {
     if (disabled) return;
-    const text = draft.trim();
+    const text = rawText.trim();
     if (!text && attachments.length === 0) return;
     const btw = parseBtw(text);
     if (btw !== null) { // side question: answered next to the session, never sent into it (attachments stay for later)
@@ -114,7 +118,18 @@ export function Composer({ workerId, sessionId, running, disabled, dimmed, texta
     setAttachments([]);
     engine.send(workerId, sessionId, text, opts).catch(reportError);
   };
-  const canSend = !disabled && (draft.trim() !== '' || attachments.length > 0);
+
+  const send = (steer = false) => {
+    if (disabled) return;
+    if (voicePhase === 'recording' && voiceRef.current) {
+      void voiceRef.current.finishAndSend(steer);
+      return;
+    }
+    sendWithText(draft, steer);
+  };
+  const isVoiceRecording = voicePhase === 'recording';
+  const isVoiceTranscribing = voicePhase === 'transcribing';
+  const canSend = !disabled && !isVoiceTranscribing && (isVoiceRecording || draft.trim() !== '' || attachments.length > 0);
   const sendLabel = running ? '发送（排队）' : '发送';
   const mod = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
 
@@ -154,6 +169,41 @@ export function Composer({ workerId, sessionId, running, disabled, dimmed, texta
         <div className="flex items-end gap-1.5 px-2 pb-2 pt-1">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
             <AttachmentPicker compact busy={attach.busy} onFiles={attach.addFiles} />
+            <VoiceInputButton
+              ref={voiceRef}
+              workerId={workerId}
+              disabled={disabled}
+              onPhaseChange={setVoicePhase}
+              onError={reportError}
+              onTranscript={(spoken) => {
+                const el = ta.current;
+                const cur = engine.store.getState().drafts[key] ?? '';
+                const merged = mergeTranscribedText(
+                  cur,
+                  spoken,
+                  el?.selectionStart ?? undefined,
+                  el?.selectionEnd ?? undefined,
+                );
+                engine.setDraft(workerId, sessionId, merged.text);
+                requestAnimationFrame(() => {
+                  if (ta.current) {
+                    ta.current.focus();
+                    ta.current.setSelectionRange(merged.cursor, merged.cursor);
+                  }
+                });
+              }}
+              onSendTranscript={(spoken, steer) => {
+                const el = ta.current;
+                const cur = engine.store.getState().drafts[key] ?? '';
+                const merged = mergeTranscribedText(
+                  cur,
+                  spoken,
+                  el?.selectionStart ?? undefined,
+                  el?.selectionEnd ?? undefined,
+                );
+                sendWithText(merged.text, Boolean(steer));
+              }}
+            />
             {toolbar}
           </div>
           <div className="flex shrink-0 items-center gap-1">
@@ -169,10 +219,10 @@ export function Composer({ workerId, sessionId, running, disabled, dimmed, texta
                 <Icon name="stop" size={14} className="fill-current" />
               </button>
             )}
-            {(!running || canSend) && (
+            {(!running || canSend || isVoiceTranscribing) && (
               <button className="grid h-9 w-9 md:h-8 md:w-8 place-items-center rounded-full bg-accent text-white transition-opacity hover:opacity-90 disabled:opacity-40"
-                disabled={!canSend} onClick={() => send()} title={running ? '发送（排队）：本轮结束后送达（Enter）' : sendLabel} aria-label={sendLabel}>
-                <Icon name="arrowUp" size={16} />
+                disabled={!canSend} onClick={() => send()} title={isVoiceRecording ? '结束录音并直接发送消息（Enter）' : running ? '发送（排队）：本轮结束后送达（Enter）' : sendLabel} aria-label={sendLabel}>
+                {isVoiceTranscribing ? <Spinner className="text-white" /> : <Icon name="arrowUp" size={16} />}
               </button>
             )}
           </div>

@@ -57,8 +57,8 @@ NoPear 包含 **1 套协议 + 1 套共享核心 + 3 个客户端**（以及 `saa
 | **登录与 OAuth 回调** | `routes/login.tsx`, `routes/auth-callback.tsx` | `deeplink.ts`, `main.ts` (`nopear://auth`) | `app/login.tsx` |
 | **极简侧栏与会话列表** | `components/Sidebar.tsx`, `components/SessionList.tsx` | `main.ts` (窗口红绿灯与快捷键 `⌘B`) | `src/drawer/`, `app/index.tsx` |
 | **内联新建会话** | `routes/new-session.tsx`, `components/DirPicker.tsx` | `main.ts` (`⌘N` / `⌘T`) | `app/new.tsx`, `src/dirPicker.ts` |
-| **会话时间线与分屏工作台** | `routes/session.tsx`, `workbench/{DesktopWorkbench,BrowserPane,splitTree}.tsx`, `components/{MessageList,AssistantTurn,ToolCard,Composer,ModelPicker,AskCard,BtwPanel,FilePreviewModal}.tsx` | `main.ts` (分屏与标签菜单快捷键), `browser-bridge.ts` (内置浏览器与 `worker/src/agent/tools/browser.ts` 联动) | `app/s/`, `src/components/` |
-| **设置、额度与工作区** | `routes/settings.tsx`, `components/{UsagePanel,ApiProvidersSection}.tsx` | —（直接复用 `web/src/routes/settings.tsx`） | `app/settings.tsx` |
+| **会话时间线与分屏工作台** | `routes/session.tsx`, `workbench/{DesktopWorkbench,BrowserPane,splitTree}.tsx`, `components/{MessageList,AssistantTurn,ToolCard,Composer,VoiceInputButton,ModelPicker,AskCard,BtwPanel,FilePreviewModal}.tsx`, `lib/voiceInput.ts` | `main.ts` (分屏与标签菜单快捷键、本地 SenseVoice IPC), `browser-bridge.ts` (内置浏览器与 `worker/src/agent/tools/browser.ts` 联动) | `app/s/`, `src/components/{Composer,VoiceInputButton}.tsx`, `src/asr/sensevoice.ts` |
+| **设置、额度与工作区** | `routes/settings.tsx`, `components/{UsagePanel,ApiProvidersSection,LocalAsrSection}.tsx` | —（直接复用 `web/src/routes/settings.tsx`） | `app/settings.tsx` |
 | **看板 / 机器 / 项目 / 记忆** | `routes/{board,machines,projects,project,global-memory,memory}.tsx` | `local-worker.ts` (内置本机 Worker 托管) | `app/{board,machines,projects,project,collab-memory,memory}.tsx` |
 
 ---

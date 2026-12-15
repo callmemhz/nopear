@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseNoPearDeepLink, readBootstrapSeed } from './deeplink';
 import { LocalWorkerSupervisor } from './local-worker';
+import { DesktopSimulatorBridge } from './simulator';
 
 test('parseNoPearDeepLink: handles OAuth token, OAuth errors, and worker claim deep links', () => {
   assert.deepEqual(parseNoPearDeepLink('nopear://auth#token=abc_123.xyz'), {
@@ -81,5 +82,18 @@ test('LocalWorkerSupervisor: detects local workerId and alive external worker.pi
     sup.shutdownOnAppQuit();
   } finally {
     rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('DesktopSimulatorBridge: enumerates available iOS Simulators and captures JPEG frame when booted', async () => {
+  const sim = new DesktopSimulatorBridge();
+  const devices = await sim.listDevices();
+  assert.ok(Array.isArray(devices));
+  const booted = devices.find((d) => d.state === 'Booted');
+  if (booted) {
+    const snap = await sim.captureFrame(booted.udid);
+    assert.ok(snap, 'expected non-null frame snapshot for booted simulator');
+    assert.ok(snap.dataUrl.startsWith('data:image/jpeg;base64,'));
+    assert.equal(snap.udid, booted.udid);
   }
 });

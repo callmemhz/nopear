@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Block, Message } from '@nopear/protocol';
 import type { ViewItem } from './timeline';
 import {
-  buildTurns, entryState, isLongText, sameEntries, sameSegments, summarizeTools, toolCategory, type GroupEntry, type Segment, type ToolEntry,
+  buildTurns, entryState, extractBrowserToolAction, isBrowserOpenTrigger, isLongText, sameEntries, sameSegments, summarizeTools, toolCategory, type GroupEntry, type Segment, type ToolEntry,
 } from './toolGroups';
 
 type Result = Extract<Block, { type: 'tool_result' }>;
@@ -185,5 +185,50 @@ describe('isLongText', () => {
     expect(isLongText(Array.from({ length: 13 }, (_, i) => `line ${i}`).join('\n'))).toBe(true);
     expect(isLongText('x'.repeat(70 * 13))).toBe(true);
     expect(isLongText('x'.repeat(70 * 5))).toBe(false);
+  });
+});
+
+describe('extractBrowserToolAction & isBrowserOpenTrigger', () => {
+  it('detects native NoPear API browser tool calls and excludes close', () => {
+    expect(extractBrowserToolAction('browser', { action: 'navigate', url: 'https://x.com' })).toEqual({
+      action: 'navigate',
+      url: 'https://x.com',
+    });
+    expect(isBrowserOpenTrigger('browser', { action: 'navigate', url: 'https://x.com' })).toBe(true);
+    expect(isBrowserOpenTrigger('browser', { action: 'close' })).toBe(false);
+  });
+
+  it('detects Antigravity / Claude Code / Codex MCP browser tool calls', () => {
+    expect(
+      extractBrowserToolAction('MCP Tool browser', {
+        ServerName: 'nopear',
+        ToolName: 'browser',
+        Arguments: { action: 'navigate', url: 'https://discord.com/login' },
+      }),
+    ).toEqual({ action: 'navigate', url: 'https://discord.com/login' });
+    expect(
+      isBrowserOpenTrigger('MCP Tool browser', {
+        ServerName: 'nopear',
+        ToolName: 'browser',
+        Arguments: { action: 'select_tab', tabId: 2 },
+      }),
+    ).toBe(true);
+    expect(isBrowserOpenTrigger('mcp__nopear__browser', { action: 'snapshot' })).toBe(true);
+    expect(isBrowserOpenTrigger('nopear:browser', { action: 'click', ref: 'e1' })).toBe(true);
+    expect(
+      isBrowserOpenTrigger('call_mcp_tool', {
+        ServerName: 'nopear',
+        ToolName: 'browser',
+        Arguments: { action: 'close' },
+      }),
+    ).toBe(false);
+    expect(isBrowserOpenTrigger('bash', { command: 'ls' })).toBe(false);
+    expect(
+      isBrowserOpenTrigger('call_mcp_tool', {
+        ServerName: 'other',
+        ToolName: 'browser',
+        Arguments: { action: 'navigate' },
+      }),
+    ).toBe(false);
   });
 });

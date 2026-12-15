@@ -39,7 +39,7 @@ import type { WorkerConfig } from '../config';
 import { OpError } from '../errors';
 import { ensurePrivateDir } from '../fsutil';
 import { AcpSessionHost } from './acp/host';
-import { defaultModelForCli, detectCliRuntimes, isCliRuntime } from './acp/flavors';
+import { defaultModelForCli, detectCliRuntimes, isCliRuntime, onDiscoveredModelsChange } from './acp/flavors';
 import type { CallToolFn } from './acp/mcp-bridge';
 import { ensureAgentDirCredentials } from './agent-dir';
 import { createAskTool } from './ask';
@@ -60,10 +60,8 @@ import {
 import { syncOpenRouterFreeModels } from './openrouter-free';
 import { appendOnce, rewriteSystemPrompt } from './persona';
 import {
-  AUTO_TITLE_SYSTEM,
-  autoTitlePrompt,
   canRetitle,
-  cleanTitle,
+  completeAutoTitle,
   createSessionRenameTool,
   SESSION_RENAME_TOOL,
   wantsAutoTitle,
@@ -72,6 +70,7 @@ import {
 import { newEpoch, SyncLog, type Uncursored } from './synclog';
 import { createEventBus, readRunStatus, subagentRunsDir, TaskTracker, taskState, type EventBus } from './tasks';
 import { createBrowserTool, disposeSharedHeadlessBrowser } from './tools/browser';
+import type { ClientBrowserRelay } from '../client-browser-relay';
 import { createCoreCodingTools } from './tools/builtin';
 import { SubagentCoordinator } from './tools/subagent';
 import type { ImageContent, ToolDefinition } from './tools/types';
@@ -126,6 +125,10 @@ export interface HostDeps {
   taggedTimeoutMs?: number;
   /** Collaboration tool executor forwarded to ACP child sessions via LocalMcpBridge. */
   callTool?: CallToolFn;
+  /** Shared persistent-profile Chromium CDP port provider (powers remote Web `端口 → 内置浏览器` human takeover). */
+  ensureSharedCdpPort?: () => Promise<number>;
+  /** End-to-end encrypted relay driving the user's connected Desktop Client `BrowserPane` directly. */
+  clientBrowser?: ClientBrowserRelay;
 }
 
 interface PendingAsk {
@@ -245,22 +248,33 @@ export class SessionHost {
   private readonly loading = new Map<string, Promise<Live>>();
   private readonly listeners = new Set<(s: Session, removed?: boolean) => void>();
   private readonly workerInfoListeners = new Set<() => void>();
+  private readonly offDiscoveredModels: () => void;
   private readonly cli: AcpSessionHost;
   private closed = false;
   private autoCompact: AutoCompactSettings | null = null;
 
   constructor(private readonly deps: HostDeps) {
+    this.offDiscoveredModels = onDiscoveredModelsChange(() => {
+      if (!this.closed) this.notifyWorkerInfoChange();
+    });
     this.cli = new AcpSessionHost({
       config: deps.config,
       meta: deps.meta,
       blobs: deps.blobs,
+      models: deps.models,
       workerId: deps.workerId,
       notify: (id) => this.notify(id),
       autoProject: deps.autoProject,
       onTagged: deps.onTagged ? (pid) => this.tagged(pid) : undefined,
       systemPromptAppend: deps.systemPromptAppend,
       callTool: deps.callTool,
-      extraTools: [createBrowserTool({ nopearHome: deps.config.home })],
+      extraTools: [
+        createBrowserTool({
+          nopearHome: deps.config.home,
+          ensureSharedCdpPort: deps.ensureSharedCdpPort,
+          clientBrowser: deps.clientBrowser,
+        }),
+      ],
     });
   }
 
@@ -1507,6 +1521,7 @@ export class SessionHost {
 
   async shutdown(): Promise<void> {
     this.closed = true;
+    this.offDiscoveredModels();
     await this.cli.shutdown();
     disposeSharedHeadlessBrowser();
     for (const l of [...this.live.values()]) {
@@ -1654,45 +1669,25 @@ export class SessionHost {
         .find((t) => t.trim()) ?? '';
 
     if (!firstUser.trim()) return;
-    // Don't fire a second title call at an already failing/rate-limited model when the first turn produced no reply yet.
-    if (!firstReply.trim() && live.lastError) return;
     const model = live.model;
     if (!model) return;
 
     live.titleTries += 1;
     live.titleBusy = true;
     try {
-      const res = await this.deps.models.completeSimple(
-        model,
-        {
-          systemPrompt: AUTO_TITLE_SYSTEM,
-          messages: [{ role: 'user', content: autoTitlePrompt(firstUser, firstReply), timestamp: Date.now() }],
-        },
-        {
-          maxTokens: AUTO_TITLE_MAX_TOKENS,
-          ...(model.reasoning ? { reasoning: 'minimal' as const } : {}),
-          signal: AbortSignal.timeout(AUTO_TITLE_TIMEOUT_MS),
-        },
-      );
-      const rawText = res.content
-        .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
-        .map((c) => c.text)
-        .join('');
-      const title = res.stopReason === 'error' ? '' : cleanTitle(rawText);
-      if (!title) {
-        console.warn(
-          `[nopear] auto title: no title from ${model.provider}/${model.id} (${live.meta.id}, try ${live.titleTries}/${AUTO_TITLE_TRIES}): ${res.stopReason}${res.errorMessage ? ` ${res.errorMessage.slice(0, 200)}` : ''}`,
-        );
-        return;
-      }
+      const title = await completeAutoTitle(this.deps.models, firstUser, firstReply, {
+        preferredModel: model,
+        sessionId: live.meta.id,
+        tryNum: live.titleTries,
+        maxTries: AUTO_TITLE_TRIES,
+        maxTokens: AUTO_TITLE_MAX_TOKENS,
+        timeoutMs: Math.min(AUTO_TITLE_TIMEOUT_MS, 25_000),
+      });
+      if (!title) return;
       live.titleTries = AUTO_TITLE_TRIES;
       if (wantsAutoTitle(this.deps.meta.get(live.meta.id)?.titleSource)) {
         await this.retitle(live.meta.id, title, 'auto');
       }
-    } catch (err) {
-      console.warn(
-        `[nopear] auto title failed (${live.meta.id}, try ${live.titleTries}/${AUTO_TITLE_TRIES}): ${(err as Error)?.message ?? err}`,
-      );
     } finally {
       live.titleBusy = false;
     }
@@ -1806,6 +1801,7 @@ export class SessionHost {
       blobs: this.deps.blobs,
       runsDir: this.runsDir(),
       bus,
+      clientBrowser: this.deps.clientBrowser,
       onBackgroundNotice: (text) => {
         if (live.disposed) return;
         void (async () => {
@@ -1833,7 +1829,11 @@ export class SessionHost {
 
     const allTools: ToolDefinition[] = [
       ...createCoreCodingTools(meta.cwd),
-      createBrowserTool({ nopearHome: this.cfg.home }),
+      createBrowserTool({
+        nopearHome: this.cfg.home,
+        ensureSharedCdpPort: this.deps.ensureSharedCdpPort,
+        clientBrowser: this.deps.clientBrowser,
+      }),
       subagents.createTool(),
       askTool,
       renameTool,

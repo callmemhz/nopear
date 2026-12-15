@@ -15,6 +15,7 @@ export const engine = createNoPearEngine({
   platform,
   defaultSaasUrl: desktopDefaultSaasUrl || location.origin,
   clientLabel: isDesktopApp() ? 'desktop · macOS' : 'web · ' + uaSummary(),
+  clientBrowser: isDesktopApp(),
 });
 export const ready = engine.init();
 // Persist a pending snapshot-cache update before the tab goes away / to the background.

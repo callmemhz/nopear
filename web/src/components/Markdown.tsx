@@ -2,7 +2,7 @@ import { isValidElement, memo, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { parseLoopbackUrl, type LoopbackTarget } from '@nopear/core';
-import { openRemotePreview } from '../lib/preview';
+import { openRemoteBrowser, openRemotePreview } from '../lib/preview';
 import { CopyButton } from './CopyButton';
 import { useFilePreview } from './FilePreviewModal';
 
@@ -10,6 +10,7 @@ const CJK_STOP_RE = /[（）【】「」『』《》〈〉，。、；：！？�
 
 function allowFileUrlTransform(url: string): string {
   if (/^file:\/\//i.test(url)) return url;
+  if (url === '#nopear-browser' || /^nopear:\/\/browser\b/i.test(url)) return url;
   return defaultUrlTransform(url);
 }
 
@@ -80,7 +81,7 @@ function remarkTrimCjkAutolinks() {
 function SafeImage({ src, alt }: { src?: string | Blob; alt?: string }) {
   const href = typeof src === 'string' ? src : '';
   return (
-    <a href={href} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs panel" title={href}>
+    <a href={href} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 rounded-md border bg-elev/70 px-2 py-0.5 text-xs no-underline panel hover:bg-hover" title={href}>
       🖼 {alt || '图片'}（点击打开）
     </a>
   );
@@ -93,10 +94,27 @@ function extractText(node: ReactNode): string {
   return '';
 }
 
+function extractCodeLang(node: ReactNode): string {
+  if (isValidElement<{ className?: string }>(node)) {
+    const cls = node.props.className ?? '';
+    const m = /\blanguage-([a-zA-Z0-9_+-]+)/.exec(cls);
+    if (m?.[1]) return m[1].toLowerCase();
+  }
+  return '';
+}
+
 function CodeBlock({ children, className = '', ...rest }: React.HTMLAttributes<HTMLPreElement>) {
   const code = extractText(children).replace(/\n$/, '');
+  const lang = extractCodeLang(children);
   return (
     <div className="group/code relative my-3">
+      {lang && (
+        <span
+          aria-hidden="true"
+          data-lang={lang}
+          className="code-lang-pill pointer-events-none absolute right-2.5 top-2 select-none font-mono text-[10.5px] uppercase tracking-wider text-faint transition-opacity group-hover/code:opacity-0"
+        />
+      )}
       <pre {...rest} className={`!my-0 ${className}`}>{children}</pre>
       {code && (
         <div className="absolute right-2 top-2 transition-opacity focus-within:opacity-100 group-hover/code:opacity-100 [@media(hover:hover)]:opacity-0">
@@ -130,6 +148,23 @@ export const Markdown = memo(function Markdown({
         urlTransform={allowFileUrlTransform}
         components={{
           a: ({ node: _n, href, children, onClick, ...p }) => {
+            if (workerId && (href === '#nopear-browser' || (href && /^nopear:\/\/browser\b/i.test(href)))) {
+              return (
+                <a
+                  {...p}
+                  href="#nopear-browser"
+                  title="在右侧面板打开当前机器的内置共享浏览器"
+                  onClick={(e) => {
+                    onClick?.(e);
+                    e.preventDefault();
+                    void openRemoteBrowser(workerId);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-accent/35 bg-accent/10 px-2 py-0.5 font-medium text-accent no-underline hover:bg-accent/20"
+                >
+                  {children}
+                </a>
+              );
+            }
             const localFile = href ? parseFileHref(href) : null;
             if (localFile && filePreview) {
               return (
@@ -173,6 +208,11 @@ export const Markdown = memo(function Markdown({
           },
           img: ({ node: _n, src, alt }) => <SafeImage src={src} alt={alt} />,
           pre: ({ node: _n, ...p }) => <CodeBlock {...p} />,
+          table: ({ node: _n, children, ...p }) => (
+            <div className="table-scroll">
+              <table {...p}>{children}</table>
+            </div>
+          ),
         }}
       >
         {text}

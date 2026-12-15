@@ -12,7 +12,9 @@ import { MetaStore } from './agent/meta-store';
 import { BlobStore } from './agent/blobs';
 import { createSendFileTool } from './agent/send-file';
 import { BrowserManager } from './browser';
+import { ClientBrowserRelay } from './client-browser-relay';
 import { SessionHost } from './agent/host';
+import { syncCliAccountModels } from './agent/acp/flavors';
 import { createOps } from './ops';
 import { Gateway } from './gateway';
 import { PlatformKeyMismatchError, RegisterRejectedError, TunnelClient } from './tunnel';
@@ -39,10 +41,16 @@ async function main(): Promise<void> {
 
   // Hooks resolve the tunnel lazily: sessions built before attach just see SaaS as unreachable.
   const browser = new BrowserManager({ home: config.home });
+  const clientBrowser = new ClientBrowserRelay();
   const collab = createCollab({ config, workerId: identity.workerId });
   const host = new SessionHost({ config, meta, blobs, models, workerId: identity.workerId, ...collab.hooks,
+    ensureSharedCdpPort: () => browser.ensureBrowser(),
+    clientBrowser,
     extraTools: (m) => [...collab.hooks.extraTools(m), createSendFileTool({ cwd: m.cwd, blobs })] });
   await host.init();
+  void syncCliAccountModels(config).catch((err: unknown) =>
+    console.warn(`[nopear] CLI account model sync failed: ${(err as Error)?.message ?? err}`),
+  );
 
   let openrouterTimer: ReturnType<typeof setInterval> | undefined;
   if (config.openrouterFreeSync) {
@@ -63,7 +71,7 @@ async function main(): Promise<void> {
   // eslint-disable-next-line prefer-const -- assigned after the tunnel exists (the updater reports through it)
   let updater: Updater | undefined;
 
-  const { ops, watches } = createOps({ config, host, blobs });
+  const { ops, watches } = createOps({ config, host, blobs, clientBrowser });
   const gateway = new Gateway({ identity, ops, watches, e2eMode: config.e2e });
   const tunnel = new TunnelClient({
     config, identity, gateway, browser,

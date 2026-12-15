@@ -129,6 +129,7 @@ export class LocalMcpBridge {
   constructor(
     private readonly callTool?: CallToolFn,
     private readonly extraTools: readonly ToolDefinition[] = [],
+    private readonly sessionTools?: (sessionId: string | undefined) => readonly ToolDefinition[],
   ) {}
 
   async start(): Promise<void> {
@@ -300,7 +301,7 @@ export class LocalMcpBridge {
       return;
     }
     const match = /^\/mcp(?:\/([^/?#]+))?\/?$/.exec(url);
-    if (!match || (!this.callTool && this.extraTools.length === 0)) {
+    if (!match || (!this.callTool && this.extraTools.length === 0 && !this.sessionTools)) {
       sendJson(res, 404, { error: 'not found' });
       return;
     }
@@ -360,7 +361,8 @@ export class LocalMcpBridge {
             inputSchema: t.parameters,
           }))
         : [];
-      const localTools = this.extraTools.map((t) => ({
+      const dynamicSessionTools = this.sessionTools?.(sessionId) ?? [];
+      const localTools = [...this.extraTools, ...dynamicSessionTools].map((t) => ({
         name: t.name,
         description: t.description,
         inputSchema: t.parameters,
@@ -380,7 +382,8 @@ export class LocalMcpBridge {
       const args = (rpc.params?.arguments && typeof rpc.params.arguments === 'object' && !Array.isArray(rpc.params.arguments))
         ? (rpc.params.arguments as Record<string, unknown>)
         : {};
-      const localTool = this.extraTools.find((t) => t.name === name);
+      const dynamicSessionTools = this.sessionTools?.(sessionId) ?? [];
+      const localTool = [...this.extraTools, ...dynamicSessionTools].find((t) => t.name === name);
       if (localTool) {
         try {
           const out = await localTool.execute(`mcp_${String(rpc.id ?? '0')}`, args);

@@ -48,6 +48,16 @@ writeFileSync(
 cpSync(resolve(macosDir, 'dist'), join(appPayloadDir, 'dist'), { recursive: true });
 cpSync(resolve(repoRoot, 'web/dist'), join(appPayloadDir, 'web-dist'), { recursive: true });
 
+// Bundle prebuilt sherpa-onnx-node native addon so offline SenseVoice Small ASR works inside standalone NoPear.app
+const appNodeModulesDir = join(appPayloadDir, 'node_modules');
+mkdirSync(appNodeModulesDir, { recursive: true });
+for (const pkgName of ['sherpa-onnx-node', `sherpa-onnx-darwin-${process.arch}`]) {
+  const srcPkg = resolve(repoRoot, 'node_modules', pkgName);
+  if (existsSync(srcPkg)) {
+    cpSync(srcPkg, join(appNodeModulesDir, pkgName), { recursive: true });
+  }
+}
+
 // Generate macOS AppIcon.icns from mobile/assets/icon.png
 const srcIcon = resolve(repoRoot, 'mobile/assets/icon.png');
 if (existsSync(srcIcon)) {
@@ -99,6 +109,8 @@ buddy('Add :CFBundleURLTypes:0:CFBundleTypeRole string Editor');
 buddy('Add :CFBundleURLTypes:0:CFBundleURLName string com.nopear.macos.deeplink');
 buddy('Add :CFBundleURLTypes:0:CFBundleURLSchemes array');
 buddy('Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string nopear');
+buddy('Delete :NSMicrophoneUsageDescription');
+buddy('Add :NSMicrophoneUsageDescription string NoPear 需要访问麦克风以使用本地 SenseVoice 语音输入。');
 
 console.log('==> [4/4] Ad-hoc code signing NoPear.app...');
 execFileSync('codesign', ['--force', '--deep', '--sign', '-', outAppDir], { stdio: 'inherit' });

@@ -10,16 +10,25 @@ export interface InlinePreviewTarget {
   title: string;
   kind: 'port' | 'browser';
   nonce: number;
+  auto?: boolean;
 }
 
 type InlinePreviewHandler = (target: InlinePreviewTarget) => void;
+type InlineBrowserOpenCheck = (workerId: string) => boolean;
 let inlineHandler: InlinePreviewHandler | null = null;
+let inlineBrowserCheck: InlineBrowserOpenCheck | null = null;
+const inFlightAutoBrowser = new Map<string, Promise<void>>();
 
 /** Register a right-side inline preview pane handler (used by standalone Web SessionView). */
-export function registerInlinePreviewHandler(fn: InlinePreviewHandler | null): () => void {
+export function registerInlinePreviewHandler(
+  fn: InlinePreviewHandler | null,
+  isBrowserOpen?: InlineBrowserOpenCheck | null,
+): () => void {
   inlineHandler = fn;
+  inlineBrowserCheck = isBrowserOpen ?? null;
   return () => {
     if (inlineHandler === fn) inlineHandler = null;
+    if (inlineBrowserCheck === isBrowserOpen) inlineBrowserCheck = null;
   };
 }
 
@@ -113,64 +122,99 @@ export async function openRemotePreview(
 /**
  * Open the remote machine's built-in shared Chromium (or attach to a specific CDP tab).
  * Opens in Built-in Split-Pane Browser on macOS Desktop, or resizable right-side PreviewPane on Web.
+ * When `opts.auto` is true (triggered automatically by a live Agent `browser` tool call):
+ * - Does not reload or re-mint a ticket if that machine's browser pane is already open!
+ * - Keeps keyboard focus in the user's chat composer (`preserveFocus: true`).
+ * - Avoids popup-blocked `window.open` or blocking `window.alert` dialogs.
  */
 export async function openRemoteBrowser(
   workerId: string,
-  opts?: { cdpPort?: number; targetId?: string; url?: string; newTab?: boolean },
+  opts?: { cdpPort?: number; targetId?: string; url?: string; newTab?: boolean; auto?: boolean },
 ): Promise<void> {
-  const reqOpts = {
-    ...(opts?.cdpPort !== undefined ? { cdpPort: opts.cdpPort } : {}),
-    ...(opts?.targetId !== undefined ? { targetId: opts.targetId } : {}),
-    ...(opts?.url !== undefined ? { url: opts.url } : {}),
-  };
+  const isAuto = Boolean(opts?.auto);
+  if (isAuto) {
+    const existingTask = inFlightAutoBrowser.get(workerId);
+    if (existingTask) return existingTask;
+  }
 
-  const bridge = !opts?.newTab ? getDesktopBridge() : null;
-  if (bridge?.isDesktop) {
-    try {
-      const res = await saasClient().openBrowser(workerId, reqOpts);
-      notifyChanged(workerId);
-      useWorkbench.getState().openBrowser(res.url, {
+  const run = async (): Promise<void> => {
+    const reqOpts = {
+      ...(opts?.cdpPort !== undefined ? { cdpPort: opts.cdpPort } : {}),
+      ...(opts?.targetId !== undefined ? { targetId: opts.targetId } : {}),
+      ...(opts?.url !== undefined ? { url: opts.url } : {}),
+    };
+
+    const bridge = !opts?.newTab ? getDesktopBridge() : null;
+    if (bridge?.isDesktop) {
+      // On macOS Desktop, the `browser` tool always drives this client's local right-side BrowserPane directly!
+      // Clicking `#nopear-browser` or `🌐` focuses/opens the local BrowserPane (never launching a remote headless Chromium).
+      if (isAuto) return;
+      useWorkbench.getState().openBrowser(opts?.url ?? 'about:blank', {
         split: 'horizontal',
         reuseExisting: true,
+        ifNotOpen: !opts?.url,
       });
-    } catch (err) {
-      showError('无法打开内置浏览器', err);
+      return;
     }
-    return;
-  }
 
-  const handler = !opts?.newTab ? inlineHandler : null;
-  if (handler) {
+    const handler = !opts?.newTab ? inlineHandler : null;
+    if (handler) {
+      if (isAuto && inlineBrowserCheck?.(workerId)) {
+        handler({
+          workerId,
+          url: '',
+          origin: '',
+          port: 0,
+          title: '内置浏览器',
+          kind: 'browser',
+          nonce: 0,
+          auto: true,
+        });
+        return;
+      }
+      try {
+        const res = await saasClient().openBrowser(workerId, reqOpts);
+        notifyChanged(workerId);
+        handler({
+          workerId,
+          url: res.url,
+          origin: res.origin,
+          port: res.port,
+          title: '内置浏览器',
+          kind: 'browser',
+          nonce: Date.now(),
+          ...(isAuto ? { auto: true } : {}),
+        });
+      } catch (err) {
+        if (!isAuto) showError('无法打开内置浏览器', err);
+      }
+      return;
+    }
+
+    if (isAuto) return;
+
+    const win = typeof window !== 'undefined' ? window.open('about:blank', '_blank') : null;
     try {
       const res = await saasClient().openBrowser(workerId, reqOpts);
       notifyChanged(workerId);
-      handler({
-        workerId,
-        url: res.url,
-        origin: res.origin,
-        port: res.port,
-        title: '内置浏览器',
-        kind: 'browser',
-        nonce: Date.now(),
-      });
+      if (win && !win.closed) {
+        try { win.opener = null; } catch { /* cross-origin / restricted */ }
+        win.location.href = res.url;
+      } else if (typeof window !== 'undefined') {
+        window.open(res.url, '_blank', 'noopener,noreferrer');
+      }
     } catch (err) {
+      if (win && !win.closed) win.close();
       showError('无法打开内置浏览器', err);
     }
-    return;
-  }
+  };
 
-  const win = typeof window !== 'undefined' ? window.open('about:blank', '_blank') : null;
-  try {
-    const res = await saasClient().openBrowser(workerId, reqOpts);
-    notifyChanged(workerId);
-    if (win && !win.closed) {
-      try { win.opener = null; } catch { /* cross-origin / restricted */ }
-      win.location.href = res.url;
-    } else if (typeof window !== 'undefined') {
-      window.open(res.url, '_blank', 'noopener,noreferrer');
+  if (!isAuto) return run();
+  const task = run().finally(() => {
+    if (inFlightAutoBrowser.get(workerId) === task) {
+      inFlightAutoBrowser.delete(workerId);
     }
-  } catch (err) {
-    if (win && !win.closed) win.close();
-    showError('无法打开内置浏览器', err);
-  }
+  });
+  inFlightAutoBrowser.set(workerId, task);
+  return task;
 }

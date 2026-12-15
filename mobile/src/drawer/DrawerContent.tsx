@@ -25,6 +25,7 @@ import { useDrawer } from './Drawer';
 
 const COLLAPSED_KEY = 'nopear.drawerCollapsed';
 const DENSITY_KEY = 'nopear.sessionDensity';
+const SHOW_AGENT_KEY = 'nopear.showAgentBadge';
 const ARCHIVED_SECTION_ID = '__archived_projects__';
 export type SessionDensity = 'compact' | 'detailed';
 const FILTER_LABEL: Record<SessionFilter, string> = { all: '全部', starred: '星标', archived: '归档' };
@@ -65,8 +66,24 @@ function useSessionDensity() {
   return { density, setDensity };
 }
 
-/** Breathing status light: agent working (green, quick) > background tasks (blue, slow) > error > idle. */
-function StatusDot({ status, taskCount }: { status: Session['status']; taskCount: number }) {
+function useShowAgentBadge() {
+  const [showAgentBadge, setShowState] = useState<boolean>(false);
+  useEffect(() => {
+    let alive = true;
+    platform.storage.get(SHOW_AGENT_KEY).then((v) => {
+      if (alive && v === '1') setShowState(true);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const setShowAgentBadge = useCallback((next: boolean) => {
+    setShowState(next);
+    void platform.storage.set(SHOW_AGENT_KEY, next ? '1' : '0').catch(() => {});
+  }, []);
+  return { showAgentBadge, setShowAgentBadge };
+}
+
+/** Left-edge slim vertical status bar: working (green pulse) > background tasks (blue pulse) > error (red) > active selection (tint) > idle (hidden). */
+function StatusEdgeBar({ status, taskCount, active }: { status: Session['status']; taskCount: number; active: boolean }) {
   const c = usePalette();
   const a = sessionActivity({ status, taskCount });
   const opacity = useRef(new Animated.Value(1)).current;
@@ -80,9 +97,32 @@ function StatusDot({ status, taskCount }: { status: Session['status']; taskCount
     loop.start();
     return () => loop.stop();
   }, [a, opacity]);
-  const style = a === 'running' ? { backgroundColor: c.ok } : a === 'background' ? { backgroundColor: c.info }
-    : a === 'error' ? { backgroundColor: c.danger } : { borderWidth: 1.25, borderColor: c.lineStrong };
-  return <Animated.View accessibilityLabel={SESSION_ACTIVITY_LABEL[a]} style={[{ width: 8, height: 8, borderRadius: 4, opacity }, style]} />;
+  const color =
+    a === 'running'
+      ? c.ok
+      : a === 'background'
+        ? c.info
+        : a === 'error'
+          ? c.danger
+          : active
+            ? c.tint
+            : null;
+  if (!color) return null;
+  return (
+    <Animated.View
+      accessibilityLabel={SESSION_ACTIVITY_LABEL[a]}
+      style={{
+        position: 'absolute',
+        left: 2,
+        top: 7,
+        bottom: 7,
+        width: 2.5,
+        borderRadius: 2,
+        backgroundColor: color,
+        opacity,
+      }}
+    />
+  );
 }
 
 /** Order parent sessions followed immediately by their child sub-task sessions (`↳`). */
@@ -110,19 +150,30 @@ function orderWithChildren(sessions: readonly Session[]): Array<{ session: Sessi
 }
 
 const SessionRow = memo(function SessionRow({
-  s, active, unread, isChild, density, machineLabel, now, onOpen,
+  s, active, unread, isChild, density, showAgentBadge, machineLabel, now, onOpen,
 }: {
   s: Session;
   active: boolean;
   unread: boolean;
   isChild?: boolean;
   density: SessionDensity;
+  showAgentBadge: boolean;
   machineLabel: string | null;
   now: number;
   onOpen: (s: Session) => void;
 }) {
   const c = usePalette();
   const projects = useEngine((st) => st.projects);
+  const agentTag =
+    showAgentBadge && s.runtime && s.runtime !== 'pi'
+      ? s.runtime === 'claude'
+        ? 'CC'
+        : s.runtime === 'codex'
+          ? 'CX'
+          : s.runtime === 'agy'
+            ? 'AGY'
+            : 'GK'
+      : null;
   return (
     <Pressable
       onPress={() => onOpen(s)}
@@ -133,15 +184,20 @@ const SessionRow = memo(function SessionRow({
       style={({ pressed }) => ({
         minHeight: density === 'detailed' ? 54 : 38,
         paddingVertical: density === 'detailed' ? 7 : 5,
-        paddingLeft: isChild ? 24 : 10,
-        paddingRight: 10,
+        paddingLeft: isChild ? 20 : 10,
+        paddingRight: 8,
         borderRadius: 10,
         backgroundColor: active ? c.active : pressed ? c.hover : 'transparent',
       })}
     >
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+      <StatusEdgeBar status={s.status} taskCount={s.taskCount} active={active} />
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         {isChild ? <Text style={{ color: c.faint, fontSize: 12 }}>↳</Text> : null}
-        <StatusDot status={s.status} taskCount={s.taskCount} />
+        {agentTag ? (
+          <View style={{ backgroundColor: c.hover, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 }}>
+            <Text style={{ color: c.sub, fontSize: 10, fontWeight: '600' }}>{agentTag}</Text>
+          </View>
+        ) : null}
         <Text
           numberOfLines={1}
           style={{
@@ -168,7 +224,7 @@ const SessionRow = memo(function SessionRow({
         <Text style={{ color: c.faint, fontSize: 11.5 }}>{relativeTime(s.lastActivityAt, now)}</Text>
       </View>
       {density === 'detailed' ? (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: isChild ? 26 : 16, marginTop: 2 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: isChild ? 16 : 0, marginTop: 2 }}>
           {machineLabel ? (
             <Text numberOfLines={1} style={{ color: c.sub, fontSize: 11.5, maxWidth: 96 }}>{machineLabel}</Text>
           ) : null}
@@ -314,6 +370,7 @@ export function DrawerContent() {
   const [now, setNow] = useState(() => Date.now());
   const { collapsed, toggle } = useCollapsedGroups();
   const { density, setDensity } = useSessionDensity();
+  const { showAgentBadge, setShowAgentBadge } = useShowAgentBadge();
   const multi = Object.keys(machines).length > 1;
 
   useEffect(() => { if (drawer.isOpen) setNow(Date.now()); }, [drawer.isOpen]);
@@ -367,6 +424,7 @@ export function DrawerContent() {
           s={s}
           isChild={isChild}
           density={density}
+          showAgentBadge={showAgentBadge}
           unread={Boolean(unreadMap[k])}
           now={now}
           onOpen={openSession}
@@ -571,6 +629,22 @@ export function DrawerContent() {
             last
             right={density === 'detailed' ? check : undefined}
             onPress={() => setDensity('detailed')}
+          />
+        </Section>
+
+        <Section title="Agent 类型标签">
+          <Row
+            title="隐藏标签"
+            subtitle="不显示 CC / AGY / CX 标签，为会话标题留出更多宽度"
+            right={!showAgentBadge ? check : undefined}
+            onPress={() => setShowAgentBadge(false)}
+          />
+          <Row
+            title="显示标签"
+            subtitle="在标题左侧显示当前会话使用的 Agent 缩写"
+            last
+            right={showAgentBadge ? check : undefined}
+            onPress={() => setShowAgentBadge(true)}
           />
         </Section>
 

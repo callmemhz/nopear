@@ -206,3 +206,44 @@ export function isLongText(text: string, maxLines = 12, wrap = 70): boolean {
   }
   return false;
 }
+
+/**
+ * Extract `{ action, url }` when a tool call targets NoPear's built-in `browser` tool across ANY Agent runtime:
+ * - Built-in `NoPear (API)`: `name === "browser"`
+ * - ACP / MCP CLI Agents (`Claude Code`, `Codex`, `Antigravity`, `Grok`):
+ *   `"MCP Tool browser"`, `"mcp__nopear__browser"`, `"nopear:browser"`, `"nopear/browser"`, `"nopear.browser"`,
+ *   or generic MCP invocations carrying `{ ToolName: "browser", ServerName?: "nopear", Arguments?: { ... } }`.
+ */
+export function extractBrowserToolAction(
+  name: string,
+  input?: unknown,
+): { action?: string; url?: string } | null {
+  const rec = input && typeof input === 'object' ? (input as Record<string, unknown>) : null;
+  const trimmed = name.trim();
+  const isDirectBrowser =
+    trimmed === 'browser' ||
+    trimmed === 'MCP Tool browser' ||
+    /^(?:mcp__nopear__browser|nopear[:/.]browser)$/i.test(trimmed);
+  const isWrappedMcpBrowser =
+    rec !== null &&
+    rec.ToolName === 'browser' &&
+    (!rec.ServerName || rec.ServerName === 'nopear');
+
+  if (!isDirectBrowser && !isWrappedMcpBrowser) return null;
+
+  const args =
+    rec && rec.Arguments && typeof rec.Arguments === 'object'
+      ? (rec.Arguments as Record<string, unknown>)
+      : rec;
+  const action = typeof args?.action === 'string' ? args.action : undefined;
+  const url = typeof args?.url === 'string' ? args.url : undefined;
+  return { action, url };
+}
+
+/** True when a live `tool_call` should automatically ensure the machine's built-in browser pane is open. */
+export function isBrowserOpenTrigger(name: string, input?: unknown): boolean {
+  const hit = extractBrowserToolAction(name, input);
+  if (!hit) return false;
+  if (hit.action === 'close') return false;
+  return true;
+}

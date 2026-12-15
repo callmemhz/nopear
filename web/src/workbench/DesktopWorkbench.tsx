@@ -1,24 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { activeTaskCount, buildSessionUrl } from '@nopear/core';
-import { sessionKey } from '@nopear/protocol';
+import { activeTaskCount, buildSessionUrl, sessionActivity, SESSION_ACTIVITY_LABEL } from '@nopear/core';
+import { sessionKey, type Session } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
+import { FilePreviewProvider } from '../components/FilePreviewModal';
+import { FileViewerPane, fileViewerTabMeta } from '../components/FileViewerPane';
 import { Icon } from '../components/Icons';
 import { Popover } from '../components/Popover';
-import { StatusDot } from '../components/SessionList';
 import type { SidePanelTab } from '../components/SidePanel';
 import { getDesktopBridge, type SplitDirection } from '../lib/desktop';
 import { clearUnreadFor, useUnreadMap } from '../lib/notifications';
-import { NewSessionView } from '../routes/new-session';
+import { openRemoteBrowser } from '../lib/preview';
+import { NewSessionView, useNewSessionDrafts } from '../routes/new-session';
 import { reportError } from '../routes/root';
 import { SessionMoreMenu, SessionView } from '../routes/session';
 import { BrowserPane } from './BrowserPane';
+import { SimulatorPane } from './SimulatorPane';
 import {
   collectLeaves,
   computeBodyDropZone,
   DRAG_MIME,
   findLeaf,
   getActiveTab,
+  isAuxiliaryTab,
   refKey,
   resolveChatTargetLeaf,
   topEdgeLeafIds,
@@ -173,6 +177,7 @@ function WorkspaceGroupBar({
   const tileActiveGroupTabs = useWorkbench((s) => s.tileActiveGroupTabs);
   const applyPreset = useWorkbench((s) => s.applyPreset);
   const openBrowser = useWorkbench((s) => s.openBrowser);
+  const openSimulator = useWorkbench((s) => s.openSimulator);
 
   const sessions = useEngine((s) => s.sessions);
   const unreadMap = useUnreadMap();
@@ -207,7 +212,7 @@ function WorkspaceGroupBar({
   const totalActiveTabs = useMemo(
     () =>
       activeLeaves.reduce(
-        (n, l) => n + l.tabs.filter((t) => t.session !== null || Boolean(t.browser)).length,
+        (n, l) => n + l.tabs.filter((t) => t.session !== null || isAuxiliaryTab(t)).length,
         0,
       ),
     [activeLeaves],
@@ -243,7 +248,7 @@ function WorkspaceGroupBar({
           const isActive = g.id === activeGroupId;
           const gLeaves = collectLeaves(g.root);
           const gTabs = gLeaves.flatMap((l) => l.tabs);
-          const itemCount = gTabs.filter((t) => t.session !== null || Boolean(t.browser)).length;
+          const itemCount = gTabs.filter((t) => t.session !== null || isAuxiliaryTab(t)).length;
           const hasRunning = gTabs.some(
             (t) => t.session && sessions[t.session.workerId]?.[t.session.sessionId]?.status === 'running',
           );
@@ -433,12 +438,24 @@ function WorkspaceGroupBar({
         <button
           type="button"
           onClick={() => openBrowser('about:blank', { split: 'horizontal', reuseExisting: true })}
-          title="在当前 Group 打开内置浏览器面板 (⌘⇧B)"
+          title="在右侧面板打开内置浏览器 (⌘⇧B)"
           className="grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
         >
           <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
             <circle cx="12" cy="12" r="9" />
             <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 1 0 18M12 3a14.5 14.5 0 0 0 0 18" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          onClick={() => openSimulator(undefined, { split: 'horizontal', reuseExisting: true })}
+          title="在右侧面板打开 iOS 模拟器 (⌘⇧I)"
+          className="grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
+        >
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
+            <rect x="6" y="2.5" width="12" height="19" rx="2.6" />
+            <line x1="10" y1="5.5" x2="14" y2="5.5" strokeLinecap="round" />
+            <circle cx="12" cy="18.3" r="0.9" fill="currentColor" stroke="none" />
           </svg>
         </button>
       </div>
@@ -654,6 +671,7 @@ function PaneGroupContainer({
   const selectTab = useWorkbench((s) => s.selectTab);
   const addDraftTab = useWorkbench((s) => s.addDraftTab);
   const openBrowser = useWorkbench((s) => s.openBrowser);
+  const openSimulator = useWorkbench((s) => s.openSimulator);
   const closeTab = useWorkbench((s) => s.closeTab);
   const closeOtherTabs = useWorkbench((s) => s.closeOtherTabs);
   const closeTabsToLeft = useWorkbench((s) => s.closeTabsToLeft);
@@ -664,9 +682,9 @@ function PaneGroupContainer({
   const moveTabToPane = useWorkbench((s) => s.moveTabToPane);
   const moveTabToGroup = useWorkbench((s) => s.moveTabToGroup);
   const createGroup = useWorkbench((s) => s.createGroup);
+  const updateGroupDefaults = useWorkbench((s) => s.updateGroupDefaults);
   const toggleZoom = useWorkbench((s) => s.toggleZoom);
   const closePane = useWorkbench((s) => s.closePane);
-  const replaceTabWithSession = useWorkbench((s) => s.replaceTabWithSession);
   const openSession = useWorkbench((s) => s.openSession);
   const handleDrop = useWorkbench((s) => s.handleDrop);
 
@@ -687,6 +705,28 @@ function PaneGroupContainer({
     () => groups.filter((g) => g.id !== activeGroupId).map((g) => ({ id: g.id, name: g.name })),
     [groups, activeGroupId],
   );
+  const activeGroup = useMemo(
+    () => groups.find((g) => g.id === activeGroupId),
+    [groups, activeGroupId],
+  );
+  const engineSessions = useEngine((s) => s.sessions);
+  const engineTimelines = useEngine((s) => s.timelines);
+  const activeGroupSessions = useMemo(() => {
+    const out: Session[] = [];
+    const seen = new Set<string>();
+    for (const l of collectLeaves(root)) {
+      for (const t of l.tabs) {
+        if (!t.session) continue;
+        const k = refKey(t.session);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const s =
+          engineTimelines[k]?.session ?? engineSessions[t.session.workerId]?.[t.session.sessionId];
+        if (s) out.push(s);
+      }
+    }
+    return out;
+  }, [root, engineSessions, engineTimelines]);
   const chatTargetId = useMemo(
     () => resolveChatTargetLeaf(root, focusedPaneId, lastChatPaneId).id,
     [root, focusedPaneId, lastChatPaneId],
@@ -816,7 +856,10 @@ function PaneGroupContainer({
               }}
               onCommitRename={() => commitRename(tab)}
               onCancelRename={() => setRenamingTabId(null)}
-              onClose={() => closeTab(leaf.id, tab.id)}
+              onClose={() => {
+                if (!tab.session) useNewSessionDrafts.getState().clearEntry(tab.id);
+                closeTab(leaf.id, tab.id);
+              }}
               onCloseOthers={() => closeOtherTabs(leaf.id, tab.id)}
               onCloseLeft={() => closeTabsToLeft(leaf.id, tab.id)}
               onCloseRight={() => closeTabsToRight(leaf.id, tab.id)}
@@ -941,21 +984,52 @@ function PaneGroupContainer({
             </div>
           )}
 
-          {/* Quick Open Built-in Browser Split-Pane */}
+          {/* Quick Open Built-in Browser in Right Panel (opens remote machine's shared Chromium when viewing a remote session!) */}
           <button
             type="button"
-            onClick={() =>
-              openBrowser('about:blank', {
-                targetPaneId: leaf.id,
-                ...(activeRef ? { split: 'horizontal' as const } : {}),
-              })
+            onClick={() => {
+              if (isAuxiliaryTab(activeTab)) {
+                openBrowser('about:blank', { targetPaneId: leaf.id });
+              } else if (activeRef) {
+                void openRemoteBrowser(activeRef.workerId);
+              } else {
+                openBrowser('about:blank', { targetPaneId: leaf.id });
+              }
+            }}
+            title={
+              isAuxiliaryTab(activeTab)
+                ? '在此右侧面板新增浏览器标签页'
+                : activeRef
+                  ? '在右侧面板打开此会话所属机器的内置共享浏览器 (⌘⇧B)'
+                  : '在右侧面板打开内置浏览器 (⌘⇧B)'
             }
-            title="打开内置浏览器分屏 (⌘⇧B)"
             className="grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
               <circle cx="12" cy="12" r="9" />
               <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 1 0 18M12 3a14.5 14.5 0 0 0 0 18" />
+            </svg>
+          </button>
+
+          {/* Quick Open iOS Simulator in Right Panel */}
+          <button
+            type="button"
+            onClick={() =>
+              isAuxiliaryTab(activeTab)
+                ? openSimulator(undefined, { targetPaneId: leaf.id })
+                : openSimulator(undefined, {
+                    targetPaneId: leaf.id,
+                    reuseExisting: true,
+                    ...(activeRef ? { split: 'horizontal' as const } : {}),
+                  })
+            }
+            title={isAuxiliaryTab(activeTab) ? '在此右侧面板打开 iOS 模拟器标签页' : '在右侧面板打开 iOS 模拟器 (⌘⇧I)'}
+            className="grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
+              <rect x="6" y="2.5" width="12" height="19" rx="2.6" />
+              <line x1="10" y1="5.5" x2="14" y2="5.5" strokeLinecap="round" />
+              <circle cx="12" cy="18.3" r="0.9" fill="currentColor" stroke="none" />
             </svg>
           </button>
 
@@ -1004,14 +1078,38 @@ function PaneGroupContainer({
                 className="flex w-full items-center justify-between rounded-md px-2 py-1.5 hover:bg-hover"
                 onClick={() => {
                   setLayoutMenuOpen(false);
-                  openBrowser('about:blank', {
-                    targetPaneId: leaf.id,
-                    ...(activeRef ? { split: 'horizontal' as const } : {}),
-                  });
+                  if (isAuxiliaryTab(activeTab)) {
+                    openBrowser('about:blank', { targetPaneId: leaf.id });
+                  } else {
+                    openBrowser('about:blank', {
+                      targetPaneId: leaf.id,
+                      reuseExisting: true,
+                      ...(activeRef ? { split: 'horizontal' as const } : {}),
+                    });
+                  }
                 }}
               >
                 <span>打开内置浏览器</span>
                 <span className="text-[11px] text-faint">⌘⇧B</span>
+              </button>
+              <button
+                type="button"
+                className="flex w-full items-center justify-between rounded-md px-2 py-1.5 hover:bg-hover"
+                onClick={() => {
+                  setLayoutMenuOpen(false);
+                  if (isAuxiliaryTab(activeTab)) {
+                    openSimulator(undefined, { targetPaneId: leaf.id });
+                  } else {
+                    openSimulator(undefined, {
+                      targetPaneId: leaf.id,
+                      reuseExisting: true,
+                      ...(activeRef ? { split: 'horizontal' as const } : {}),
+                    });
+                  }
+                }}
+              >
+                <span>打开 iOS 模拟器</span>
+                <span className="text-[11px] text-faint">⌘⇧I</span>
               </button>
               <button
                 type="button"
@@ -1101,11 +1199,40 @@ function PaneGroupContainer({
         }}
         className="relative min-h-0 flex-1 overflow-hidden"
       >
-        {activeTab.browser ? (
-          <BrowserPane
+        {/* Keep all BrowserPane tabs in this leaf mounted simultaneously so multi-tab `<webview>` instances stay alive across tab switches */}
+        {leaf.tabs
+          .filter((t) => Boolean(t.browser))
+          .map((t) => (
+            <div key={t.id} className={t.id === activeTab.id ? 'h-full w-full' : 'hidden'}>
+              <BrowserPane
+                tabId={t.id}
+                url={t.browser!.url}
+                workerId={t.browser!.workerId}
+                onFocusPane={() => {
+                  if (!isFocused) focusPane(leaf.id);
+                }}
+              />
+            </div>
+          ))}
+
+        {activeTab.browser ? null : activeTab.file ? (
+          <FilePreviewProvider
+            workerId={activeTab.file.target.workerId}
+            sessionId={activeTab.file.target.sessionId ?? ''}
+          >
+            <FileViewerPane
+              key={activeTab.id}
+              target={activeTab.file.target}
+              onFocusPane={() => {
+                if (!isFocused) focusPane(leaf.id);
+              }}
+            />
+          </FilePreviewProvider>
+        ) : activeTab.simulator ? (
+          <SimulatorPane
             key={activeTab.id}
             tabId={activeTab.id}
-            url={activeTab.browser.url}
+            udid={activeTab.simulator.udid}
             onFocusPane={() => {
               if (!isFocused) focusPane(leaf.id);
             }}
@@ -1120,14 +1247,26 @@ function PaneGroupContainer({
             externalPanel={panel}
             onExternalPanelChange={setPanel}
             onOpenForked={(w, newSid) => openSession({ workerId: w, sessionId: newSid }, { split: 'horizontal' })}
+            onConfigTouch={(patch) => updateGroupDefaults(activeGroupId, patch)}
           />
         ) : (
           <NewSessionView
             key={activeTab.id}
+            draftKey={activeTab.id}
             embedded
             initialWorkerId={activeTab.prefill?.workerId}
             initialProjectId={activeTab.prefill?.projectId}
-            onCreated={(w, newSid) => replaceTabWithSession(leaf.id, activeTab.id, { workerId: w, sessionId: newSid })}
+            groupDefaults={activeGroup?.lastDefaults}
+            groupSessions={activeGroupSessions}
+            onUpdateGroupDefaults={(patch) => updateGroupDefaults(activeGroupId, patch)}
+            onCreated={(w, newSid) => {
+              const paneId = leaf.id;
+              const tabId = activeTab.id;
+              useWorkbench.getState().replaceTabWithSession(paneId, tabId, {
+                workerId: w,
+                sessionId: newSid,
+              });
+            }}
           />
         )}
 
@@ -1210,6 +1349,9 @@ function GroupTabItem({
   const session = useEngine((s) =>
     ref ? s.timelines[refKey(ref)]?.session ?? s.sessions[ref.workerId]?.[ref.sessionId] : undefined,
   );
+  const browserMachine = useEngine((s) =>
+    tab.browser?.workerId ? s.machines[tab.browser.workerId] : undefined,
+  );
   const saasUrl = useEngine((s) => s.saasUrl);
   const unreadMap = useUnreadMap();
   const hasUnread = Boolean(!isActive && ref && unreadMap[sessionKey(ref.workerId, ref.sessionId)]);
@@ -1247,8 +1389,16 @@ function GroupTabItem({
   }, [isActive, ref?.workerId, ref?.sessionId]);
 
   const browserInfo = tab.browser;
+  const fileMeta = tab.file ? fileViewerTabMeta(tab.file.target) : null;
+  const simInfo = tab.simulator;
   const browserHost = browserInfo
     ? (() => {
+        if (browserInfo.workerId) {
+          const cleanTitle = browserInfo.title?.replace(/\s*·\s*NoPear Browser$/i, '').trim();
+          const label = browserMachine?.label || browserInfo.workerId;
+          if (cleanTitle && cleanTitle !== 'NoPear Browser') return `${cleanTitle} (${label})`;
+          return `${label} 浏览器`;
+        }
         if (!browserInfo.url || browserInfo.url === 'about:blank') return '内置浏览器';
         try {
           const u = new URL(browserInfo.url);
@@ -1260,12 +1410,16 @@ function GroupTabItem({
     : null;
   const title = browserHost
     ? browserHost
-    : session
-      ? session.title || '未命名会话'
-      : ref
-        ? ref.sessionId.slice(0, 8)
-        : '新会话';
-  const canShowClose = tabCount > 1 || isMultiPane || ref !== null || Boolean(browserInfo);
+    : fileMeta
+      ? fileMeta.title
+      : simInfo
+        ? simInfo.deviceName || 'iOS 模拟器'
+        : session
+          ? session.title || '未命名会话'
+          : ref
+            ? ref.sessionId.slice(0, 8)
+            : '新会话';
+  const canShowClose = tabCount > 1 || isMultiPane || ref !== null || isAuxiliaryTab(tab);
 
   return (
     <div
@@ -1324,7 +1478,13 @@ function GroupTabItem({
         const y = typeof window !== 'undefined' ? Math.min(e.clientY, Math.max(8, window.innerHeight - menuH - 8)) : e.clientY;
         setCtxPos({ x, y });
       }}
-      title={ref ? `${title}（右键菜单 · 双击改名 · 拖拽排序或移至分屏边缘）` : '新会话（右键菜单 · 拖拽可移至其他组或分屏）'}
+      title={
+        ref
+          ? `${title}（右键菜单 · 双击改名 · 拖拽排序或移至分屏边缘）`
+          : fileMeta?.subtitle
+            ? `${fileMeta.title} · ${fileMeta.subtitle}`
+            : `${title}（右键菜单 · 拖拽可移至其他组或分屏）`
+      }
       className={`app-no-drag group relative flex h-full max-w-[196px] min-w-[96px] cursor-pointer items-center gap-1.5 border-r border-line px-2.5 text-[12px] transition-colors ${
         isActive ? 'bg-app font-medium text-ink' : 'text-subtle hover:bg-hover/75 hover:text-ink'
       }`}
@@ -1350,13 +1510,31 @@ function GroupTabItem({
 
       {browserInfo ? (
         <span className={`text-[11px] ${isActive ? 'text-accent' : 'text-subtle'}`}>🌐</span>
+      ) : fileMeta ? (
+        <span className="shrink-0 text-[11.5px] leading-none">{fileMeta.icon}</span>
+      ) : simInfo ? (
+        <span className="shrink-0 text-[11.5px] leading-none">📱</span>
       ) : session ? (
-        <StatusDot status={session.status} taskCount={session.taskCount} />
-      ) : ref ? (
-        <StatusDot status="idle" />
-      ) : (
+        (() => {
+          const act = sessionActivity({ status: session.status, taskCount: session.taskCount });
+          if (act === 'idle') return null;
+          const tone =
+            act === 'running'
+              ? 'bg-emerald-500 animate-pulse'
+              : act === 'background'
+                ? 'bg-sky-500 animate-[pulse_3s_cubic-bezier(0.4,0,0.6,1)_infinite]'
+                : 'bg-red-500';
+          return (
+            <span
+              aria-label={SESSION_ACTIVITY_LABEL[act]}
+              title={SESSION_ACTIVITY_LABEL[act]}
+              className={`h-3 w-[2.5px] shrink-0 rounded-full ${tone}`}
+            />
+          );
+        })()
+      ) : !ref ? (
         <span className={`text-[11px] ${isActive ? 'text-accent' : 'text-faint'}`}>✦</span>
-      )}
+      ) : null}
 
       {isRenaming ? (
         <input
@@ -1458,7 +1636,7 @@ function GroupTabItem({
             <button
               type="button"
               role="menuitem"
-              disabled={tabCount === 1 && !ref && !browserInfo}
+              disabled={tabCount === 1 && !ref && !isAuxiliaryTab(tab)}
               onClick={() => {
                 setCtxPos(null);
                 onCloseAll();

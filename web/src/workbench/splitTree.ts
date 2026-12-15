@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { sessionKey } from '@nopear/protocol';
+import type { GroupSessionSeed } from '@nopear/core';
 import type { SplitDirection, WorkbenchPreset } from '../lib/desktop';
+import { fileViewerTargetKey, type FileViewerTarget } from '../lib/fileViewer';
 
 export interface SessionRef {
   workerId: string;
@@ -24,6 +26,17 @@ export interface DraftPrefill {
 export interface BrowserTabState {
   url: string;
   title?: string;
+  /** When set, this tab hosts a remote machine's shared Chromium viewer (`openRemoteBrowser`). */
+  workerId?: string;
+}
+
+export interface FileViewerTabState {
+  target: FileViewerTarget;
+}
+
+export interface SimulatorTabState {
+  udid?: string;
+  deviceName?: string;
 }
 
 export interface PaneTab {
@@ -31,6 +44,17 @@ export interface PaneTab {
   session: SessionRef | null;
   prefill?: DraftPrefill;
   browser?: BrowserTabState;
+  file?: FileViewerTabState;
+  simulator?: SimulatorTabState;
+}
+
+/** True when a tab is a right-side / auxiliary viewer tab (Browser, File/Media/Markdown/PDF preview, or iOS Simulator). */
+export function isAuxiliaryTab(tab: PaneTab | undefined): boolean {
+  return Boolean(tab && (tab.browser || tab.file || tab.simulator));
+}
+
+export function isBlankDraftTab(tab: PaneTab | undefined): boolean {
+  return Boolean(tab && tab.session === null && !tab.prefill && !isAuxiliaryTab(tab));
 }
 
 export interface PaneLeaf {
@@ -66,6 +90,8 @@ export interface WorkbenchGroup {
   focusedPaneId: string;
   lastChatPaneId: string | null;
   zoomedPaneId: string | null;
+  /** Last session configuration (`workerId`, `projectId`, `cwd`, `runtime`, `model`, `thinking`, `approvalMode`) used in this Group. */
+  lastDefaults?: GroupSessionSeed;
 }
 
 export const DRAG_MIME = 'application/x-nopear-workbench';
@@ -84,8 +110,16 @@ export function createSessionTab(session: SessionRef): PaneTab {
   return { id: makeId('tab'), session };
 }
 
-export function createBrowserTab(url = 'http://localhost:5173'): PaneTab {
-  return { id: makeId('tab'), session: null, browser: { url } };
+export function createBrowserTab(url = 'http://localhost:5173', workerId?: string): PaneTab {
+  return { id: makeId('tab'), session: null, browser: { url, ...(workerId ? { workerId } : {}) } };
+}
+
+export function createFileViewerTab(target: FileViewerTarget): PaneTab {
+  return { id: makeId('tab'), session: null, file: { target } };
+}
+
+export function createSimulatorTab(udid?: string): PaneTab {
+  return { id: makeId('tab'), session: null, simulator: { ...(udid ? { udid } : {}) } };
 }
 
 export function createLeaf(opts?: { id?: string; tabs?: PaneTab[]; activeTabId?: string; session?: SessionRef | null; prefill?: DraftPrefill }): PaneLeaf {
@@ -114,9 +148,9 @@ export function findLeaf(node: SplitNode, paneId: string): PaneLeaf | undefined 
 
 /**
  * Resolve which split pane should receive chat navigations from the Sidebar (`/new` or clicking a session):
- * - Prefers `focusedPaneId` if its active tab is NOT a Built-in Browser tab.
- * - If the user just interacted with a Built-in Browser split pane, falls back to `lastChatPaneId` (or the first non-browser pane)
- *   so clicking a chat in the Sidebar never unexpectedly overwrites the Browser pane!
+ * - Prefers `focusedPaneId` if its active tab is NOT an auxiliary viewer tab (Browser / FileViewer / Simulator).
+ * - If the user just interacted with a right-side viewer pane, falls back to `lastChatPaneId` (or the first chat pane)
+ *   so clicking a chat in the Sidebar never unexpectedly overwrites the right-side panel!
  */
 export function resolveChatTargetLeaf(
   node: SplitNode,
@@ -125,12 +159,22 @@ export function resolveChatTargetLeaf(
 ): PaneLeaf {
   const leaves = collectLeaves(node);
   const focused = findLeaf(node, focusedPaneId) ?? leaves[0]!;
-  if (!getActiveTab(focused).browser) return focused;
+  if (!isAuxiliaryTab(getActiveTab(focused))) return focused;
   if (lastChatPaneId) {
     const lastChat = findLeaf(node, lastChatPaneId);
-    if (lastChat && !getActiveTab(lastChat).browser) return lastChat;
+    if (lastChat && !isAuxiliaryTab(getActiveTab(lastChat))) return lastChat;
   }
-  return leaves.find((l) => !getActiveTab(l).browser) ?? focused;
+  return leaves.find((l) => !isAuxiliaryTab(getActiveTab(l))) ?? focused;
+}
+
+/** Find an existing right-side / auxiliary viewer pane in the active Group so new previews/tools dock cleanly as tabs. */
+export function findAuxiliaryLeaf(node: SplitNode): PaneLeaf | undefined {
+  const leaves = collectLeaves(node);
+  for (let i = leaves.length - 1; i >= 0; i--) {
+    const leaf = leaves[i]!;
+    if (isAuxiliaryTab(getActiveTab(leaf))) return leaf;
+  }
+  return undefined;
 }
 
 export function topLeftLeafId(node: SplitNode): string {
@@ -236,9 +280,8 @@ export function insertTabsIntoLeaf(
   insertionIndex?: number,
 ): PaneLeaf {
   if (incoming.length === 0) return leaf;
-  // If leaf only has a single blank draft tab (no session, no prefill), replace that placeholder tab cleanly
-  const isSingleEmptyDraft =
-    leaf.tabs.length === 1 && leaf.tabs[0]!.session === null && !leaf.tabs[0]!.prefill;
+  // If leaf only has a single blank draft tab (no session, no prefill, no viewer), replace that placeholder tab cleanly
+  const isSingleEmptyDraft = leaf.tabs.length === 1 && isBlankDraftTab(leaf.tabs[0]);
   const baseTabs = isSingleEmptyDraft ? [] : [...leaf.tabs];
 
   let focusTabId = leaf.activeTabId;
@@ -462,7 +505,7 @@ export function tileGroupTabsNode(currentRoot: SplitNode): { root: SplitNode; fo
       allTabs.push(t);
     }
   }
-  const meaningful = allTabs.filter((t) => t.session !== null || Boolean(t.browser) || Boolean(t.prefill));
+  const meaningful = allTabs.filter((t) => t.session !== null || isAuxiliaryTab(t) || Boolean(t.prefill));
   const tabs = meaningful.length > 0 ? meaningful : allTabs.slice(0, 1);
 
   if (tabs.length <= 1) {
@@ -542,6 +585,7 @@ interface SavedWorkbenchV2 {
     name: string;
     root: SplitNode;
     focusedPaneId: string;
+    lastDefaults?: GroupSessionSeed;
   }>;
   activeGroupId: string;
 }
@@ -551,6 +595,7 @@ function makeWorkbenchGroup(opts?: {
   name?: string;
   root?: SplitNode;
   focusedPaneId?: string;
+  lastDefaults?: GroupSessionSeed;
 }): WorkbenchGroup {
   const root = opts?.root ?? createLeaf();
   const leaves = collectLeaves(root);
@@ -560,7 +605,7 @@ function makeWorkbenchGroup(opts?: {
     opts?.focusedPaneId && safeLeaves.some((l) => l.id === opts.focusedPaneId)
       ? opts.focusedPaneId
       : safeLeaves[0]!.id;
-  const lastChatPaneId = safeLeaves.find((l) => !getActiveTab(l).browser)?.id ?? focusedPaneId;
+  const lastChatPaneId = safeLeaves.find((l) => !isAuxiliaryTab(getActiveTab(l)))?.id ?? focusedPaneId;
   return {
     id: opts?.id ?? makeId('grp'),
     name: opts?.name?.trim() || 'Group 1',
@@ -568,6 +613,7 @@ function makeWorkbenchGroup(opts?: {
     focusedPaneId,
     lastChatPaneId,
     zoomedPaneId: null,
+    ...(opts?.lastDefaults ? { lastDefaults: opts.lastDefaults } : {}),
   };
 }
 
@@ -614,6 +660,7 @@ function loadSavedWorkbench(): { groups: WorkbenchGroup[]; activeGroupId: string
                 name: g.name || `Group ${i + 1}`,
                 root: g.root,
                 focusedPaneId: g.focusedPaneId,
+                lastDefaults: g.lastDefaults,
               }),
             );
           if (groups.length > 0) {
@@ -667,6 +714,7 @@ function scheduleSaveWorkbench(groups: WorkbenchGroup[], activeGroupId: string):
           name: g.name,
           root: g.root,
           focusedPaneId: g.focusedPaneId,
+          ...(g.lastDefaults ? { lastDefaults: g.lastDefaults } : {}),
         })),
         activeGroupId,
       };
@@ -698,6 +746,7 @@ export interface WorkbenchState {
   selectGroup(groupId: string): void;
   selectGroupByIndex(index: number): void;
   renameGroup(groupId: string, name: string): void;
+  updateGroupDefaults(groupId: string, patch: Partial<GroupSessionSeed>): void;
   closeGroup(groupId: string): void;
   closeOtherGroups(keepGroupId: string): void;
   reorderGroups(fromIndex: number, toIndex: number): void;
@@ -726,8 +775,23 @@ export interface WorkbenchState {
     },
   ): void;
   moveTabToPane(srcPaneId: string, tabId: string, destPaneId: string): void;
-  openBrowser(url?: string, opts?: { split?: SplitDirection; targetPaneId?: string; reuseExisting?: boolean }): void;
+  openBrowser(
+    url?: string,
+    opts?: {
+      split?: SplitDirection;
+      targetPaneId?: string;
+      reuseExisting?: boolean;
+      dockInAuxiliary?: boolean;
+      workerId?: string;
+      preserveFocus?: boolean;
+      ifNotOpen?: boolean;
+    },
+  ): void;
+  selectBrowserTabByIndex(zeroBasedIndex: number): void;
   updateBrowserTab(tabId: string, patch: Partial<BrowserTabState>): void;
+  openFileViewer(target: FileViewerTarget, opts?: { split?: SplitDirection; targetPaneId?: string }): void;
+  openSimulator(udid?: string, opts?: { split?: SplitDirection; targetPaneId?: string; reuseExisting?: boolean }): void;
+  updateSimulatorTab(tabId: string, patch: Partial<SimulatorTabState>): void;
   replaceTabWithSession(paneId: string, tabId: string, ref: SessionRef): void;
   closeTab(paneId?: string, tabId?: string): boolean;
   closeOtherTabs(paneId: string, keepTabId: string): void;
@@ -753,12 +817,12 @@ let flashSeq = 0;
 
 function computeLastChatPaneId(root: SplitNode, focusedPaneId: string, prev: string | null): string | null {
   const focusedLeaf = findLeaf(root, focusedPaneId);
-  if (focusedLeaf && !getActiveTab(focusedLeaf).browser) return focusedLeaf.id;
+  if (focusedLeaf && !isAuxiliaryTab(getActiveTab(focusedLeaf))) return focusedLeaf.id;
   if (prev) {
     const prevLeaf = findLeaf(root, prev);
-    if (prevLeaf && !getActiveTab(prevLeaf).browser) return prev;
+    if (prevLeaf && !isAuxiliaryTab(getActiveTab(prevLeaf))) return prev;
   }
-  return collectLeaves(root).find((l) => !getActiveTab(l).browser)?.id ?? null;
+  return collectLeaves(root).find((l) => !isAuxiliaryTab(getActiveTab(l)))?.id ?? null;
 }
 
 export const useWorkbench = create<WorkbenchState>((set, get) => {
@@ -854,6 +918,25 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
       if (!clean) return;
       const st = get();
       const nextGroups = st.groups.map((g) => (g.id === groupId ? { ...g, name: clean } : g));
+      commitGroups(nextGroups, st.activeGroupId);
+    },
+
+    updateGroupDefaults(groupId, patch) {
+      const st = get();
+      if (!st.groups.some((g) => g.id === groupId)) return;
+      const now = new Date().toISOString();
+      const nextGroups = st.groups.map((g) =>
+        g.id === groupId
+          ? {
+              ...g,
+              lastDefaults: {
+                ...g.lastDefaults,
+                ...patch,
+                updatedAt: patch.updatedAt ?? now,
+              },
+            }
+          : g,
+      );
       commitGroups(nextGroups, st.activeGroupId);
     },
 
@@ -1016,7 +1099,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
             ...g,
             root: nextRoot,
             focusedPaneId: target.id,
-            lastChatPaneId: movingTab.browser ? g.lastChatPaneId : target.id,
+            lastChatPaneId: isAuxiliaryTab(movingTab) ? g.lastChatPaneId : target.id,
           };
         }
         return g;
@@ -1075,7 +1158,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
 
       const target = resolveChatTargetLeaf(st.root, st.focusedPaneId, st.lastChatPaneId);
       const active = getActiveTab(target);
-      if (active.session === null && !active.browser) {
+      if (active.session === null && !isAuxiliaryTab(active)) {
         // Reuse existing draft tab and update its prefill
         const next = modifyLeaf(st.root, target.id, (l) => ({
           ...l,
@@ -1188,10 +1271,10 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
       }
 
       const active = getActiveTab(freshTarget);
-      const isBlankDraft = active.session === null && !active.browser;
+      const isBlankDraft = active.session === null && !isAuxiliaryTab(active);
       const shouldReplace = Boolean(opts?.replaceActive) || (isBlankDraft && !opts?.newTab);
 
-      if (shouldReplace && !active.browser) {
+      if (shouldReplace && !isAuxiliaryTab(active)) {
         const next = modifyLeaf(cleanedRoot, freshTarget.id, (l) => ({
           ...l,
           tabs: l.tabs.map((t) => (t.id === active.id ? { id: t.id, session: ref } : t)),
@@ -1211,42 +1294,110 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
     openBrowser(url = 'http://localhost:5173', opts) {
       const st = get();
       const cleanUrl = url.trim() || 'about:blank';
+      const targetWorkerId = opts?.workerId;
 
       if (opts?.reuseExisting) {
         for (const leaf of collectLeaves(st.root)) {
-          const hit = leaf.tabs.find((t) => Boolean(t.browser));
+          const hit = leaf.tabs.find((t) => {
+            if (!t.browser) return false;
+            if (!t.browser.url || t.browser.url === 'about:blank') return true;
+            if (targetWorkerId) return t.browser.workerId === targetWorkerId;
+            return !t.browser.workerId;
+          });
           if (hit) {
+            const alreadyLoaded = Boolean(hit.browser?.url && hit.browser.url !== 'about:blank');
+            if (opts?.ifNotOpen && alreadyLoaded && (!targetWorkerId || hit.browser?.workerId === targetWorkerId)) {
+              if (leaf.activeTabId === hit.id && opts?.preserveFocus) return;
+              const next =
+                leaf.activeTabId === hit.id
+                  ? st.root
+                  : modifyLeaf(st.root, leaf.id, (l) => ({ ...l, activeTabId: hit.id }));
+              commit(next, opts?.preserveFocus ? st.focusedPaneId : leaf.id);
+              return;
+            }
             const next = modifyLeaf(st.root, leaf.id, (l) => ({
               ...l,
               tabs: l.tabs.map((t) =>
-                t.id === hit.id ? { ...t, browser: { ...t.browser!, url: cleanUrl } } : t,
+                t.id === hit.id
+                  ? {
+                      ...t,
+                      browser: {
+                        ...t.browser!,
+                        url: cleanUrl,
+                        ...(targetWorkerId ? { workerId: targetWorkerId } : { workerId: undefined }),
+                      },
+                    }
+                  : t,
               ),
               activeTabId: hit.id,
             }));
-            commit(next, leaf.id);
+            commit(next, opts?.preserveFocus ? st.focusedPaneId : leaf.id);
             return;
           }
+        }
+        // If another right-side viewer pane (e.g. Markdown/PDF/Simulator or another machine's browser) is already open, dock right into it!
+        const auxLeaf = findAuxiliaryLeaf(st.root);
+        if (auxLeaf) {
+          const tab = createBrowserTab(cleanUrl, targetWorkerId);
+          const next = modifyLeaf(st.root, auxLeaf.id, (l) => ({
+            ...l,
+            tabs: [...l.tabs, tab],
+            activeTabId: tab.id,
+          }));
+          commit(next, opts?.preserveFocus ? st.focusedPaneId : auxLeaf.id, { zoomedPaneId: null });
+          return;
+        }
+      }
+
+      if (opts?.dockInAuxiliary) {
+        const auxLeaf = findAuxiliaryLeaf(st.root);
+        if (auxLeaf) {
+          const tab = createBrowserTab(cleanUrl, targetWorkerId);
+          const next = modifyLeaf(st.root, auxLeaf.id, (l) => ({
+            ...l,
+            tabs: [...l.tabs, tab],
+            activeTabId: tab.id,
+          }));
+          commit(next, opts?.preserveFocus ? st.focusedPaneId : auxLeaf.id, { zoomedPaneId: null });
+          return;
         }
       }
 
       if (opts?.split) {
         const baseId = opts.targetPaneId ?? st.focusedPaneId;
-        const tab = createBrowserTab(cleanUrl);
+        const tab = createBrowserTab(cleanUrl, targetWorkerId);
         const newLeaf = createLeaf({ tabs: [tab], activeTabId: tab.id });
         const next = splitPaneNode(st.root, baseId, opts.split, newLeaf);
-        commit(next, newLeaf.id, { zoomedPaneId: null });
+        commit(next, opts?.preserveFocus ? st.focusedPaneId : newLeaf.id, { zoomedPaneId: null });
         return;
       }
 
       const targetId =
         opts?.targetPaneId && findLeaf(st.root, opts.targetPaneId) ? opts.targetPaneId : st.focusedPaneId;
-      const tab = createBrowserTab(cleanUrl);
+      const tab = createBrowserTab(cleanUrl, targetWorkerId);
       const next = modifyLeaf(st.root, targetId, (l) => ({
         ...l,
         tabs: [...l.tabs, tab],
         activeTabId: tab.id,
       }));
-      commit(next, targetId);
+      commit(next, opts?.preserveFocus ? st.focusedPaneId : targetId);
+    },
+
+    selectBrowserTabByIndex(zeroBasedIndex) {
+      const st = get();
+      let seen = 0;
+      for (const leaf of collectLeaves(st.root)) {
+        for (const tab of leaf.tabs) {
+          if (!tab.browser) continue;
+          if (seen === zeroBasedIndex) {
+            if (leaf.activeTabId === tab.id) return;
+            const next = modifyLeaf(st.root, leaf.id, (l) => ({ ...l, activeTabId: tab.id }));
+            commit(next, st.focusedPaneId);
+            return;
+          }
+          seen += 1;
+        }
+      }
     },
 
     updateBrowserTab(tabId, patch) {
@@ -1271,20 +1422,181 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
       if (changed) commit(next, st.focusedPaneId);
     },
 
+    openFileViewer(target, opts) {
+      const st = get();
+      const wantedKey = fileViewerTargetKey(target);
+
+      // 1) If this exact file/blob is already open in any tab of the active Group, activate & update its anchor/hash!
+      for (const leaf of collectLeaves(st.root)) {
+        const hit = leaf.tabs.find((t) => t.file && fileViewerTargetKey(t.file.target) === wantedKey);
+        if (hit) {
+          const next = modifyLeaf(st.root, leaf.id, (l) => ({
+            ...l,
+            tabs: l.tabs.map((t) => (t.id === hit.id ? { ...t, file: { target } } : t)),
+            activeTabId: hit.id,
+          }));
+          commit(next, leaf.id, { zoomedPaneId: null });
+          return;
+        }
+      }
+
+      // 2) Explicit targetPaneId without split -> append tab directly into that pane
+      if (opts?.targetPaneId && !opts.split && findLeaf(st.root, opts.targetPaneId)) {
+        const tab = createFileViewerTab(target);
+        const next = modifyLeaf(st.root, opts.targetPaneId, (l) => insertTabsIntoLeaf(l, [tab]));
+        commit(next, opts.targetPaneId, { zoomedPaneId: null });
+        return;
+      }
+
+      // 3) If a right-side auxiliary viewer panel already exists (holding Browser, Simulator, or other File previews),
+      //    append this file as a new tab inside that shared right-side panel!
+      const auxLeaf = findAuxiliaryLeaf(st.root);
+      if (auxLeaf && !opts?.split) {
+        const tab = createFileViewerTab(target);
+        const next = modifyLeaf(st.root, auxLeaf.id, (l) => ({
+          ...l,
+          tabs: [...l.tabs, tab],
+          activeTabId: tab.id,
+        }));
+        commit(next, auxLeaf.id, { zoomedPaneId: null });
+        return;
+      }
+
+      // 4) Otherwise, split open a right-side viewer panel next to the chat pane!
+      const baseLeaf =
+        (opts?.targetPaneId ? findLeaf(st.root, opts.targetPaneId) : undefined) ??
+        resolveChatTargetLeaf(st.root, st.focusedPaneId, st.lastChatPaneId);
+      const tab = createFileViewerTab(target);
+      const newLeaf = createLeaf({ tabs: [tab], activeTabId: tab.id });
+      const next = splitPaneNode(st.root, baseLeaf.id, opts?.split ?? 'horizontal', newLeaf);
+      commit(next, newLeaf.id, { zoomedPaneId: null });
+    },
+
+    openSimulator(udid, opts) {
+      const st = get();
+
+      if (opts?.reuseExisting !== false) {
+        for (const leaf of collectLeaves(st.root)) {
+          const hit = leaf.tabs.find((t) => Boolean(t.simulator));
+          if (hit) {
+            const next = modifyLeaf(st.root, leaf.id, (l) => ({
+              ...l,
+              tabs: l.tabs.map((t) =>
+                t.id === hit.id && t.simulator
+                  ? { ...t, simulator: { ...t.simulator, ...(udid ? { udid } : {}) } }
+                  : t,
+              ),
+              activeTabId: hit.id,
+            }));
+            commit(next, leaf.id, { zoomedPaneId: null });
+            return;
+          }
+        }
+      }
+
+      if (opts?.targetPaneId && !opts.split && findLeaf(st.root, opts.targetPaneId)) {
+        const tab = createSimulatorTab(udid);
+        const next = modifyLeaf(st.root, opts.targetPaneId, (l) => insertTabsIntoLeaf(l, [tab]));
+        commit(next, opts.targetPaneId, { zoomedPaneId: null });
+        return;
+      }
+
+      const auxLeaf = findAuxiliaryLeaf(st.root);
+      if (auxLeaf) {
+        const tab = createSimulatorTab(udid);
+        const next = modifyLeaf(st.root, auxLeaf.id, (l) => ({
+          ...l,
+          tabs: [...l.tabs, tab],
+          activeTabId: tab.id,
+        }));
+        commit(next, auxLeaf.id, { zoomedPaneId: null });
+        return;
+      }
+
+      const baseLeaf =
+        (opts?.targetPaneId ? findLeaf(st.root, opts.targetPaneId) : undefined) ??
+        resolveChatTargetLeaf(st.root, st.focusedPaneId, st.lastChatPaneId);
+      const tab = createSimulatorTab(udid);
+      const newLeaf = createLeaf({ tabs: [tab], activeTabId: tab.id });
+      const next = splitPaneNode(st.root, baseLeaf.id, opts?.split ?? 'horizontal', newLeaf);
+      commit(next, newLeaf.id, { zoomedPaneId: null });
+    },
+
+    updateSimulatorTab(tabId, patch) {
+      const st = get();
+      let changed = false;
+      const updateNode = (node: SplitNode): SplitNode => {
+        if (node.kind === 'leaf') {
+          if (!node.tabs.some((t) => t.id === tabId && t.simulator)) return node;
+          changed = true;
+          return {
+            ...node,
+            tabs: node.tabs.map((t) =>
+              t.id === tabId && t.simulator ? { ...t, simulator: { ...t.simulator, ...patch } } : t,
+            ),
+          };
+        }
+        const first = updateNode(node.first);
+        const second = updateNode(node.second);
+        return first === node.first && second === node.second ? node : { ...node, first, second };
+      };
+      const next = updateNode(st.root);
+      if (changed) commit(next, st.focusedPaneId);
+    },
+
     replaceTabWithSession(paneId, tabId, ref) {
       const st = get();
-      const next = modifyLeaf(st.root, paneId, (l) => {
-        const dup = l.tabs.find((t) => t.id !== tabId && sameRef(t.session, ref));
-        if (dup) {
-          return { ...l, tabs: l.tabs.filter((t) => t.id !== tabId), activeTabId: dup.id };
+      const applyToRoot = (root: SplitNode): { next: SplitNode; hitPaneId: string | null } => {
+        let hitPaneId: string | null = null;
+        for (const leaf of collectLeaves(root)) {
+          if (leaf.tabs.some((t) => t.id === tabId)) {
+            hitPaneId = leaf.id;
+            break;
+          }
         }
+        const targetId = hitPaneId ?? (findLeaf(root, paneId) ? paneId : null);
+        if (!targetId) return { next: root, hitPaneId: null };
+        const next = modifyLeaf(root, targetId, (l) => {
+          const wasActive = l.activeTabId === tabId;
+          const dup = l.tabs.find((t) => t.id !== tabId && sameRef(t.session, ref));
+          if (dup) {
+            return {
+              ...l,
+              tabs: l.tabs.filter((t) => t.id !== tabId),
+              activeTabId: wasActive ? dup.id : l.activeTabId,
+            };
+          }
+          return {
+            ...l,
+            tabs: l.tabs.map((t) => (t.id === tabId ? { id: t.id, session: ref } : t)),
+            activeTabId: wasActive ? tabId : l.activeTabId,
+          };
+        });
+        return { next, hitPaneId: targetId };
+      };
+
+      const activeRes = applyToRoot(st.root);
+      if (activeRes.hitPaneId) {
+        commit(activeRes.next, st.focusedPaneId);
+        return;
+      }
+
+      // Tab may live in a background Workspace Group if the user switched Groups while `sessions.create` was in flight
+      let updatedAny = false;
+      const nextGroups = st.groups.map((g) => {
+        if (g.id === st.activeGroupId) return g;
+        const res = applyToRoot(g.root);
+        if (!res.hitPaneId) return g;
+        updatedAny = true;
         return {
-          ...l,
-          tabs: l.tabs.map((t) => (t.id === tabId ? { id: t.id, session: ref } : t)),
-          activeTabId: tabId,
+          ...g,
+          root: res.next,
+          lastChatPaneId: computeLastChatPaneId(res.next, g.focusedPaneId, g.lastChatPaneId),
         };
       });
-      commit(next, paneId);
+      if (updatedAny) {
+        commitGroups(nextGroups, st.activeGroupId);
+      }
     },
 
     closeTab(paneId, tabId) {
@@ -1315,7 +1627,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
       }
 
       const tab = leaf.tabs[0]!;
-      if (tab.session === null && !tab.browser) return false;
+      if (tab.session === null && !isAuxiliaryTab(tab)) return false;
       const fresh = createDraftTab();
       commit(
         modifyLeaf(st.root, leaf.id, (l) => ({ ...l, tabs: [fresh], activeTabId: fresh.id })),

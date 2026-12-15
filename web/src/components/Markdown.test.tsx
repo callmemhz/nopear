@@ -62,4 +62,35 @@ describe('Markdown', () => {
     });
     await act(async () => { root.unmount(); });
   });
+
+  it('renders editorial structure (hr, wrapped GFM tables, language-tagged code blocks without polluting textContent, and #nopear-browser links)', async () => {
+    const el = document.createElement('div');
+    const root = createRoot(el);
+    const md = [
+      '# 标题',
+      '',
+      '---',
+      '',
+      '| 模块 | 状态 |',
+      '| --- | --- |',
+      '| Core | OK |',
+      '',
+      '```ts',
+      'const x = 1;',
+      '```',
+      '',
+      '[🌐 打开内置浏览器](#nopear-browser)',
+    ].join('\n');
+    await act(async () => {
+      root.render(<Markdown workerId="w_1" text={md} />);
+    });
+    expect(el.querySelector('hr')).not.toBeNull();
+    expect(el.querySelector('.table-scroll > table')).not.toBeNull();
+    const pill = el.querySelector('.code-lang-pill');
+    expect(pill?.getAttribute('data-lang')).toBe('ts');
+    expect(el.querySelector('pre')?.textContent).toBe('const x = 1;\n');
+    const browserLink = el.querySelector('a[href="#nopear-browser"]');
+    expect(browserLink?.textContent).toBe('🌐 打开内置浏览器');
+    await act(async () => { root.unmount(); });
+  });
 });

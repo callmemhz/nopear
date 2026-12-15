@@ -3,9 +3,9 @@
 // - Discovers existing CDP ports on the machine (e.g. Playwright / Antigravity browsers) so users can inspect & take over.
 // - Serves a lightweight local HTTP + WS screencast UI (proxied via NoPear's `p-<id>.nopear.dev` preview subdomain).
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { BrowserStatus, BrowserTarget } from '@nopear/protocol';
@@ -243,13 +243,88 @@ export class BrowserManager {
     return port;
   }
 
+  /** Try adopting an already-running managed Chromium left alive across a worker restart (`browser-cdp.json` or `DevToolsActivePort`). */
+  private async tryAdoptExistingBrowser(): Promise<number | null> {
+    const candidatePorts = new Set<number>();
+    try {
+      if (existsSync(this.cdpInfoPath)) {
+        const parsed = JSON.parse(readFileSync(this.cdpInfoPath, 'utf8')) as { cdpPort?: unknown };
+        if (typeof parsed.cdpPort === 'number' && parsed.cdpPort > 0) {
+          candidatePorts.add(parsed.cdpPort);
+        }
+      }
+    } catch { /* ignore */ }
+    try {
+      const activePortFile = join(this.profileDir, 'DevToolsActivePort');
+      if (existsSync(activePortFile)) {
+        const firstLine = readFileSync(activePortFile, 'utf8').split('\n')[0]?.trim() ?? '';
+        const p = Number(firstLine);
+        if (Number.isInteger(p) && p > 0) candidatePorts.add(p);
+      }
+    } catch { /* ignore */ }
+
+    for (const port of candidatePorts) {
+      const ver = await fetchJson<{ webSocketDebuggerUrl?: string }>(
+        `http://127.0.0.1:${port}/json/version`,
+        undefined,
+        900,
+      );
+      if (ver?.webSocketDebuggerUrl) {
+        this.cdpPort = port;
+        this.writeCdpInfo();
+        return port;
+      }
+    }
+    return null;
+  }
+
+  /** Remove stale `SingletonLock` / `DevToolsActivePort` (and terminate any wedged non-CDP orphan holding `profileDir`). */
+  private cleanStaleProfileLocks(): void {
+    const lockPath = join(this.profileDir, 'SingletonLock');
+    try {
+      let hasLock = false;
+      try {
+        lstatSync(lockPath);
+        hasLock = true;
+      } catch {
+        hasLock = false;
+      }
+      if (hasLock) {
+        try {
+          const target = readlinkSync(lockPath); // e.g. "devbox-544523"
+          const dash = target.lastIndexOf('-');
+          const lockHost = dash > 0 ? target.slice(0, dash) : '';
+          const lockPid = dash > 0 ? Number(target.slice(dash + 1)) : NaN;
+          if (lockHost === hostname() && Number.isInteger(lockPid) && lockPid > 1 && lockPid !== process.pid) {
+            try {
+              process.kill(lockPid, 'SIGTERM');
+            } catch {
+              // Already dead
+            }
+          }
+        } catch {
+          // Non-symlink or unreadable
+        }
+      }
+    } catch { /* ignore */ }
+
+    for (const f of ['SingletonLock', 'SingletonSocket', 'SingletonCookie', 'DevToolsActivePort']) {
+      try {
+        rmSync(join(this.profileDir, f), { force: true });
+      } catch { /* ignore */ }
+    }
+  }
+
   /** Ensure the managed persistent-profile Chromium is running and return its CDP port. */
   async ensureBrowser(): Promise<number> {
     this.touch();
-    if (this.cdpPort && this.proc && !this.proc.killed) {
+    if (this.cdpPort && (!this.proc || !this.proc.killed)) {
       const ver = await fetchJson<{ webSocketDebuggerUrl?: string }>(`http://127.0.0.1:${this.cdpPort}/json/version`, undefined, 800);
       if (ver?.webSocketDebuggerUrl) return this.cdpPort;
+      this.cdpPort = null;
     }
+    const adopted = await this.tryAdoptExistingBrowser();
+    if (adopted) return adopted;
     if (this.launching) return this.launching;
     this.launching = this.spawnBrowser().finally(() => { this.launching = null; });
     return this.launching;
@@ -259,6 +334,7 @@ export class BrowserManager {
     const bin = findChromiumBinary();
     if (!bin) throw new Error('未找到 Chromium / Chrome，请安装 Playwright Chromium 或设置 NOPEAR_BROWSER_BIN');
     mkdirSync(this.profileDir, { recursive: true, mode: 0o700 });
+    this.cleanStaleProfileLocks();
     const xdgConfig = join(this.profileDir, '.config');
     const xdgCache = join(this.profileDir, '.cache');
     mkdirSync(xdgConfig, { recursive: true, mode: 0o700 });
@@ -270,35 +346,66 @@ export class BrowserManager {
       `--user-data-dir=${this.profileDir}`,
       '--no-first-run',
       '--no-default-browser-check',
+      '--no-service-autorun',
+      '--password-store=basic',
+      '--use-mock-keychain',
       '--disable-background-networking',
       '--disable-crash-reporter',
       '--disable-dev-shm-usage',
+      '--disable-gpu',
+      '--disable-hang-monitor',
+      '--disable-sync',
       '--window-size=1280,800',
-      ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+      ...(process.platform === 'linux' ? ['--no-sandbox', '--no-zygote', '--disable-dbus'] : []),
       'about:blank',
     ];
     const child = spawn(bin, args, {
       stdio: ['ignore', 'ignore', 'pipe'],
-      env: { ...process.env, XDG_CONFIG_HOME: xdgConfig, XDG_CACHE_HOME: xdgCache },
+      env: {
+        ...process.env,
+        XDG_CONFIG_HOME: xdgConfig,
+        XDG_CACHE_HOME: xdgCache,
+        ...(process.platform === 'linux' ? { DBUS_SESSION_BUS_ADDRESS: 'disabled:' } : {}),
+      },
     });
+    const activePortFile = join(this.profileDir, 'DevToolsActivePort');
     const cdpPort = await new Promise<number>((resolve, reject) => {
       let buf = '';
+      let settled = false;
+      const done = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clearInterval(filePoll);
+        fn();
+      };
       const timer = setTimeout(() => {
-        child.kill('SIGKILL');
-        reject(new Error('Chromium 启动超时'));
-      }, 15_000);
+        done(() => {
+          child.kill('SIGKILL');
+          reject(new Error('Chromium 启动超时'));
+        });
+      }, 30_000);
+      const filePoll = setInterval(() => {
+        try {
+          if (!existsSync(activePortFile)) return;
+          const firstLine = readFileSync(activePortFile, 'utf8').split('\n')[0]?.trim() ?? '';
+          const p = Number(firstLine);
+          if (Number.isInteger(p) && p > 0) {
+            done(() => resolve(p));
+          }
+        } catch { /* ignore */ }
+      }, 150);
+      filePoll.unref?.();
       child.stderr?.on('data', (chunk: Buffer) => {
         buf += chunk.toString('utf8');
-        const m = /DevTools listening on ws:\/\/(?:127\.0\.0\.1|localhost):(\d+)\//.exec(buf);
+        const m = /DevTools listening on ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)\//.exec(buf);
         if (m) {
-          clearTimeout(timer);
-          resolve(Number(m[1]));
+          done(() => resolve(Number(m[1])));
         }
       });
-      child.once('error', (err) => { clearTimeout(timer); reject(err); });
+      child.once('error', (err) => done(() => reject(err)));
       child.once('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Chromium 启动失败（exit ${code ?? '?'}）: ${buf.slice(-300)}`));
+        done(() => reject(new Error(`Chromium 启动失败（exit ${code ?? '?'}）: ${buf.slice(-300)}`)));
       });
     });
 

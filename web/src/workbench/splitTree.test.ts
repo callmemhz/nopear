@@ -274,4 +274,166 @@ describe('splitTree group tabs & 6-zone drag-and-drop', () => {
     const g1Sessions = collectLeaves(useWorkbench.getState().root).flatMap((l) => l.tabs.map((t) => t.session));
     expect(g1Sessions).toEqual([s1, s4, s2, s3]);
   });
+
+  it('docks Markdown/PDF/Video FileViewer, iOS Simulator, and Browser into a shared multi-tab right panel without clobbering chat panes', () => {
+    const chatLeaf = createLeaf({ session: s1 });
+    useWorkbench.setState({
+      groups: [
+        {
+          id: 'g_dock',
+          name: 'Group 1',
+          root: chatLeaf,
+          focusedPaneId: chatLeaf.id,
+          lastChatPaneId: chatLeaf.id,
+          zoomedPaneId: null,
+        },
+      ],
+      activeGroupId: 'g_dock',
+      root: chatLeaf,
+      focusedPaneId: chatLeaf.id,
+      lastChatPaneId: chatLeaf.id,
+      zoomedPaneId: null,
+      flash: null,
+    });
+
+    // 1) Clicking a Markdown file auto-splits a right-side viewer panel
+    useWorkbench.getState().openFileViewer({
+      kind: 'path',
+      workerId: 'w1',
+      sessionId: 's1',
+      path: '/repo/README.md',
+    });
+    let leaves = collectLeaves(useWorkbench.getState().root);
+    expect(leaves).toHaveLength(2);
+    expect(leaves[0]!.tabs[0]!.session).toEqual(s1);
+    expect(leaves[1]!.tabs[0]!.file?.target).toMatchObject({ path: '/repo/README.md' });
+
+    // 2) Clicking a line-range link on the SAME Markdown file updates the hash in-place without duplicating tabs
+    useWorkbench.getState().openFileViewer({
+      kind: 'path',
+      workerId: 'w1',
+      sessionId: 's1',
+      path: '/repo/README.md',
+      hash: '#L10-L25',
+    });
+    leaves = collectLeaves(useWorkbench.getState().root);
+    expect(leaves[1]!.tabs).toHaveLength(1);
+    expect(leaves[1]!.tabs[0]!.file?.target).toMatchObject({ path: '/repo/README.md', hash: '#L10-L25' });
+
+    // 3) Opening a PDF file, an iOS Simulator, and a Browser preview all stack cleanly as tabs inside the SAME right-side panel!
+    useWorkbench.getState().openFileViewer({
+      kind: 'blob',
+      workerId: 'w1',
+      blobHash: 'f'.repeat(64),
+      name: 'spec.pdf',
+      mediaType: 'application/pdf',
+      size: 4096,
+    });
+    useWorkbench.getState().openSimulator('SIM-UDID-1');
+    useWorkbench.getState().openBrowser('http://localhost:5173', { split: 'horizontal', reuseExisting: true });
+
+    leaves = collectLeaves(useWorkbench.getState().root);
+    expect(leaves).toHaveLength(2);
+    expect(leaves[1]!.tabs).toHaveLength(4);
+    expect(leaves[1]!.tabs[0]!.file?.target.kind).toBe('path');
+    expect(leaves[1]!.tabs[1]!.file?.target.kind).toBe('blob');
+    expect(leaves[1]!.tabs[2]!.simulator?.udid).toBe('SIM-UDID-1');
+    expect(leaves[1]!.tabs[3]!.browser?.url).toBe('http://localhost:5173');
+
+    // 4) Even while Simulator tab is focused on the right, opening chat session s2 from Sidebar adds a tab to the LEFT chat pane!
+    useWorkbench.getState().selectTab(leaves[1]!.id, leaves[1]!.tabs[2]!.id);
+    useWorkbench.getState().openSession(s2);
+    leaves = collectLeaves(useWorkbench.getState().root);
+    expect(leaves).toHaveLength(2);
+    expect(leaves[0]!.tabs.map((t) => t.session)).toEqual([s1, s2]);
+    expect(leaves[1]!.tabs).toHaveLength(4);
+  });
+
+  it('auto-opens remote worker browser pane without stealing chat focus and avoids reloading on subsequent ifNotOpen calls', () => {
+    const sRemote = { workerId: 'w_remote', sessionId: 's1' };
+    const chatLeaf = createLeaf({ session: sRemote });
+    useWorkbench.setState({
+      groups: [
+        {
+          id: 'g_auto_browser',
+          name: 'Group 1',
+          root: chatLeaf,
+          focusedPaneId: chatLeaf.id,
+          lastChatPaneId: chatLeaf.id,
+          zoomedPaneId: null,
+        },
+      ],
+      activeGroupId: 'g_auto_browser',
+      root: chatLeaf,
+      focusedPaneId: chatLeaf.id,
+      lastChatPaneId: chatLeaf.id,
+      zoomedPaneId: null,
+      flash: null,
+    });
+    const chatLeafId = chatLeaf.id;
+    expect(useWorkbench.getState().focusedPaneId).toBe(chatLeafId);
+
+    // First auto-open splits right pane for w_remote while preserving chat pane focus!
+    useWorkbench.getState().openBrowser('https://p-first.nopear.dev/__nopear_auth?t=ticket1', {
+      split: 'horizontal',
+      reuseExisting: true,
+      workerId: 'w_remote',
+      ifNotOpen: true,
+      preserveFocus: true,
+    });
+    let leaves = collectLeaves(useWorkbench.getState().root);
+    expect(leaves).toHaveLength(2);
+    expect(useWorkbench.getState().focusedPaneId).toBe(chatLeafId);
+    expect(leaves[1]!.tabs[0]!.browser).toMatchObject({
+      url: 'https://p-first.nopear.dev/__nopear_auth?t=ticket1',
+      workerId: 'w_remote',
+    });
+
+    // Simulate webview settling onto `https://p-first.nopear.dev/`
+    const remoteTabId = leaves[1]!.tabs[0]!.id;
+    useWorkbench.getState().updateBrowserTab(remoteTabId, { url: 'https://p-first.nopear.dev/' });
+
+    // Subsequent auto-open (`ifNotOpen: true`) for the same worker keeps `https://p-first.nopear.dev/` intact (no reload!)
+    useWorkbench.getState().openBrowser('https://p-first.nopear.dev/__nopear_auth?t=ticket2', {
+      split: 'horizontal',
+      reuseExisting: true,
+      workerId: 'w_remote',
+      ifNotOpen: true,
+      preserveFocus: true,
+    });
+    leaves = collectLeaves(useWorkbench.getState().root);
+    expect(leaves[1]!.tabs).toHaveLength(1);
+    expect(leaves[1]!.tabs[0]!.browser?.url).toBe('https://p-first.nopear.dev/');
+
+    // A local `localhost:5173` preview docks as a separate tab in the right auxiliary pane without clobbering w_remote's browser!
+    useWorkbench.getState().openBrowser('http://localhost:5173', {
+      split: 'horizontal',
+      reuseExisting: true,
+    });
+    leaves = collectLeaves(useWorkbench.getState().root);
+    expect(leaves).toHaveLength(2);
+    expect(leaves[1]!.tabs).toHaveLength(2);
+    expect(leaves[1]!.tabs[0]!.browser?.workerId).toBe('w_remote');
+    expect(leaves[1]!.tabs[1]!.browser?.url).toBe('http://localhost:5173');
+
+    // Agent opening a new browser tab (`dockInAuxiliary: true, reuseExisting: false`) docks Tab 3 into the SAME right pane
+    // without creating a 3rd split column, and `selectBrowserTabByIndex` switches tabs without stealing chat focus!
+    useWorkbench.getState().focusPane(chatLeafId);
+    useWorkbench.getState().openBrowser('https://discord.com/login', {
+      split: 'horizontal',
+      reuseExisting: false,
+      dockInAuxiliary: true,
+      preserveFocus: true,
+    });
+    leaves = collectLeaves(useWorkbench.getState().root);
+    expect(leaves).toHaveLength(2);
+    expect(leaves[1]!.tabs).toHaveLength(3);
+    expect(leaves[1]!.activeTabId).toBe(leaves[1]!.tabs[2]!.id);
+    expect(useWorkbench.getState().focusedPaneId).toBe(chatLeafId);
+
+    useWorkbench.getState().selectBrowserTabByIndex(1);
+    leaves = collectLeaves(useWorkbench.getState().root);
+    expect(leaves[1]!.activeTabId).toBe(leaves[1]!.tabs[1]!.id);
+    expect(useWorkbench.getState().focusedPaneId).toBe(chatLeafId);
+  });
 });

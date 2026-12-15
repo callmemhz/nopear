@@ -3,6 +3,7 @@
 // maps ACP tool permissions to nopear's standard Prompt protocol, and supports mid-session agent switching.
 import { existsSync, mkdirSync } from 'node:fs';
 import { appendFile, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, extname, isAbsolute, join, resolve } from 'node:path';
 import { randomId } from '@nopear/core/crypto';
 import {
@@ -17,7 +18,18 @@ import type { BlobStore } from '../blobs';
 import { toWebp } from '../image-normalize';
 import { previewOf } from '../mapping';
 import type { CliSessionRef, MetaStore, SessionMeta } from '../meta-store';
+import type { ModelRuntime } from '../models';
 import { newEpoch, SyncLog, type Uncursored } from '../synclog';
+import {
+  AUTO_TITLE_SYSTEM,
+  autoTitlePrompt,
+  canRetitle,
+  cleanTitle,
+  completeAutoTitle,
+  createSessionRenameTool,
+  wantsAutoTitle,
+  type TitleSource,
+} from '../titles';
 import { AcpClient, type AcpContentBlock, type AcpMcpServerSpec, type AcpPermissionOutcome, type AcpPermissionRequest } from './client';
 import {
   buildAcpLaunchSpec, defaultModelForCli, formatHandoffContext, isCliRuntime, recordDiscoveredModels, resolveCliBin,
@@ -29,11 +41,13 @@ import { AcpTaskTracker, readTaskOutputTail } from './tasks';
 import type { ToolDefinition } from '../tools/types';
 
 const nowIso = () => new Date().toISOString();
+const ACP_AUTO_TITLE_TRIES = 3;
 
 export interface CliHostDeps {
   config: WorkerConfig;
   meta: MetaStore;
   blobs: BlobStore;
+  models?: ModelRuntime;
   workerId: string;
   notify: (id: string, removed?: boolean) => void;
   autoProject?: (cwd: string) => string | undefined;
@@ -102,6 +116,9 @@ interface AcpLive {
   turnModel: string | undefined;
   persistedAssistantThisTurn: boolean;
   toolResultChain: Promise<void>;
+  titleTries: number;
+  titleBusy: boolean;
+  titleTask: Promise<void> | null;
 
   chain: Promise<void>;
   idleWaiters: Array<() => void>;
@@ -399,7 +416,22 @@ export class AcpSessionHost {
       return { queued: true };
     }
 
-    void this.startTurn(live, item);
+    this.clearIdleTimer(live);
+    live.running = true;
+    live.aborted = false;
+    live.lastError = undefined;
+    const priorMessages = [...live.messages];
+    const userMsg: Message = {
+      id: `u_${randomId(8)}`,
+      sessionId: live.meta.id,
+      role: 'user',
+      blocks: item.blocks,
+      ts: nowIso(),
+      status: 'complete',
+      clientMsgId: item.id,
+    };
+    await this.persistMessage(live, userMsg);
+    void this.startTurn(live, item, priorMessages, true);
     return { queued: false };
   }
 
@@ -715,6 +747,7 @@ export class AcpSessionHost {
       l.tasks.dispose();
       this.cancelAllPrompts(l, 'cancelled');
       await this.disposeClient(l);
+      if (l.titleTask) await l.titleTask.catch(() => {});
       await l.chain;
       this.live.delete(l.meta.id);
     }
@@ -790,6 +823,9 @@ export class AcpSessionHost {
       turnModel: undefined,
       persistedAssistantThisTurn: false,
       toolResultChain: Promise.resolve(),
+      titleTries: 0,
+      titleBusy: false,
+      titleTask: null,
       chain: Promise.resolve(),
       idleWaiters: [],
       disposed: false,
@@ -874,6 +910,131 @@ export class AcpSessionHost {
       }, 'session.updated');
     } else {
       this.deps.notify(id);
+    }
+  }
+
+  private async retitle(id: string, title: string, source: TitleSource): Promise<string | null> {
+    const cur = this.deps.meta.get(id);
+    if (!cur) return '会话不存在';
+    if (!canRetitle(cur.titleSource, source)) return '用户手动设置过标题，保持不变';
+    if (cur.title === title && cur.titleSource === source) return null;
+    await this.deps.meta.patch(id, { title, titleSource: source });
+    const live = this.live.get(id);
+    if (live) live.meta = this.metaOf(id);
+    this.sessionChanged(id);
+    return null;
+  }
+
+  private async generateTitleViaCli(
+    runtime: CliRuntime,
+    model: string | undefined,
+    firstUser: string,
+    firstReply: string,
+  ): Promise<string> {
+    const spec = buildAcpLaunchSpec(runtime, this.deps.config, { model });
+    let collected = '';
+    const client = new AcpClient({
+      command: spec.command,
+      args: spec.args,
+      cwd: tmpdir(),
+      env: spec.env,
+      callbacks: {
+        onUpdate: (u) => {
+          if (u.sessionUpdate === 'agent_message_chunk') {
+            const text = (u.content as { text?: unknown } | undefined)?.text;
+            if (typeof text === 'string') collected += text;
+          }
+        },
+      },
+    });
+    const timer = setTimeout(() => {
+      void client.close().catch(() => {});
+    }, 25_000);
+    timer.unref?.();
+    try {
+      const init = await client.initialize();
+      const s = await client.newSession({
+        cwd: tmpdir(),
+        mcpServers: [],
+        _meta: spec.sessionMeta?.(init),
+      });
+      if (model) {
+        await this.applyModelToClient(client, s.sessionId, model);
+      }
+      await client.prompt({
+        sessionId: s.sessionId,
+        prompt: [
+          {
+            type: 'text',
+            text: `${AUTO_TITLE_SYSTEM}\n\n${autoTitlePrompt(firstUser, firstReply)}`,
+          },
+        ],
+      });
+      return cleanTitle(collected);
+    } catch {
+      return '';
+    } finally {
+      clearTimeout(timer);
+      await client.close().catch(() => {});
+    }
+  }
+
+  private async maybeAutoTitle(live: AcpLive): Promise<void> {
+    if (
+      !this.deps.config.autoTitle ||
+      live.titleBusy ||
+      live.titleTries >= ACP_AUTO_TITLE_TRIES ||
+      live.disposed
+    ) {
+      return;
+    }
+    if (!wantsAutoTitle(this.deps.meta.get(live.meta.id)?.titleSource)) return;
+
+    const firstUserMsg = live.messages.find((m) => m.role === 'user');
+    const firstUser =
+      firstUserMsg?.blocks
+        .filter((b): b is Extract<Block, { type: 'text' }> => b.type === 'text')
+        .map((b) => b.text)
+        .join('\n') ?? '';
+    const firstReply =
+      live.messages
+        .filter((m) => m.role === 'assistant')
+        .map((m) =>
+          m.blocks
+            .filter((b): b is Extract<Block, { type: 'text' }> => b.type === 'text')
+            .map((b) => b.text)
+            .join('\n'),
+        )
+        .find((t) => t.trim()) ?? '';
+
+    if (!firstUser.trim()) return;
+
+    live.titleTries += 1;
+    live.titleBusy = true;
+    try {
+      let title = '';
+      if (this.deps.models) {
+        title = await completeAutoTitle(this.deps.models, firstUser, firstReply, {
+          sessionId: live.meta.id,
+          tryNum: live.titleTries,
+          maxTries: ACP_AUTO_TITLE_TRIES,
+        });
+      }
+      if (!title && isCliRuntime(live.meta.runtime)) {
+        title = await this.generateTitleViaCli(
+          live.meta.runtime,
+          live.meta.model,
+          firstUser,
+          firstReply,
+        );
+      }
+      if (!title || this.closed || live.disposed) return;
+      live.titleTries = ACP_AUTO_TITLE_TRIES;
+      if (wantsAutoTitle(this.deps.meta.get(live.meta.id)?.titleSource)) {
+        await this.retitle(live.meta.id, title, 'auto');
+      }
+    } finally {
+      live.titleBusy = false;
     }
   }
 
@@ -1039,7 +1200,15 @@ export class AcpSessionHost {
     if (!this.mcpBridgeStarting) {
       this.mcpBridgeStarting = (async () => {
         try {
-          const bridge = new LocalMcpBridge(this.deps.callTool, this.deps.extraTools);
+          const bridge = new LocalMcpBridge(
+            this.deps.callTool,
+            this.deps.extraTools,
+            (sessionId) => [
+              createSessionRenameTool({
+                rename: (t) => (sessionId ? this.retitle(sessionId, t, 'agent') : Promise.resolve('未知会话')),
+              }),
+            ],
+          );
           await bridge.start();
           this.mcpBridge = bridge;
           return bridge;
@@ -1109,10 +1278,8 @@ export class AcpSessionHost {
 
   private async mcpServersFor(sessionId: string): Promise<AcpMcpServerSpec[]> {
     const servers: AcpMcpServerSpec[] = [];
-    if (this.deps.callTool || (this.deps.extraTools && this.deps.extraTools.length > 0)) {
-      const bridge = await this.ensureMcpBridge();
-      if (bridge) servers.push(bridge.specForSession(sessionId));
-    }
+    const bridge = await this.ensureMcpBridge();
+    if (bridge) servers.push(bridge.specForSession(sessionId));
     const extra = await this.readExtraMcpServers();
     for (const s of extra) {
       if (!servers.some((x) => x.name === s.name)) servers.push(s);
@@ -1138,7 +1305,18 @@ export class AcpSessionHost {
 
     await this.disposeClient(live);
 
-    const sharedMemory = this.deps.systemPromptAppend?.(live.meta)?.trim() ?? '';
+    const baseMemory = this.deps.systemPromptAppend?.(live.meta)?.trim() ?? '';
+    const hasBrowserTool = Boolean(this.deps.extraTools?.some((t) => t.name === 'browser'));
+    const browserGuidance = hasBrowserTool
+      ? [
+          '# NoPear 客户端浏览器工具（已启用）',
+          '当前会话已通过 `nopear` MCP 启用了 `browser` 浏览器操作工具（支持 `navigate`、`snapshot`、`click`、`fill`、`type`、`press`、`scroll`、`evaluate`、`screenshot`、`tabs`、`select_tab` 等动作），直接操纵用户本地 NoPear 客户端右侧的 `BrowserPane`（使用用户本机真实网络出口与持久化登录态，不会在远程开发机无头打开）。',
+          '- **严禁**告诉用户“尚未开启浏览器工具”或提示用户输入 `/browser`（NoPear 无需 `/browser` 命令，直接调用 `browser` 工具即可）。',
+          '- 若需要打开多个页面，可在 `navigate` 时传 `newTab: true`，并用 `tabs` / `select_tab` 切换。',
+          '- 若目标网页需要用户手动登录或过验证码：直接调用 `browser`（`action: "navigate", url: "..."`），客户端右侧会自动弹出该页面供用户直接登录；也可在回复中附上 `[👉 点击聚焦内置浏览器](#nopear-browser)`，用户说登录完成后再调用 `browser`（`action: "snapshot"` 或 `"tabs"`）继续操作。',
+        ].join('\n')
+      : '';
+    const sharedMemory = [baseMemory, browserGuidance].filter(Boolean).join('\n\n');
     const mcpServers = await this.mcpServersFor(live.meta.id);
 
     const spec = buildAcpLaunchSpec(runtime, this.deps.config, {
@@ -1377,7 +1555,12 @@ export class AcpSessionHost {
     });
   }
 
-  private async startTurn(live: AcpLive, item: QueuedCliSend): Promise<void> {
+  private async startTurn(
+    live: AcpLive,
+    item: QueuedCliSend,
+    preCapturedPrior?: Message[],
+    userAlreadyPersisted = false,
+  ): Promise<void> {
     if (this.closed || live.disposed) return;
     this.clearIdleTimer(live);
     live.running = true;
@@ -1389,21 +1572,23 @@ export class AcpSessionHost {
     live.toolResultChain = Promise.resolve();
 
     // Snapshot prior messages BEFORE persisting this turn's user message (for cross-agent handoff)
-    const priorMessages = [...live.messages];
+    const priorMessages = preCapturedPrior ?? [...live.messages];
 
-    if (!item.silentUser) {
-      const userMsg: Message = {
-        id: `u_${randomId(8)}`,
-        sessionId: live.meta.id,
-        role: 'user',
-        blocks: item.blocks,
-        ts: nowIso(),
-        status: 'complete',
-        clientMsgId: item.id,
-      };
-      await this.persistMessage(live, userMsg);
-    } else {
-      this.sessionChanged(live.meta.id);
+    if (!userAlreadyPersisted) {
+      if (!item.silentUser) {
+        const userMsg: Message = {
+          id: `u_${randomId(8)}`,
+          sessionId: live.meta.id,
+          role: 'user',
+          blocks: item.blocks,
+          ts: nowIso(),
+          status: 'complete',
+          clientMsgId: item.id,
+        };
+        await this.persistMessage(live, userMsg);
+      } else {
+        this.sessionChanged(live.meta.id);
+      }
     }
 
     const runtime = live.meta.runtime as CliRuntime;
@@ -1472,6 +1657,11 @@ export class AcpSessionHost {
     live.running = false;
     live.toolTracker = null;
     this.sessionChanged(live.meta.id);
+    if (!live.aborted) {
+      live.titleTask = this.maybeAutoTitle(live).finally(() => {
+        live.titleTask = null;
+      });
+    }
 
     if (!this.closed && !live.disposed && !live.aborted && live.queue.length > 0) {
       const next = live.queue.shift()!;

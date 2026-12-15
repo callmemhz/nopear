@@ -682,7 +682,7 @@ export interface QuotaItem {
 }
 
 export interface RuntimeQuota {
-  runtime: 'agy' | 'claude';
+  runtime: 'agy' | 'claude' | 'codex';
   name: string;
   status: 'ok' | 'unavailable' | 'error';
   billingMode?: 'subscription' | 'api';
@@ -694,6 +694,28 @@ export interface RuntimeQuota {
 export interface WorkerUsageResult {
   runtimes: RuntimeQuota[];
   checkedAt: string;
+}
+
+// ---------- Local ASR (SenseVoice Small) ----------
+export interface AsrModelStatus {
+  modelId: 'sensevoice-small';
+  ready: boolean;
+  downloading: boolean;
+  /** Download progress percentage (0–100). */
+  progressPct: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  sizeBytes?: number;
+  modelDir?: string;
+  error?: string;
+}
+
+export interface AsrTranscribeResult {
+  text: string;
+  rawText?: string;
+  lang?: string;
+  durationMs: number;
+  elapsedMs: number;
 }
 
 // ---------- RPC catalog ----------
@@ -766,6 +788,14 @@ export interface RpcCatalog {
     result: { models: string[] };
   };
   'usage.get': { args: { refresh?: boolean }; result: WorkerUsageResult };
+  'asr.status': { args: Empty; result: AsrModelStatus };
+  'asr.prepare': { args: Empty; result: AsrModelStatus };
+  'asr.clear': { args: Empty; result: AsrModelStatus };
+  'asr.transcribe': { args: { wavBase64: string; language?: string }; result: AsrTranscribeResult };
+  'browser.clientResult': {
+    args: { reqId: string; result: Record<string, unknown> };
+    result: { ok: boolean };
+  };
 }
 export type RpcOp = keyof RpcCatalog;
 export type RpcArgs<O extends RpcOp> = RpcCatalog[O]['args'];
@@ -798,11 +828,12 @@ export type SessionEvent =
 export type MachineEvent =
   | { type: 'snapshot'; worker: WorkerInfo; sessions: Session[] }
   | { type: 'session.updated'; session: Session }
-  | { type: 'session.removed'; sessionId: string };
+  | { type: 'session.removed'; sessionId: string }
+  | { type: 'browser.request'; reqId: string; action: Record<string, unknown> };
 
 export interface WatchCatalog {
   'session.watch': { args: { sessionId: string; cursor?: string }; event: SessionEvent };
-  'machine.watch': { args: Empty; event: MachineEvent };
+  'machine.watch': { args: { clientBrowser?: boolean }; event: MachineEvent };
 }
 export type WatchOp = keyof WatchCatalog;
 export type WatchArgs<W extends WatchOp> = WatchCatalog[W]['args'];

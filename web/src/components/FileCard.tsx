@@ -4,6 +4,7 @@ import type { Block } from '@nopear/protocol';
 import { FILE_ICONS, fileBlobType, fileKind, type FileKind } from '@nopear/core';
 import { engine } from '../engine';
 import { formatBytes } from '../lib/format';
+import { useFilePreview } from './FilePreviewModal';
 import { Markdown } from './Markdown';
 import { ImageGroup, ViewableImage } from './ImageViewer';
 import { Spinner } from './Icons';
@@ -91,6 +92,7 @@ function PreviewModal({ kind, block, state, onClose }: { kind: FileKind; block: 
  */
 export const FileCard = memo(function FileCard({ block, workerId }: { block: FileBlock; workerId: string }) {
   const kind = fileKind(block.mediaType);
+  const filePreview = useFilePreview();
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<LoadState>({ status: 'idle' });
   const urlRef = useRef<string | null>(null);
@@ -125,8 +127,26 @@ export const FileCard = memo(function FileCard({ block, workerId }: { block: Fil
 
   return (
     <>
-      <button data-testid="file-card" onClick={() => { setOpen(true); load(); }} title="点击预览"
-        className="flex w-full max-w-md items-center gap-3 rounded-xl border px-3 py-2.5 text-left panel hover:bg-hover">
+      <button
+        data-testid="file-card"
+        onClick={() => {
+          if (filePreview) {
+            filePreview.openBlob({
+              blobHash: block.blob,
+              name: block.name,
+              title: block.title,
+              mediaType: block.mediaType,
+              size: block.size,
+              note: block.note,
+            });
+            return;
+          }
+          setOpen(true);
+          load();
+        }}
+        title="在右侧面板预览"
+        className="flex w-full max-w-md items-center gap-3 rounded-xl border px-3 py-2.5 text-left panel hover:bg-hover"
+      >
         <span aria-hidden className="text-[22px] leading-none">{FILE_ICONS[kind]}</span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[14px] font-medium text-ink">{block.title || block.name}</span>

@@ -1,29 +1,36 @@
 // Per-CLI ACP flavor definitions: binary resolution, subscription auth, zero-telemetry enforcement,
-// model lists, and cross-agent handoff context formatting.
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+// live account model discovery, and cross-agent handoff context formatting.
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import type { AgentRuntime, Message, ModelInfo, RuntimeInfo } from '@nopear/protocol';
 import type { WorkerConfig } from '../../config';
-import type { AcpInitializeResult } from './client';
+import { AcpClient, type AcpInitializeResult } from './client';
 
 export type CliRuntime = Exclude<AgentRuntime, 'pi'>;
 export const CLI_RUNTIMES: readonly CliRuntime[] = ['claude', 'codex', 'agy', 'grok'];
 
 export const CLAUDE_MODELS: readonly ModelInfo[] = [
-  { id: 'default', name: 'Default (Opus 5)', reasoning: true },
+  { id: 'default', name: 'Default (Opus 5.5)', reasoning: true },
+  { id: 'opus', name: 'Opus 5.5', reasoning: true },
   { id: 'claude-fable-5-2[1m]', name: 'Fable 5.2', reasoning: true },
-  { id: 'claude-fable-5-1[1m]', name: 'Fable 5.1', reasoning: true },
-  { id: 'opus', name: 'Opus 5', reasoning: true },
-  { id: 'sonnet', name: 'Sonnet 5', reasoning: true },
-  { id: 'haiku', name: 'Haiku 4.5', reasoning: true },
+  { id: 'sonnet', name: 'Sonnet 5.5', reasoning: true },
+  { id: 'haiku', name: 'Haiku 5.5', reasoning: true },
 ];
 
 export const CODEX_MODELS: readonly ModelInfo[] = [
-  { id: 'gpt-6-astra', name: 'GPT-6 Astra', reasoning: true },
-  { id: 'gpt-6-luna', name: 'GPT-6 Luna', reasoning: true },
-  { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna', reasoning: true },
+  { id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra', reasoning: true },
+  { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', reasoning: true },
+  { id: 'gpt-6.2-astra', name: 'GPT-6.2-Astra', reasoning: true },
+  { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', reasoning: true },
+  { id: 'gpt-6.1-sol', name: 'GPT-6.1-Sol', reasoning: true },
+  { id: 'gpt-6-astra', name: 'GPT-6-Astra', reasoning: true },
+  { id: 'gpt-6-sol', name: 'GPT-6-Sol', reasoning: true },
+  { id: 'gpt-6-luna', name: 'GPT-6-Luna', reasoning: true },
+  { id: 'gpt-5.6-luna', name: 'GPT-5.6-Luna', reasoning: true },
 ];
 
 export const AGY_MODELS: readonly ModelInfo[] = [
@@ -41,11 +48,39 @@ export const GROK_MODELS: readonly ModelInfo[] = [
   { id: 'default', name: 'Grok Default', reasoning: true },
 ];
 
-/** Runtime-discovered model lists from live ACP `session/new` responses (overrides static fallbacks). */
+/** Runtime-discovered model lists from live account queries / ACP `session/new` responses. */
 const discoveredModels = new Map<CliRuntime, ModelInfo[]>();
+const discoveredListeners = new Set<(runtime: CliRuntime, models: ModelInfo[]) => void>();
+
+export function onDiscoveredModelsChange(
+  listener: (runtime: CliRuntime, models: ModelInfo[]) => void,
+): () => void {
+  discoveredListeners.add(listener);
+  return () => {
+    discoveredListeners.delete(listener);
+  };
+}
+
+function sameModelList(a: readonly ModelInfo[] | undefined, b: readonly ModelInfo[]): boolean {
+  if (!a || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.id !== b[i]!.id || a[i]!.name !== b[i]!.name) return false;
+  }
+  return true;
+}
 
 export function recordDiscoveredModels(runtime: CliRuntime, models: ModelInfo[]): void {
-  if (models.length > 0) discoveredModels.set(runtime, models);
+  if (models.length === 0) return;
+  const prev = discoveredModels.get(runtime);
+  if (sameModelList(prev, models)) return;
+  discoveredModels.set(runtime, models);
+  for (const cb of discoveredListeners) {
+    try {
+      cb(runtime, models);
+    } catch {
+      // Ignore listener errors
+    }
+  }
 }
 
 function parseModelList(raw: string | undefined, fallback: readonly ModelInfo[]): ModelInfo[] {
@@ -114,15 +149,118 @@ export function detectCliRuntimes(cfg: WorkerConfig): RuntimeInfo[] {
 
 export function defaultModelForCli(runtime: CliRuntime, cfg?: WorkerConfig): string {
   switch (runtime) {
-    case 'claude': return parseModelList(cfg?.claudeModels, CLAUDE_MODELS)[0]!.id;
-    case 'codex': return parseModelList(cfg?.codexModels, CODEX_MODELS)[0]!.id;
-    case 'agy': return parseModelList(cfg?.agyModels, AGY_MODELS)[0]!.id;
-    case 'grok': return parseModelList(cfg?.grokModels, GROK_MODELS)[0]!.id;
+    case 'claude': return parseModelList(cfg?.claudeModels, discoveredModels.get('claude') ?? CLAUDE_MODELS)[0]!.id;
+    case 'codex': return parseModelList(cfg?.codexModels, discoveredModels.get('codex') ?? CODEX_MODELS)[0]!.id;
+    case 'agy': return parseModelList(cfg?.agyModels, discoveredModels.get('agy') ?? AGY_MODELS)[0]!.id;
+    case 'grok': return parseModelList(cfg?.grokModels, discoveredModels.get('grok') ?? GROK_MODELS)[0]!.id;
   }
 }
 
 export function isCliRuntime(rt: AgentRuntime | undefined): rt is CliRuntime {
   return rt !== undefined && rt !== 'pi' && (CLI_RUNTIMES as readonly string[]).includes(rt);
+}
+
+let claudeOAuthCache: { bin: string; at: number; isFirstPartyOAuth: boolean } | null = null;
+
+/**
+ * Checks whether `claude` CLI has a first-party `claude.ai` OAuth subscription logged in.
+ * Cached for 5 minutes so session launches stay instantaneous.
+ */
+export function hasClaudeFirstPartyOAuth(claudeBin: string): boolean {
+  const now = Date.now();
+  if (claudeOAuthCache && claudeOAuthCache.bin === claudeBin && now - claudeOAuthCache.at < 300_000) {
+    return claudeOAuthCache.isFirstPartyOAuth;
+  }
+  let isFirstPartyOAuth = false;
+  try {
+    const cleanEnv: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (!k.startsWith('ANTHROPIC_') && !k.startsWith('CLAUDECODE')) cleanEnv[k] = v;
+    }
+    const raw = execFileSync(claudeBin, ['auth', 'status'], {
+      env: cleanEnv,
+      timeout: 3500,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const firstBrace = raw.indexOf('{');
+    const lastBrace = raw.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      const parsed = JSON.parse(raw.slice(firstBrace, lastBrace + 1)) as {
+        loggedIn?: boolean;
+        authMethod?: string;
+      };
+      isFirstPartyOAuth = Boolean(parsed.loggedIn && parsed.authMethod === 'oauth_token');
+    }
+  } catch {
+    isFirstPartyOAuth = false;
+  }
+  claudeOAuthCache = { bin: claudeBin, at: now, isFirstPartyOAuth };
+  return isFirstPartyOAuth;
+}
+
+/**
+ * If `~/.claude/settings.json` contains residual `env.ANTHROPIC_*` reverse-proxy keys while the user
+ * is logged into a first-party `claude.ai` OAuth subscription, creates a non-destructive wrapper in
+ * `~/.nopear/bin/claude-sub.sh` that loads all user plugins/hooks/permissions from a sanitized copy
+ * (`~/.nopear/claude-sub-settings.json`) without letting `env.ANTHROPIC_*` hijack subscription auth & models.
+ */
+function prepareClaudeSubOverride(
+  homeDir: string,
+  realClaudeBin: string,
+): { wrapperBin: string; suppressUserSource: boolean; sanitizedPath?: string } {
+  const userSettingsPath = join(homedir(), '.claude', 'settings.json');
+  if (!existsSync(userSettingsPath)) return { wrapperBin: realClaudeBin, suppressUserSource: false };
+
+  let rawJson: Record<string, unknown>;
+  try {
+    rawJson = JSON.parse(readFileSync(userSettingsPath, 'utf8')) as Record<string, unknown>;
+  } catch {
+    return { wrapperBin: realClaudeBin, suppressUserSource: false };
+  }
+
+  const envObj =
+    rawJson.env && typeof rawJson.env === 'object' && !Array.isArray(rawJson.env)
+      ? (rawJson.env as Record<string, unknown>)
+      : null;
+  const hasAnthropicOverride =
+    envObj !== null &&
+    Object.keys(envObj).some(
+      (k) => k.startsWith('ANTHROPIC_') && typeof envObj[k] === 'string' && String(envObj[k]).trim() !== '',
+    );
+  if (!hasAnthropicOverride) return { wrapperBin: realClaudeBin, suppressUserSource: false };
+  if (!hasClaudeFirstPartyOAuth(realClaudeBin)) return { wrapperBin: realClaudeBin, suppressUserSource: false };
+
+  const sanitized: Record<string, unknown> = { ...rawJson };
+  if (envObj) {
+    const nextEnv: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(envObj)) {
+      if (!k.startsWith('ANTHROPIC_')) nextEnv[k] = v;
+    }
+    if (Object.keys(nextEnv).length > 0) sanitized.env = nextEnv;
+    else delete sanitized.env;
+  }
+  if (envObj && ('ANTHROPIC_BASE_URL' in envObj || 'ANTHROPIC_MODEL' in envObj)) {
+    delete sanitized.model;
+  }
+
+  mkdirSync(homeDir, { recursive: true });
+  const sanitizedPath = join(homeDir, 'claude-sub-settings.json');
+  writeFileSync(sanitizedPath, JSON.stringify(sanitized, null, 2), 'utf8');
+
+  const binDir = join(homeDir, 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const wrapperPath = join(binDir, 'claude-sub.sh');
+  const escBin = realClaudeBin.replace(/'/g, `'\\''`);
+  const escSettings = sanitizedPath.replace(/'/g, `'\\''`);
+  const script = [
+    '#!/bin/sh',
+    `exec '${escBin}' --settings '${escSettings}' "$@"`,
+    '',
+  ].join('\n');
+  writeFileSync(wrapperPath, script, 'utf8');
+  chmodSync(wrapperPath, 0o755);
+  return { wrapperBin: wrapperPath, suppressUserSource: true, sanitizedPath };
 }
 
 /**
@@ -167,13 +305,18 @@ export function buildAcpLaunchSpec(
     const claudeBin = resolveCliBin(cfg.claudeBin ?? 'claude');
     if (!adapter) throw new Error('claude-agent-acp adapter not found');
     if (!claudeBin) throw new Error(`claude binary not found (${cfg.claudeBin ?? 'claude'})`);
+    const subOverride = isolate
+      ? { wrapperBin: claudeBin, suppressUserSource: true }
+      : prepareClaudeSubOverride(cfg.home, claudeBin);
     return {
       command: adapter,
       args: [],
       env: {
-        CLAUDE_CODE_EXECUTABLE: claudeBin,
-        // Subscription login only: ensure ambient API key does not hijack auth
+        CLAUDE_CODE_EXECUTABLE: subOverride.wrapperBin,
+        // Subscription login only: ensure ambient API keys / base URLs do not hijack auth
         ANTHROPIC_API_KEY: undefined,
+        ANTHROPIC_AUTH_TOKEN: undefined,
+        ANTHROPIC_BASE_URL: undefined,
         // Strip host Claude session markers so nested sessions stay clean
         CLAUDECODE: undefined,
         CLAUDE_CODE_SESSION_ID: undefined,
@@ -186,7 +329,9 @@ export function buildAcpLaunchSpec(
       },
       sessionMeta: () => {
         const ccOpts: Record<string, unknown> = {};
-        if (isolate) ccOpts.settingSources = ['project', 'local'];
+        if (isolate || subOverride.suppressUserSource) {
+          ccOpts.settingSources = ['project', 'local'];
+        }
         if (opts.systemPromptAppend) {
           ccOpts.systemPrompt = { type: 'preset', preset: 'claude_code', append: opts.systemPromptAppend };
         }
@@ -260,6 +405,180 @@ export function buildAcpLaunchSpec(
     },
     steerMode: 'queue',
   };
+}
+
+async function probeCodexAppServerModels(codexBin: string): Promise<ModelInfo[]> {
+  return new Promise<ModelInfo[]>((resolve) => {
+    let settled = false;
+    const finish = (models: ModelInfo[]) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        child.kill();
+      } catch {
+        // Ignore
+      }
+      resolve(models);
+    };
+
+    const child = spawn(
+      codexBin,
+      ['-c', 'analytics.enabled=false', '-c', 'feedback.enabled=false', '-c', 'model_provider=openai', 'app-server'],
+      { stdio: ['pipe', 'pipe', 'ignore'] },
+    );
+    const timer = setTimeout(() => finish([]), 8_000);
+    timer.unref?.();
+
+    child.on('error', () => finish([]));
+    child.on('exit', () => finish([]));
+
+    const rl = createInterface({ input: child.stdout! });
+    rl.on('line', (line) => {
+      if (!line.trim()) return;
+      try {
+        const obj = JSON.parse(line) as {
+          id?: number;
+          result?: { data?: Array<{ id?: string; displayName?: string; hidden?: boolean }> };
+        };
+        if (obj.id === 2 && Array.isArray(obj.result?.data)) {
+          const list: ModelInfo[] = obj.result.data
+            .filter((m) => m.id && !m.hidden)
+            .map((m) => ({
+              id: m.id!,
+              name: m.displayName || m.id!,
+              reasoning: true,
+            }));
+          finish(list);
+        }
+      } catch {
+        // Ignore malformed lines
+      }
+    });
+
+    try {
+      child.stdin?.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { clientInfo: { name: 'nopear', version: '3.2.0' } } })}\n` +
+          `${JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} })}\n` +
+          `${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'model/list', params: {} })}\n`,
+      );
+    } catch {
+      finish([]);
+    }
+  });
+}
+
+async function probeAcpRuntimeModels(runtime: 'claude' | 'codex' | 'agy', cfg: WorkerConfig): Promise<ModelInfo[]> {
+  let client: AcpClient | null = null;
+  const timer = setTimeout(() => {
+    client?.close();
+  }, 12_000);
+  timer.unref?.();
+  try {
+    const probeCwd = tmpdir();
+    const spec = buildAcpLaunchSpec(runtime, cfg, {});
+    client = new AcpClient({
+      command: spec.command,
+      args: spec.args,
+      cwd: probeCwd,
+      env: spec.env,
+    });
+    const init = await client.initialize();
+    const s = await client.newSession({
+      cwd: probeCwd,
+      mcpServers: [],
+      _meta: spec.sessionMeta?.(init),
+    });
+    const modelOpt = s.configOptions?.find((c) => c.id === 'model');
+    if (modelOpt?.options?.length) {
+      const opusName = modelOpt.options.find((o) => o.value === 'opus')?.name;
+      return modelOpt.options.map((o) => {
+        let display = o.name || o.value;
+        if (runtime === 'claude' && o.value === 'default' && /recommended/i.test(display) && opusName) {
+          display = `Default (${opusName})`;
+        }
+        return { id: o.value, name: display, reasoning: true };
+      });
+    }
+    if (s.models?.availableModels?.length) {
+      return s.models.availableModels.map((m) => ({
+        id: m.modelId,
+        name: m.name || m.modelId,
+        reasoning: true,
+      }));
+    }
+    return [];
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+    client?.close();
+  }
+}
+
+let modelSyncInflight: Promise<void> | null = null;
+let lastModelSyncAt = 0;
+
+/**
+ * Probes installed CLI runtimes (`codex`, `claude`, `agy`) against the user's logged-in accounts
+ * to populate live model lists (`discoveredModels`) and notify connected clients.
+ */
+export async function syncCliAccountModels(
+  cfg: WorkerConfig,
+  opts: { force?: boolean } = {},
+): Promise<void> {
+  const now = Date.now();
+  if (!opts.force && lastModelSyncAt > 0 && now - lastModelSyncAt < 120_000) {
+    return;
+  }
+  if (modelSyncInflight) return modelSyncInflight;
+
+  modelSyncInflight = (async () => {
+    const codexBin = resolveCliBin(cfg.codexBin ?? 'codex');
+    const codexAdapter = resolveAdapterBin('codex-acp');
+    const claudeBin = resolveCliBin(cfg.claudeBin ?? 'claude');
+    const claudeAdapter = resolveAdapterBin('claude-agent-acp');
+    const agyBin = resolveCliBin(cfg.agyBin ?? 'agy');
+
+    const tasks: Promise<void>[] = [];
+
+    if (!cfg.codexModels?.trim() && codexBin && codexAdapter) {
+      tasks.push(
+        (async () => {
+          let models = await probeCodexAppServerModels(codexBin);
+          if (models.length === 0) {
+            models = await probeAcpRuntimeModels('codex', cfg);
+          }
+          if (models.length > 0) recordDiscoveredModels('codex', models);
+        })(),
+      );
+    }
+
+    if (!cfg.claudeModels?.trim() && claudeBin && claudeAdapter) {
+      tasks.push(
+        (async () => {
+          const models = await probeAcpRuntimeModels('claude', cfg);
+          if (models.length > 0) recordDiscoveredModels('claude', models);
+        })(),
+      );
+    }
+
+    if (!cfg.agyModels?.trim() && agyBin) {
+      tasks.push(
+        (async () => {
+          const models = await probeAcpRuntimeModels('agy', cfg);
+          if (models.length > 0) recordDiscoveredModels('agy', models);
+        })(),
+      );
+    }
+
+    await Promise.allSettled(tasks);
+    lastModelSyncAt = Date.now();
+  })().finally(() => {
+    modelSyncInflight = null;
+  });
+
+  return modelSyncInflight;
 }
 
 /**

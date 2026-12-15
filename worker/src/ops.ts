@@ -10,17 +10,21 @@ import type { BlobStore } from './agent/blobs';
 import { listDir, listDirs, readFileForDownload } from './files';
 import { readMemory, writeMemory } from './memory';
 import { getWorkerUsage } from './agent/usage';
+import { syncCliAccountModels } from './agent/acp/flavors';
+import { defaultSenseVoiceService } from './asr/sensevoice';
+import type { ClientBrowserRelay } from './client-browser-relay';
 
 export interface OpsDeps {
   config: WorkerConfig;
   host: SessionHost;
   blobs: BlobStore;
+  clientBrowser?: ClientBrowserRelay;
 }
 
 const MACHINE_KINDS = new Set<Session['kind']>(['chat']);
 
 export function createOps(deps: OpsDeps): { ops: OpHandlers; watches: WatchHandlers } {
-  const { config, host, blobs } = deps;
+  const { config, host, blobs, clientBrowser } = deps;
 
   const ops: OpHandlers = {
     'worker.info': async () => host.workerInfo(),
@@ -68,18 +72,45 @@ export function createOps(deps: OpsDeps): { ops: OpHandlers; watches: WatchHandl
     'models.getProviders': async () => host.getProviders(),
     'models.putProviders': async (a) => host.putProviders(a),
     'models.probeChannel': async (a) => host.probeChannel(a),
-    'usage.get': async (a) => getWorkerUsage(config.defaultCwd, a?.refresh === true),
+    'usage.get': async (a) => {
+      if (a?.refresh === true) {
+        void syncCliAccountModels(config, { force: true }).catch(() => {});
+      }
+      return getWorkerUsage(config.defaultCwd, a?.refresh === true, config);
+    },
+    'asr.status': async () => defaultSenseVoiceService.getStatus(),
+    'asr.prepare': async () => defaultSenseVoiceService.prepare(),
+    'asr.clear': async () => defaultSenseVoiceService.clear(),
+    'asr.transcribe': async (a) => {
+      if (!a || typeof a.wavBase64 !== 'string' || !a.wavBase64) {
+        throw new OpError('bad_request', 'wavBase64 is required');
+      }
+      try {
+        return await defaultSenseVoiceService.transcribe(a.wavBase64, a.language);
+      } catch (err) {
+        throw new OpError('bad_request', err instanceof Error ? err.message : String(err));
+      }
+    },
+    'browser.clientResult': async (a) => {
+      if (!a || typeof a.reqId !== 'string' || !a.reqId || !a.result || typeof a.result !== 'object') {
+        throw new OpError('bad_request', 'reqId and result are required');
+      }
+      const ok = clientBrowser ? clientBrowser.resolveResult(a.reqId, a.result) : false;
+      return { ok };
+    },
   };
 
   const watches: WatchHandlers = {
     'session.watch': async (a, emit, signal) => host.watch(a.sessionId, a.cursor, emit, signal),
 
-    'machine.watch': async (_a, emit, signal) => {
+    'machine.watch': async (a, emit, signal) => {
       if (signal.aborted) return;
       // Subscribe first and buffer until the snapshot is out, so no change between the snapshot read and
       // the subscription is lost (later events are idempotent upserts on the client).
       let buffer: MachineEvent[] | null = [];
       const send = (e: MachineEvent) => { if (buffer) buffer.push(e); else emit(e); };
+      const detachBrowserClient =
+        a?.clientBrowser === true && clientBrowser ? clientBrowser.attachClient(send, signal) : null;
       const offHost = host.onSessionChange((s, removed) => {
         if (!MACHINE_KINDS.has(s.kind)) return;
         send(removed ? { type: 'session.removed', sessionId: s.id } : { type: 'session.updated', session: s });
@@ -102,6 +133,7 @@ export function createOps(deps: OpsDeps): { ops: OpHandlers; watches: WatchHandl
           signal.addEventListener('abort', () => resolve(), { once: true });
         });
       } finally {
+        detachBrowserClient?.();
         offWorkerInfo();
         offHost();
       }

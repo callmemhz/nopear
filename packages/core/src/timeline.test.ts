@@ -145,4 +145,44 @@ describe('timeline', () => {
     s = apply(s, { type: 'snapshot', cursor: c(), session: sess(), messages: [msg('u0', { role: 'user' }), msg('u1', { role: 'user' })], hasMore: false, prompts: [], tasks: [] } as unknown as SessionEvent);
     expect(s.queue).toEqual([]);
   });
+
+  it('preserves in-flight sending and unpersisted sent/queued messages across a worker-restart snapshot so user text is never lost', () => {
+    const q = (id: string, text: string): QueueItem => ({ id, text, delivery: 'followUp', attachments: 0, createdAt: '' });
+    let s = apply(emptyTimeline(), {
+      type: 'snapshot',
+      cursor: c(),
+      session: sess({ status: 'running' }),
+      messages: [msg('u0', { role: 'user' })],
+      hasMore: false,
+      prompts: [],
+      tasks: [],
+      queue: [],
+    });
+
+    // k_queued was accepted into worker's RAM queue; k_sending is still mid-RPC (`sending`)
+    s = addOptimistic(s, { clientMsgId: 'k_queued', text: '很长的一段排队消息', ts: 't1' });
+    s = markSent(s, 'k_queued');
+    s = apply(s, { type: 'queue', cursor: c(), items: [q('k_queued', '很长的一段排队消息')] });
+    s = addOptimistic(s, { clientMsgId: 'k_sending', text: '正在发送中的长消息', ts: 't2' });
+
+    // Worker restarts -> fresh snapshot arrives with empty queue and neither message persisted in e.messages!
+    s = apply(s, {
+      type: 'snapshot',
+      cursor: 'new_epoch.1',
+      session: sess({ status: 'idle' }),
+      messages: [msg('u0', { role: 'user' })],
+      hasMore: false,
+      prompts: [],
+      tasks: [],
+      queue: [],
+    });
+
+    // Neither message was lost! `k_queued` surfaces as failed (retryable/re-editable), `k_sending` remains sending
+    const bubbles = selectMessages(s);
+    expect(bubbles.map((v) => v.message.id)).toEqual(['u0', 'local:k_queued', 'local:k_sending']);
+    expect(s.pending.k_queued?.status).toBe('failed');
+    expect(s.pending.k_queued?.text).toBe('很长的一段排队消息');
+    expect(s.pending.k_sending?.status).toBe('sending');
+    expect(s.pending.k_sending?.text).toBe('正在发送中的长消息');
+  });
 });

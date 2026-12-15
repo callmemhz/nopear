@@ -27,7 +27,15 @@ export type DesktopMenuCommand =
   | { type: 'preset'; preset: 'single' | 'twoColumns' | 'twoRows' | 'grid2x2' }
   | { type: 'navigate'; path: string }
   | { type: 'open-session'; workerId: string; sessionId: string; split?: 'horizontal' | 'vertical' }
-  | { type: 'open-browser'; url?: string; split?: 'horizontal' | 'vertical' }
+  | {
+      type: 'open-browser';
+      url?: string;
+      split?: 'horizontal' | 'vertical';
+      newTab?: boolean;
+      preserveFocus?: boolean;
+    }
+  | { type: 'select-browser-tab-index'; index: number }
+  | { type: 'open-simulator'; udid?: string; split?: 'horizontal' | 'vertical' }
   | { type: 'deep-link'; parsed: unknown };
 
 const bootstrapSeed = ipcRenderer.sendSync('nopear:bootstrap-seed');
@@ -64,6 +72,58 @@ const desktopBridge = {
     },
     getConsoleLogs(webContentsId?: number): Promise<Array<{ level: string; message: string; source?: string; line?: number; ts: string }>> {
       return ipcRenderer.invoke('nopear:browser:logs', webContentsId);
+    },
+    act(action: Record<string, unknown>): Promise<Record<string, unknown>> {
+      return ipcRenderer.invoke('nopear:browser:act', action);
+    },
+  },
+
+  simulator: {
+    listDevices() {
+      return ipcRenderer.invoke('nopear:sim:list');
+    },
+    bootDevice(udid: string): Promise<void> {
+      return ipcRenderer.invoke('nopear:sim:boot', udid);
+    },
+    shutdownDevice(udid: string): Promise<void> {
+      return ipcRenderer.invoke('nopear:sim:shutdown', udid);
+    },
+    captureFrame(udid?: string) {
+      return ipcRenderer.invoke('nopear:sim:frame', udid);
+    },
+    openUrl(udid: string | undefined, url: string): Promise<void> {
+      return ipcRenderer.invoke('nopear:sim:open-url', udid, url);
+    },
+    setAppearance(udid: string | undefined, appearance: 'light' | 'dark'): Promise<void> {
+      return ipcRenderer.invoke('nopear:sim:appearance', udid, appearance);
+    },
+    revealNativeApp(udid?: string): Promise<void> {
+      return ipcRenderer.invoke('nopear:sim:reveal', udid);
+    },
+  },
+
+  asr: {
+    getStatus() {
+      return ipcRenderer.invoke('nopear:asr:status');
+    },
+    prepare() {
+      return ipcRenderer.invoke('nopear:asr:prepare');
+    },
+    clear() {
+      return ipcRenderer.invoke('nopear:asr:clear');
+    },
+    requestMicrophoneAccess(): Promise<boolean> {
+      return ipcRenderer.invoke('nopear:asr:request-mic');
+    },
+    transcribe(wavBase64: string, language?: string) {
+      return ipcRenderer.invoke('nopear:asr:transcribe', wavBase64, language);
+    },
+    onStatusChange(cb: (status: unknown) => void): () => void {
+      const handler = (_ev: unknown, status: unknown) => cb(status);
+      ipcRenderer.on('nopear:asr:changed', handler);
+      return () => {
+        ipcRenderer.removeListener('nopear:asr:changed', handler);
+      };
     },
   },
 

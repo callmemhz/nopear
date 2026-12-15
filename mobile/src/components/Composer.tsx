@@ -1,7 +1,7 @@
 // Chat composer: rounded card at the bottom with an optional compact top strip (`🟢 执行机器 · 项目标签 · 工作目录`),
 // an auto-growing input, and a horizontally scrollable bottom toolbar (`＋` attachments + `引擎 · 模型 · 思考 · 权限` + send/stop).
 // While running, tapping send queues the message (followUp); long-pressing it sends as 插队 (steer).
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -17,9 +17,15 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { parseBtw, type Attachment } from '@nopear/protocol';
+import { mergeTranscribedText } from '@nopear/core';
 import { exceedsTotal, pickImageAttachments } from '../compress';
 import { COLUMN_MAX, Dot, usePalette } from '../theme';
 import { Icon, type IconName } from './Icon';
+import {
+  VoiceInputButton,
+  type MobileVoiceInputHandle,
+  type MobileVoicePhase,
+} from './VoiceInputButton';
 
 export interface ComposerChip {
   label: string;
@@ -146,6 +152,12 @@ export function Composer(props: {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [picking, setPicking] = useState(false);
   const [keyboardShown, setKeyboardShown] = useState(false);
+  const [voicePhase, setVoicePhase] = useState<MobileVoicePhase>('idle');
+  const voiceRef = useRef<MobileVoiceInputHandle>(null);
+  const inputRef = useRef<TextInput>(null);
+  const selectionRef = useRef<{ start: number; end: number } | null>(null);
+  const latestValueRef = useRef(props.value);
+  latestValueRef.current = props.value;
 
   useEffect(() => {
     const show = Keyboard.addListener(
@@ -162,7 +174,13 @@ export function Composer(props: {
     };
   }, []);
 
-  const canSend = !props.disabled && !props.busy && (props.value.trim().length > 0 || attachments.length > 0);
+  const isVoiceRecording = voicePhase === 'recording';
+  const isVoiceTranscribing = voicePhase === 'transcribing';
+  const canSend =
+    !props.disabled &&
+    !props.busy &&
+    !isVoiceTranscribing &&
+    (isVoiceRecording || props.value.trim().length > 0 || attachments.length > 0);
   const chipList: ComposerChip[] =
     props.chips ??
     [props.runtime, props.model, props.thinking, props.approval].filter(
@@ -183,9 +201,10 @@ export function Composer(props: {
     }
   };
 
-  const send = async (steer = false) => {
-    if (!canSend) return;
-    const text = props.value.trim();
+  const sendWithText = async (rawText: string, steer = false) => {
+    if (props.disabled || props.busy) return;
+    const text = rawText.trim();
+    if (!text && attachments.length === 0) return;
     const btw = props.onBtw ? parseBtw(text) : null;
     if (btw !== null) {
       if (btw) {
@@ -208,7 +227,16 @@ export function Composer(props: {
     }
   };
 
-  const stop = props.running && !canSend;
+  const send = async (steer = false) => {
+    if (!canSend) return;
+    if (isVoiceRecording && voiceRef.current) {
+      await voiceRef.current.finishAndSend(steer);
+      return;
+    }
+    await sendWithText(props.value, steer);
+  };
+
+  const stop = props.running && !canSend && !isVoiceTranscribing;
   return (
     <View
       style={{
@@ -311,8 +339,12 @@ export function Composer(props: {
         ) : null}
 
         <TextInput
+          ref={inputRef}
           value={props.value}
           onChangeText={props.onChange}
+          onSelectionChange={(e) => {
+            selectionRef.current = e.nativeEvent.selection;
+          }}
           placeholder={props.placeholder ?? '给 AI 发消息'}
           placeholderTextColor={c.faint}
           multiline
@@ -355,6 +387,27 @@ export function Composer(props: {
             )}
           </Pressable>
 
+          <VoiceInputButton
+            ref={voiceRef}
+            disabled={props.disabled || props.busy}
+            onPhaseChange={setVoicePhase}
+            onTranscript={(spoken) => {
+              const cur = latestValueRef.current;
+              const sel = selectionRef.current;
+              const merged = mergeTranscribedText(cur, spoken, sel?.start, sel?.end);
+              props.onChange(merged.text);
+              selectionRef.current = { start: merged.cursor, end: merged.cursor };
+              inputRef.current?.focus();
+            }}
+            onSendTranscript={(spoken, steer) => {
+              const cur = latestValueRef.current;
+              const sel = selectionRef.current;
+              const merged = mergeTranscribedText(cur, spoken, sel?.start, sel?.end);
+              selectionRef.current = null;
+              return sendWithText(merged.text, Boolean(steer));
+            }}
+          />
+
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -396,12 +449,12 @@ export function Composer(props: {
                 width: 33,
                 height: 33,
                 borderRadius: 16.5,
-                backgroundColor: canSend || props.busy ? c.tint : c.elevated,
+                backgroundColor: canSend || props.busy || isVoiceTranscribing ? c.tint : c.elevated,
                 alignItems: 'center',
                 justifyContent: 'center',
               }}
             >
-              {props.busy ? (
+              {props.busy || isVoiceTranscribing ? (
                 <ActivityIndicator size="small" color="#fff" />
               ) : (
                 <Icon name="arrowUp" size={17} color={canSend ? '#fff' : c.faint} strokeWidth={2.25} />

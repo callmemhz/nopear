@@ -1,6 +1,8 @@
 // Desktop Electron integration bridge (`window.nopearDesktop`).
 // Safely degrades to no-op in regular Web browser and Vitest jsdom tests.
 
+import type { AsrModelStatus, AsrTranscribeResult } from '@nopear/protocol';
+
 export type SplitDirection = 'horizontal' | 'vertical';
 export type WorkbenchPreset = 'single' | 'twoColumns' | 'twoRows' | 'grid2x2';
 
@@ -34,6 +36,21 @@ export type DesktopDeepLink =
   | { kind: 'claim'; workerId: string; token: string }
   | { kind: 'session'; workerId: string; sessionId: string };
 
+export interface SimulatorDeviceInfo {
+  udid: string;
+  name: string;
+  runtime: string;
+  state: 'Booted' | 'Shutdown' | string;
+  isAvailable: boolean;
+}
+
+export interface SimulatorFrameSnapshot {
+  dataUrl: string;
+  udid: string;
+  deviceName: string;
+  ts: string;
+}
+
 export type DesktopMenuCommand =
   | { type: 'new-session'; inNewSplit?: boolean }
   | { type: 'new-tab' }
@@ -49,7 +66,15 @@ export type DesktopMenuCommand =
   | { type: 'preset'; preset: WorkbenchPreset }
   | { type: 'navigate'; path: string }
   | { type: 'open-session'; workerId: string; sessionId: string; split?: SplitDirection }
-  | { type: 'open-browser'; url?: string; split?: SplitDirection }
+  | {
+      type: 'open-browser';
+      url?: string;
+      split?: SplitDirection;
+      newTab?: boolean;
+      preserveFocus?: boolean;
+    }
+  | { type: 'select-browser-tab-index'; index: number }
+  | { type: 'open-simulator'; udid?: string; split?: SplitDirection }
   | { type: 'deep-link'; parsed: DesktopDeepLink };
 
 export interface NoPearDesktopBridge {
@@ -67,6 +92,24 @@ export interface NoPearDesktopBridge {
   browser?: {
     captureScreenshot(webContentsId?: number): Promise<{ dataUrl: string; title: string; url: string } | null>;
     getConsoleLogs(webContentsId?: number): Promise<Array<{ level: string; message: string; source?: string; line?: number; ts: string }>>;
+    act(action: Record<string, unknown>): Promise<Record<string, unknown>>;
+  };
+  simulator?: {
+    listDevices(): Promise<SimulatorDeviceInfo[]>;
+    bootDevice(udid: string): Promise<void>;
+    shutdownDevice(udid: string): Promise<void>;
+    captureFrame(udid?: string): Promise<SimulatorFrameSnapshot | null>;
+    openUrl(udid: string | undefined, url: string): Promise<void>;
+    setAppearance(udid: string | undefined, appearance: 'light' | 'dark'): Promise<void>;
+    revealNativeApp(udid?: string): Promise<void>;
+  };
+  asr?: {
+    getStatus(): Promise<AsrModelStatus>;
+    prepare(): Promise<AsrModelStatus>;
+    clear(): Promise<AsrModelStatus>;
+    requestMicrophoneAccess(): Promise<boolean>;
+    transcribe(wavBase64: string, language?: string): Promise<AsrTranscribeResult>;
+    onStatusChange(cb: (status: AsrModelStatus) => void): () => void;
   };
   localWorker: {
     getState(): Promise<LocalWorkerSnapshot>;

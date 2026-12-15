@@ -13,6 +13,7 @@ import {
 } from '@nopear/protocol';
 import {
   clampThinkingForRuntime,
+  pickInheritedSessionDefaults,
   pickProjectSessionDefaults,
   recentCwds,
   RUNTIME_APPROVAL_OPTIONS,
@@ -65,18 +66,31 @@ export function NewSession({
     [sessions],
   );
 
-  const [projectId, setProjectId] = useState(initial?.projectId ?? '');
+  const initialInherited = useMemo(
+    () =>
+      pickInheritedSessionDefaults({
+        prefill:
+          initial?.workerId !== undefined || initial?.projectId !== undefined
+            ? {
+                ...(initial?.workerId !== undefined ? { workerId: initial.workerId } : {}),
+                ...(initial?.projectId !== undefined ? { projectId: initial.projectId } : {}),
+              }
+            : undefined,
+        allSessions,
+        onlineWorkerIds: online.map((m) => m.workerId),
+        workerInfos: infos,
+        projects,
+      }),
+    [initial?.workerId, initial?.projectId, allSessions, online, infos, projects],
+  );
+
+  const [projectId, setProjectId] = useState(() => initial?.projectId ?? initialInherited.projectId);
   const projectPath = useCallback(
     (w: string, pid: string) => (pid && projects[pid]?.paths[w]) || '',
     [projects],
   );
 
-  const [workerId, setWorkerId] = useState(
-    () =>
-      (initial?.workerId && online.some((m) => m.workerId === initial.workerId)
-        ? initial.workerId
-        : online[0]?.workerId) ?? '',
-  );
+  const [workerId, setWorkerId] = useState(() => initialInherited.workerId);
   const info = workerId ? infos[workerId] : undefined;
 
   const [cwd, setCwd] = useState(() => projectPath(workerId, initial?.projectId ?? ''));
@@ -85,7 +99,8 @@ export function NewSession({
   const [model, setModel] = useState('');
   const [thinking, setThinking] = useState<ThinkingLevel>('medium');
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>('yolo');
-  const [text, setText] = useState('');
+  const savedNewDraft = useEngine((s) => s.drafts['__new__/mobile'] ?? '');
+  const [text, setText] = useState(() => savedNewDraft);
   const [busy, setBusy] = useState(false);
   const [settings, setSettings] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
@@ -124,6 +139,23 @@ export function NewSession({
       }
 
       if (!targetInfo) return;
+      if (!targetProject) {
+        const inherited = pickInheritedSessionDefaults({
+          prefill: targetWorker ? { workerId: targetWorker } : undefined,
+          allSessions,
+          onlineWorkerIds: online.map((m) => m.workerId),
+          workerInfos: infos,
+          projects,
+        });
+        if (inherited.hasSeed) {
+          if (inherited.cwd) setCwd(inherited.cwd);
+          setRuntime(inherited.runtime);
+          setModel(inherited.model);
+          setThinking(inherited.thinking);
+          setApprovalMode(inherited.approvalMode);
+          return;
+        }
+      }
       const runtimes = targetInfo.runtimes;
       if (runtimes && runtimes.length > 0) {
         const preferred =
@@ -147,7 +179,7 @@ export function NewSession({
         setApprovalMode('yolo');
       }
     },
-    [allSessions, projectPath],
+    [allSessions, projectPath, online, infos, projects],
   );
 
   // Apply defaults when workerInfo first arrives for the active (workerId, projectId) pair.
@@ -252,6 +284,7 @@ export function NewSession({
 
   const onText = (t: string) => {
     setText(t);
+    engine.setDraft('__new__', 'mobile', t);
     if (t) onDirty?.();
   };
 
@@ -259,6 +292,7 @@ export function NewSession({
     if (!workerId || !selectedOnline) throw new Error('没有选中在线机器');
     onDirty?.();
     setBusy(true);
+    engine.setDraft('__new__', 'mobile', t);
     try {
       const clampedThinking = clampThinkingForRuntime(runtime, thinking);
       const args: Parameters<typeof engine.createSession>[1] = {
@@ -273,6 +307,7 @@ export function NewSession({
       if (model) args.model = model;
       if (attachments.length) args.attachments = attachments;
       const s = await engine.createSession(workerId, args);
+      engine.setDraft('__new__', 'mobile', '');
       router.replace(sessionHref(workerId, s.id) as never);
     } finally {
       setBusy(false);

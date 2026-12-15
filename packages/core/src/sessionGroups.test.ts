@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { Project, RuntimeInfo, Session } from '@nopear/protocol';
+import type { Project, RuntimeInfo, Session, WorkerInfo } from '@nopear/protocol';
 import {
   buildSessionUrl, clampThinkingForRuntime, groupSessions, latestSession, loadCollapsed, matchesSearch, parseCollapsed,
-  pickProjectSessionDefaults, pickProjectTarget, saveCollapsed, serializeCollapsed, toggleCollapsed, UNGROUPED,
+  pickInheritedSessionDefaults, pickProjectSessionDefaults, pickProjectTarget, saveCollapsed, serializeCollapsed, toggleCollapsed, UNGROUPED,
 } from './sessionGroups';
 
 const T = (n: number) => `2026-10-11T00:00:${String(n).padStart(2, '0')}Z`;
@@ -223,5 +223,130 @@ describe('buildSessionUrl', () => {
         sessionId: 's/2',
       }),
     ).toBe('https://chat.example.com/s/w_1/s%2F2');
+  });
+});
+
+describe('pickInheritedSessionDefaults', () => {
+  const mkWorkerInfo = (workerId: string, defaultCwd: string): WorkerInfo => ({
+    workerId,
+    label: workerId,
+    version: '3.2.0',
+    defaultCwd,
+    defaultModel: 'pi/default',
+    defaultThinking: 'medium',
+    models: [{ id: 'pi/default', name: 'Pi Default', reasoning: true }],
+    runtimes: [
+      { id: 'pi', name: 'NoPear', available: true, defaultModel: 'pi/default', models: [{ id: 'pi/default', name: 'Pi Default', reasoning: true }] },
+      {
+        id: 'claude',
+        name: 'Claude Code',
+        available: true,
+        defaultModel: 'claude-sonnet-4-6',
+        models: [
+          { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6', reasoning: true },
+          { id: 'claude-opus-4-6', name: 'Opus 4.6', reasoning: true },
+        ],
+      },
+      {
+        id: 'agy',
+        name: 'Antigravity',
+        available: true,
+        defaultModel: 'gemini-4-flash',
+        models: [
+          { id: 'gemini-4-flash', name: 'Gemini 4 Flash', reasoning: true },
+          { id: 'gemini-4-neon', name: 'Gemini 4 Neon', reasoning: true },
+        ],
+      },
+    ],
+  });
+
+  const workerInfos = {
+    w_mac: mkWorkerInfo('w_mac', '/Users/dev'),
+    w_remote: mkWorkerInfo('w_remote', '/home/dev'),
+  };
+
+  it('inherits machine, project, cwd, runtime, model, thinking, and approvalMode from the current Group last config', () => {
+    const group1Sessions = [
+      sess('g1_s1', 10, {
+        workerId: 'w_remote',
+        projectId: 'p1',
+        cwd: '/home/dev/jam',
+        runtime: 'agy',
+        model: 'gemini-4-neon',
+        thinking: 'high',
+        approvalMode: 'autoEdits',
+      }),
+    ];
+    const allSessions = [
+      ...group1Sessions,
+      // Even though another Group has a newer session on w_mac, Group 1 inherits Group 1's own config!
+      sess('g2_s1', 25, {
+        workerId: 'w_mac',
+        projectId: 'p2',
+        cwd: '/Users/dev/nopear',
+        runtime: 'claude',
+        model: 'claude-opus-4-6',
+        thinking: 'max',
+      }),
+    ];
+
+    const res = pickInheritedSessionDefaults({
+      groupSessions: group1Sessions,
+      allSessions,
+      onlineWorkerIds: ['w_mac', 'w_remote'],
+      workerInfos,
+      projects: { p1: proj('p1', 'Jam', { w_remote: '/home/dev/jam' }), p2: proj('p2', 'NoPear', { w_mac: '/Users/dev/nopear' }) },
+    });
+
+    expect(res).toEqual({
+      workerId: 'w_remote',
+      projectId: 'p1',
+      cwd: '/home/dev/jam',
+      runtime: 'agy',
+      model: 'gemini-4-neon',
+      thinking: 'high',
+      approvalMode: 'autoEdits',
+      hasSeed: true,
+    });
+  });
+
+  it('prefers newer explicit groupSeed (e.g. picker tweaked in an unsubmitted draft in this Group) over older groupSessions', () => {
+    const group1Sessions = [
+      sess('g1_old', 5, {
+        workerId: 'w_mac',
+        cwd: '/Users/dev/old',
+        runtime: 'pi',
+        model: 'pi/default',
+        thinking: 'low',
+      }),
+    ];
+    const res = pickInheritedSessionDefaults({
+      groupSeed: {
+        workerId: 'w_remote',
+        projectId: '',
+        cwd: '/home/dev/custom-dir',
+        runtime: 'claude',
+        model: 'claude-opus-4-6',
+        thinking: 'max',
+        approvalMode: 'plan',
+        updatedAt: T(20),
+      },
+      groupSessions: group1Sessions,
+      allSessions: group1Sessions,
+      onlineWorkerIds: ['w_mac', 'w_remote'],
+      workerInfos,
+      projects: {},
+    });
+
+    expect(res).toEqual({
+      workerId: 'w_remote',
+      projectId: '',
+      cwd: '/home/dev/custom-dir',
+      runtime: 'claude',
+      model: 'claude-opus-4-6',
+      thinking: 'max',
+      approvalMode: 'plan',
+      hasSeed: true,
+    });
   });
 });

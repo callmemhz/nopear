@@ -57,10 +57,16 @@ export function useCollapsedGroups() {
   return { collapsed, toggle };
 }
 
+const STATUS_BAR: Record<Exclude<SessionActivity, 'idle'>, string> = {
+  running: 'bg-emerald-500 animate-pulse',
+  background: 'bg-sky-500 animate-[pulse_3s_cubic-bezier(0.4,0,0.6,1)_infinite]',
+  error: 'bg-red-500',
+};
+
 const actionBtn = 'grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-active hover:text-ink';
 
-function Row({ s, density, unread, isChild = false, crossMachine = false, projectName, onSelect }: {
-  s: Session; density: SessionDensity; unread?: UnreadEntry; isChild?: boolean; crossMachine?: boolean; projectName?: string; onSelect?: () => void;
+function Row({ s, density, showAgentBadge = false, unread, isChild = false, crossMachine = false, projectName, onSelect }: {
+  s: Session; density: SessionDensity; showAgentBadge?: boolean; unread?: UnreadEntry; isChild?: boolean; crossMachine?: boolean; projectName?: string; onSelect?: () => void;
 }) {
   const desktop = isDesktopApp();
   const params = useParams({ strict: false }) as { sessionId?: string; workerId?: string };
@@ -167,6 +173,15 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, projec
     : baseTip;
   const previewText = s.preview?.replace(/\s+/g, ' ').trim();
   const detailed = density === 'detailed';
+  const activity = sessionActivity({ status: s.status, taskCount: s.taskCount });
+  const barTone =
+    activity !== 'idle'
+      ? STATUS_BAR[activity]
+      : active
+        ? 'bg-accent'
+        : openInOtherPane
+          ? 'bg-accent/45'
+          : '';
   return (
     <>
     <Link
@@ -205,14 +220,22 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, projec
       aria-current={active ? 'page' : undefined}
       data-unread={unread ? unread.kind : undefined}
       data-density={density}
-      className={`group/row relative flex flex-col justify-center rounded-lg px-2 text-[14px] md:text-[13.5px] transition-colors ${
+      className={`group/row relative flex flex-col justify-center rounded-lg pl-2.5 pr-1.5 text-[14px] md:text-[13.5px] transition-colors ${
         detailed ? 'py-1.5' : 'h-10 md:h-8'
-      } ${active ? 'bg-active font-medium text-ink before:absolute before:inset-y-1.5 before:left-0 before:w-[2.5px] before:rounded-full before:bg-accent' : openInOtherPane ? 'bg-accent-soft/40 text-ink hover:bg-hover' : unread ? 'text-ink hover:bg-hover' : 'text-ink/85 hover:bg-hover'}`}
+      } ${active ? 'bg-active font-medium text-ink' : openInOtherPane ? 'bg-accent-soft/40 text-ink hover:bg-hover' : unread ? 'text-ink hover:bg-hover' : 'text-ink/85 hover:bg-hover'}`}
     >
-      <div className="flex w-full items-center gap-2">
+      {barTone && (
+        <span
+          data-testid="session-status-bar"
+          data-activity={activity}
+          aria-label={SESSION_ACTIVITY_LABEL[activity]}
+          title={SESSION_ACTIVITY_LABEL[activity]}
+          className={`absolute inset-y-1.5 left-0 w-[2.5px] rounded-full ${barTone}`}
+        />
+      )}
+      <div className="flex w-full items-center gap-1.5">
         {isChild && <span className="shrink-0 text-[11px] text-faint" aria-hidden="true">↳</span>}
-        <StatusDot status={s.status} taskCount={s.taskCount} />
-        {s.runtime && s.runtime !== 'pi' && (
+        {showAgentBadge && s.runtime && s.runtime !== 'pi' && (
           <span className="shrink-0 rounded bg-active px-1 py-0.5 text-[10px] font-medium uppercase text-subtle" title={`引擎: ${s.runtime}`}>
             {s.runtime === 'claude' ? 'CC' : s.runtime === 'codex' ? 'CX' : s.runtime === 'agy' ? 'AGY' : 'GK'}
           </span>
@@ -279,7 +302,7 @@ function Row({ s, density, unread, isChild = false, crossMachine = false, projec
         </span>
       </div>
       {detailed && (
-        <div data-testid="session-detail-line" className="mt-0.5 flex items-center gap-1 pl-4 text-[11.5px] text-faint">
+        <div data-testid="session-detail-line" className={`mt-0.5 flex items-center gap-1 text-[11.5px] text-faint ${isChild ? 'pl-3.5' : ''}`}>
           {projectName && (
             <>
               <span className="shrink-0 font-medium text-subtle" title="项目">{projectName}</span>
@@ -523,8 +546,8 @@ function SectionHeader({ name, count, unreadCount = 0, collapsed, archived = fal
 }
 
 /** Sidebar sessions: either grouped by project (default) or flat chronological order (`sortMode="time"`). */
-export function SessionList({ filter, project = '', query = '', density = 'compact', sortMode = 'project', onNewInProject, onSelect }: {
-  filter: SessionFilter; project?: string; query?: string; density?: SessionDensity; sortMode?: SessionSortMode;
+export function SessionList({ filter, project = '', query = '', density = 'compact', sortMode = 'project', showAgentBadge = false, onNewInProject, onSelect }: {
+  filter: SessionFilter; project?: string; query?: string; density?: SessionDensity; sortMode?: SessionSortMode; showAgentBadge?: boolean;
   onNewInProject?: (projectId: string, recentWorkers: string[]) => void; onSelect?: () => void;
 }) {
   const sessions = useEngine((s) => s.sessions);
@@ -585,6 +608,7 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
         <Row
           s={s}
           density={density}
+          showAgentBadge={showAgentBadge}
           unread={unread[k]}
           isChild={depth > 0}
           crossMachine={depth > 0 && parentWorkerId !== undefined && parentWorkerId !== s.workerId}

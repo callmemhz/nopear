@@ -1,5 +1,14 @@
 // Sidebar / drawer session list model (shared by web and mobile): filter (all / starred / archived + project + search) and group by project.
-import { THINKING_LEVELS, type AgentRuntime, type ApprovalMode, type Project, type RuntimeInfo, type Session, type ThinkingLevel } from '@nopear/protocol';
+import {
+  THINKING_LEVELS,
+  type AgentRuntime,
+  type ApprovalMode,
+  type Project,
+  type RuntimeInfo,
+  type Session,
+  type ThinkingLevel,
+  type WorkerInfo,
+} from '@nopear/protocol';
 
 export type SessionFilter = 'all' | 'starred' | 'archived';
 /** Group / project-filter id for sessions without a (known) project. */
@@ -171,6 +180,234 @@ export function pickProjectSessionDefaults(
     return { runtime: rt, model, thinking, ...(s.approvalMode ? { approvalMode: s.approvalMode } : {}) };
   }
   return null;
+}
+
+export interface GroupSessionSeed {
+  workerId?: string;
+  projectId?: string | null;
+  cwd?: string;
+  runtime?: AgentRuntime;
+  model?: string;
+  thinking?: ThinkingLevel;
+  approvalMode?: ApprovalMode;
+  updatedAt?: string;
+}
+
+export interface InheritedSessionDefaults {
+  workerId: string;
+  projectId: string;
+  cwd: string;
+  runtime: AgentRuntime;
+  model: string;
+  thinking: ThinkingLevel;
+  approvalMode: ApprovalMode;
+  /** True when derived from Group/session history rather than bare machine fallbacks. */
+  hasSeed: boolean;
+}
+
+function sessionToSeed(s: Session): GroupSessionSeed {
+  return {
+    workerId: s.workerId,
+    projectId: s.projectId ?? '',
+    cwd: s.cwd,
+    runtime: s.runtime ?? 'pi',
+    model: s.model,
+    thinking: s.thinking,
+    approvalMode: s.approvalMode ?? 'yolo',
+    updatedAt: s.lastActivityAt || s.createdAt,
+  };
+}
+
+/**
+ * Derive initial configuration (`workerId`, `projectId`, `cwd`, `runtime`, `model`, `thinking`, `approvalMode`)
+ * for a newly opened tab / new-session draft:
+ * 1. Explicit `prefill` (e.g. clicking `+` on a specific Project or Machine in Sidebar) overrides `workerId` / `projectId`.
+ * 2. Within a Workspace Group, inherits the most recent configuration used in that Group (`groupSeed` recorded from
+ *    last draft/session interaction in that Group, or the most recently active open session in `groupSessions`).
+ * 3. Falls back to the most recently active non-archived session across `allSessions`, then to online machine defaults.
+ */
+export function pickInheritedSessionDefaults(opts: {
+  prefill?: { workerId?: string; projectId?: string };
+  groupSeed?: GroupSessionSeed | null;
+  groupSessions?: Iterable<Session>;
+  allSessions?: Iterable<Session>;
+  onlineWorkerIds: readonly string[];
+  workerInfos: Record<string, WorkerInfo | undefined>;
+  projects: Record<string, Project | undefined>;
+}): InheritedSessionDefaults {
+  const onlineSet = new Set(opts.onlineWorkerIds);
+  const canUseWorker = (w?: string): w is string =>
+    Boolean(w && (onlineSet.size === 0 || onlineSet.has(w)));
+
+  const groupList = [...(opts.groupSessions ?? [])].sort(
+    (a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || b.createdAt.localeCompare(a.createdAt),
+  );
+  const allList = [...(opts.allSessions ?? [])]
+    .filter((s) => !s.archived)
+    .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || b.createdAt.localeCompare(a.createdAt));
+
+  let chosenSeed: GroupSessionSeed | null = null;
+  const topGroupSession = groupList.find((s) => canUseWorker(s.workerId)) ?? groupList[0];
+  if (opts.groupSeed && (opts.groupSeed.workerId || opts.groupSeed.model || opts.groupSeed.runtime)) {
+    const seedTs = opts.groupSeed.updatedAt ?? '';
+    const sessTs = topGroupSession?.lastActivityAt ?? '';
+    if (!topGroupSession || !seedTs || seedTs >= sessTs) {
+      chosenSeed = opts.groupSeed;
+    } else {
+      chosenSeed = sessionToSeed(topGroupSession);
+    }
+  } else if (topGroupSession) {
+    chosenSeed = sessionToSeed(topGroupSession);
+  } else {
+    const topGlobal = allList.find((s) => canUseWorker(s.workerId)) ?? allList[0];
+    if (topGlobal) chosenSeed = sessionToSeed(topGlobal);
+  }
+
+  const workerId =
+    (canUseWorker(opts.prefill?.workerId) ? opts.prefill!.workerId : undefined) ??
+    (canUseWorker(chosenSeed?.workerId) ? chosenSeed!.workerId : undefined) ??
+    groupList.find((s) => canUseWorker(s.workerId))?.workerId ??
+    allList.find((s) => canUseWorker(s.workerId))?.workerId ??
+    opts.onlineWorkerIds[0] ??
+    opts.prefill?.workerId ??
+    chosenSeed?.workerId ??
+    '';
+
+  const explicitProject = opts.prefill?.projectId !== undefined;
+  const projectId = explicitProject ? (opts.prefill!.projectId ?? '') : (chosenSeed?.projectId ?? '');
+  const projectCwd = (projectId && workerId && opts.projects[projectId]?.paths[workerId]) || '';
+  const info = workerId ? opts.workerInfos[workerId] : undefined;
+
+  let cwd = '';
+  if (explicitProject) {
+    cwd =
+      projectCwd ||
+      (chosenSeed?.workerId === workerId && (chosenSeed?.projectId ?? '') === projectId && chosenSeed?.cwd
+        ? chosenSeed.cwd
+        : '') ||
+      info?.defaultCwd ||
+      '';
+  } else if (chosenSeed && chosenSeed.workerId === workerId && chosenSeed.cwd) {
+    cwd = chosenSeed.cwd;
+  } else {
+    cwd = projectCwd || info?.defaultCwd || '';
+  }
+
+  const resolveFromSeed = (seed: GroupSessionSeed): InheritedSessionDefaults | null => {
+    if (!seed.runtime && !seed.model) return null;
+    const rt: AgentRuntime = seed.runtime ?? 'pi';
+    if (info?.runtimes && info.runtimes.length > 0) {
+      const rtInfo = info.runtimes.find((r) => r.id === rt && r.available);
+      if (!rtInfo) return null;
+      const modelOk =
+        Boolean(seed.model) && (rtInfo.models.length === 0 || rtInfo.models.some((m) => m.id === seed.model));
+      const model = modelOk ? seed.model! : rtInfo.defaultModel || info.defaultModel || '';
+      const thinking = clampThinkingForRuntime(rt, seed.thinking || info.defaultThinking || 'high');
+      const approvalMode: ApprovalMode = seed.approvalMode ?? 'yolo';
+      return { workerId, projectId, cwd, runtime: rt, model, thinking, approvalMode, hasSeed: true };
+    }
+    if (!info) {
+      return {
+        workerId,
+        projectId,
+        cwd,
+        runtime: rt,
+        model: seed.model ?? '',
+        thinking: clampThinkingForRuntime(rt, seed.thinking ?? 'high'),
+        approvalMode: seed.approvalMode ?? 'yolo',
+        hasSeed: true,
+      };
+    }
+    if (rt === 'pi') {
+      return {
+        workerId,
+        projectId,
+        cwd,
+        runtime: 'pi',
+        model: seed.model || info.defaultModel || '',
+        thinking: clampThinkingForRuntime('pi', seed.thinking || info.defaultThinking || 'high'),
+        approvalMode: seed.approvalMode ?? 'yolo',
+        hasSeed: true,
+      };
+    }
+    return null;
+  };
+
+  // When an explicit projectId was requested (e.g. `/new?projectId=p1` or clicking `+` on a project), prefer that project's history first.
+  if (explicitProject && projectId) {
+    const projDef = pickProjectSessionDefaults(allList, projectId, {
+      workerId,
+      runtimes: info?.runtimes,
+      defaultModel: info?.defaultModel,
+      defaultThinking: info?.defaultThinking,
+    });
+    if (projDef) {
+      return {
+        workerId,
+        projectId,
+        cwd,
+        runtime: projDef.runtime,
+        model: projDef.model,
+        thinking: projDef.thinking,
+        approvalMode: projDef.approvalMode ?? chosenSeed?.approvalMode ?? 'yolo',
+        hasSeed: true,
+      };
+    }
+    // Explicit fresh project with zero sessions falls back to worker defaults (matching project-switch behavior)
+    const firstAvailForProj =
+      info?.runtimes?.find((r) => r.available && r.id !== 'pi') ?? info?.runtimes?.find((r) => r.available);
+    const projRt: AgentRuntime = firstAvailForProj?.id ?? 'pi';
+    return {
+      workerId,
+      projectId,
+      cwd,
+      runtime: projRt,
+      model: firstAvailForProj ? firstAvailForProj.defaultModel : info?.defaultModel ?? '',
+      thinking: clampThinkingForRuntime(projRt, info?.defaultThinking ?? 'high'),
+      approvalMode: chosenSeed?.approvalMode ?? 'yolo',
+      hasSeed: false,
+    };
+  }
+
+  if (chosenSeed) {
+    const fromSeed = resolveFromSeed(chosenSeed);
+    if (fromSeed) return fromSeed;
+  }
+
+  if (projectId) {
+    const projDef = pickProjectSessionDefaults(allList, projectId, {
+      workerId,
+      runtimes: info?.runtimes,
+      defaultModel: info?.defaultModel,
+      defaultThinking: info?.defaultThinking,
+    });
+    if (projDef) {
+      return {
+        workerId,
+        projectId,
+        cwd,
+        runtime: projDef.runtime,
+        model: projDef.model,
+        thinking: projDef.thinking,
+        approvalMode: projDef.approvalMode ?? 'yolo',
+        hasSeed: true,
+      };
+    }
+  }
+
+  const firstAvail =
+    info?.runtimes?.find((r) => r.available && r.id !== 'pi') ?? info?.runtimes?.find((r) => r.available);
+  const nextRt: AgentRuntime = firstAvail?.id ?? 'pi';
+  return {
+    workerId,
+    projectId,
+    cwd,
+    runtime: nextRt,
+    model: firstAvail ? firstAvail.defaultModel : info?.defaultModel ?? '',
+    thinking: clampThinkingForRuntime(nextRt, info?.defaultThinking ?? 'high'),
+    approvalMode: 'yolo',
+    hasSeed: false,
+  };
 }
 
 /**

@@ -112,19 +112,241 @@ body.workbench-dragging .app-drag { -webkit-app-region: no-drag !important; }
 @utility chip { @apply inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium bg-active text-subtle; }
 @utility card { @apply rounded-xl border border-line bg-elev; }
 
-@utility prose-chat { @apply text-[15px] leading-7 break-words; }
-.prose-chat p { @apply my-2.5; }
-.prose-chat a { @apply text-accent underline underline-offset-2 break-all; }
-.prose-chat ul { @apply my-2.5 list-disc pl-5; }
-.prose-chat ol { @apply my-2.5 list-decimal pl-5; }
-.prose-chat li { @apply my-1; }
-.prose-chat h1, .prose-chat h2, .prose-chat h3 { @apply mt-5 mb-2 font-semibold; }
-.prose-chat h1 { @apply text-lg; } .prose-chat h2 { @apply text-base; }
-.prose-chat code { @apply rounded-md bg-code px-1 py-0.5 font-mono text-[13px] text-ink break-words; }
-.prose-chat pre { @apply my-3 max-w-full overflow-x-auto rounded-xl border border-line bg-code p-3 md:p-3.5 text-[13px] leading-6; }
-.prose-chat pre code { @apply bg-transparent p-0 break-normal; }
-.prose-chat blockquote { @apply my-2.5 border-l-2 border-line-strong pl-3 text-subtle; }
-.prose-chat table { @apply my-3 block max-w-full overflow-x-auto border-collapse text-sm; }
-.prose-chat th, .prose-chat td { @apply border border-line px-2 py-1 text-left; }
-.prose-chat > :first-child { @apply mt-0; }
-.prose-chat > :last-child { @apply mb-0; }
+/*
+ * Editorial Chat & Document Markdown Typography (`.prose-chat`)
+ * Warm, high-readability rhythm inspired by print editorial & Claude prose:
+ * - Whisper-quiet gradient horizontal rules (`<hr>`) instead of harsh `currentColor` borders
+ * - Clear typographic hierarchy (`h1`..`h4`), muted list markers, tight nested lists, rounded GFM tables & callout quotes
+ */
+@utility prose-chat {
+  font-size: 15px;
+  line-height: 1.72;
+  letter-spacing: -0.006em;
+  color: color-mix(in oklab, var(--ink) 94%, var(--subtle));
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+@layer components {
+.prose-chat > :first-child { margin-top: 0; }
+.prose-chat > :last-child { margin-bottom: 0; }
+
+.prose-chat p {
+  margin: 0.65rem 0;
+}
+
+.prose-chat strong {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.prose-chat em {
+  color: color-mix(in oklab, var(--ink) 88%, var(--subtle));
+}
+
+/* Soft, airy section divider — no harsh solid black/white rule */
+.prose-chat hr {
+  border: 0;
+  height: 1px;
+  margin: 1.35rem 0;
+  background: linear-gradient(
+    to right,
+    transparent 0%,
+    color-mix(in oklab, var(--line-strong) 72%, transparent) 10%,
+    color-mix(in oklab, var(--line-strong) 72%, transparent) 90%,
+    transparent 100%
+  );
+}
+
+/* When LLMs emit `---` right before a heading, avoid awkward double vertical gaps */
+.prose-chat hr + h1,
+.prose-chat hr + h2,
+.prose-chat hr + h3,
+.prose-chat hr + h4 {
+  margin-top: 0.35rem;
+}
+
+/* Headings */
+.prose-chat h1,
+.prose-chat h2,
+.prose-chat h3,
+.prose-chat h4 {
+  color: var(--ink);
+  font-weight: 650;
+  line-height: 1.36;
+  letter-spacing: -0.018em;
+}
+.prose-chat h1 {
+  font-size: 1.24rem;
+  margin: 1.45rem 0 0.6rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid color-mix(in oklab, var(--line) 80%, transparent);
+}
+.prose-chat h2 {
+  font-size: 1.09rem;
+  margin: 1.3rem 0 0.5rem;
+}
+.prose-chat h3 {
+  font-size: 0.99rem;
+  margin: 1.05rem 0 0.38rem;
+}
+.prose-chat h4 {
+  font-size: 0.93rem;
+  font-weight: 600;
+  color: color-mix(in oklab, var(--ink) 88%, var(--subtle));
+  margin: 0.85rem 0 0.3rem;
+}
+
+/* Links: wrap long URLs without chopping English words mid-letter */
+.prose-chat a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, var(--accent) 42%, transparent);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+  overflow-wrap: anywhere;
+  transition: text-decoration-color 120ms ease, color 120ms ease;
+}
+.prose-chat a:hover {
+  text-decoration-color: var(--accent);
+}
+
+/* Lists & nested lists */
+.prose-chat ul {
+  margin: 0.6rem 0;
+  padding-left: 1.35rem;
+  list-style-type: disc;
+}
+.prose-chat ul ul {
+  list-style-type: circle;
+}
+.prose-chat ol {
+  margin: 0.6rem 0;
+  padding-left: 1.45rem;
+  list-style-type: decimal;
+}
+.prose-chat li {
+  margin: 0.28rem 0;
+  padding-left: 0.15rem;
+}
+.prose-chat li::marker {
+  color: color-mix(in oklab, var(--subtle) 72%, var(--faint));
+  font-variant-numeric: tabular-nums;
+}
+.prose-chat li > ul,
+.prose-chat li > ol {
+  margin: 0.22rem 0 0.32rem;
+}
+.prose-chat li > p {
+  margin: 0.25rem 0;
+}
+.prose-chat li > p:first-child {
+  margin-top: 0;
+}
+.prose-chat li > p:last-child {
+  margin-bottom: 0;
+}
+/* GFM task list items (`- [x] ...`) */
+.prose-chat li:has(> input[type="checkbox"]) {
+  list-style-type: none;
+  margin-left: -1.15rem;
+}
+.prose-chat li input[type="checkbox"] {
+  accent-color: var(--accent);
+  margin-right: 0.45rem;
+  transform: translateY(1px);
+}
+
+/* Inline code */
+.prose-chat :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.855em;
+  line-height: 1.4;
+  color: var(--ink);
+  background: color-mix(in oklab, var(--code) 82%, transparent);
+  border: 1px solid color-mix(in oklab, var(--line-strong) 48%, transparent);
+  border-radius: 6px;
+  padding: 0.12rem 0.38rem;
+  margin: 0 0.08em;
+  overflow-wrap: anywhere;
+}
+
+/* Fenced code blocks */
+.prose-chat pre {
+  margin: 0.85rem 0;
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid color-mix(in oklab, var(--line-strong) 62%, var(--line));
+  background: var(--code);
+  padding: 0.8rem 0.95rem;
+  font-size: 13px;
+  line-height: 1.62;
+}
+.prose-chat pre code {
+  font-family: var(--font-mono);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font-size: inherit;
+  color: var(--ink);
+  overflow-wrap: normal;
+}
+.prose-chat .code-lang-pill::before {
+  content: attr(data-lang);
+}
+
+/* Callout-style blockquotes */
+.prose-chat blockquote {
+  margin: 0.8rem 0;
+  padding: 0.45rem 0.85rem 0.45rem 0.9rem;
+  border-left: 3px solid color-mix(in oklab, var(--accent) 55%, var(--line-strong));
+  background: color-mix(in oklab, var(--hover) 52%, transparent);
+  border-radius: 0 8px 8px 0;
+  color: var(--subtle);
+}
+.prose-chat blockquote > :first-child { margin-top: 0; }
+.prose-chat blockquote > :last-child { margin-bottom: 0; }
+
+/* Editorial GFM tables */
+.prose-chat .table-scroll {
+  margin: 0.85rem 0;
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in oklab, var(--elev) 75%, transparent);
+}
+.prose-chat table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.prose-chat thead {
+  background: color-mix(in oklab, var(--side) 88%, var(--hover));
+  border-bottom: 1px solid var(--line-strong);
+}
+.prose-chat th {
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--subtle);
+  white-space: nowrap;
+}
+.prose-chat td {
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  border-top: 1px solid color-mix(in oklab, var(--line) 80%, transparent);
+  vertical-align: top;
+}
+.prose-chat th + th,
+.prose-chat td + td {
+  border-left: 1px solid color-mix(in oklab, var(--line) 55%, transparent);
+}
+.prose-chat tbody tr:hover {
+  background: color-mix(in oklab, var(--hover) 45%, transparent);
+}
+}

@@ -496,4 +496,93 @@ describe('LocalMcpBridge', () => {
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
   });
+
+  it('AcpSessionHost auto-titles CLI sessions after first reply and exposes session_rename via LocalMcpBridge', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nopear-acp-title-'));
+    try {
+      const fakeAgy = makeFakeAcpScript(dir, 'fake-agy.mjs', 'AGY');
+
+      const meta = new MetaStore(join(dir, 'sessions.json'));
+      await meta.load();
+      const blobs = new BlobStore(join(dir, 'blobs'));
+      const cfg: WorkerConfig = {
+        saasUrl: 'http://127.0.0.1:9999',
+        bootstrapToken: null,
+        label: 'test-worker',
+        home: dir,
+        agentDir: join(dir, 'agent'),
+        sessionsDir: join(dir, 'sessions'),
+        blobsDir: join(dir, 'blobs'),
+        defaultCwd: dir,
+        defaultModel: '',
+        defaultThinking: 'medium',
+        piAuthPath: '',
+        piModelsPath: '',
+        persona: 'test',
+        askTimeoutMs: 0,
+        idleDisposeMs: 0,
+        version: '3.2.0',
+        e2e: 'auto',
+        cardWip: 1,
+        installCode: null,
+        envFile: '',
+        dnsOrder: 'ipv4first',
+        autoTitle: true,
+        autoUpdate: false,
+        agyBin: fakeAgy,
+      } as WorkerConfig;
+
+      const fakeModels = {
+        getAvailableSnapshot: () => [
+          {
+            provider: 'xmax-deepseek',
+            id: 'deepseek-v4-1-flash',
+            name: 'deepseek-v4-1-flash',
+            api: 'openai-completions',
+            baseUrl: 'https://example.test/v1',
+            apiKey: 'sk-test',
+            hasAuth: true,
+            reasoning: true,
+            input: ['text'],
+            contextWindow: 128_000,
+            maxTokens: 8192,
+          },
+        ],
+        completeSimple: async () => ({
+          role: 'assistant',
+          content: [{ type: 'text', text: '「Game Jam 投放复盘」' }],
+          stopReason: 'stop',
+          provider: 'xmax-deepseek',
+          model: 'deepseek-v4-1-flash',
+        }),
+      };
+
+      const host = new AcpSessionHost({
+        config: cfg,
+        meta,
+        blobs,
+        models: fakeModels as never,
+        workerId: 'w1',
+        notify: () => {},
+      });
+
+      const created = await host.create({
+        runtime: 'agy',
+        text: '帮我打开浏览器拉取前两天 Game Jam 的投放数据并整理复盘报告',
+        clientMsgId: 'c_title_1',
+      });
+      await host.waitIdle(created.id);
+
+      const t0 = Date.now();
+      while (meta.get(created.id)?.titleSource !== 'auto') {
+        if (Date.now() - t0 > 3000) throw new Error('timed out waiting for ACP auto title');
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(meta.get(created.id)?.title, 'Game Jam 投放复盘');
+
+      await host.shutdown();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

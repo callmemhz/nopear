@@ -19,6 +19,86 @@ const HISTORY_LIMIT_DEFAULT = 50;
 const WAIT_TIMEOUT_DEFAULT_MS = 15_000;
 const WAIT_POLL_INTERVAL_MS = 300;
 const WAIT_TAIL_MESSAGES = 4;
+const WAIT_TIMELINE_PAGE_LIMIT = 24;
+const WAIT_TIMELINE_MAX_SEGMENTS = 30;
+
+export type SessionWaitTimelineSegment =
+  | { kind: 'thinking'; text: string; truncated?: boolean }
+  | { kind: 'tool'; name: string; summary?: string; state: 'running' | 'ok' | 'error'; input?: string; output?: string; truncated?: boolean }
+  | { kind: 'text'; text: string; truncated?: boolean };
+
+function clipText(raw: string, maxChars: number): string {
+  if (raw.length <= maxChars) return raw;
+  return `${raw.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+
+function summarizeToolInput(input: unknown): { summary?: string; serialized?: string } {
+  if (input === undefined || input === null) return {};
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    return {
+      summary: trimmed ? clipText(trimmed.replace(/\s+/g, ' '), 160) : undefined,
+      serialized: clipText(input, 2000),
+    };
+  }
+  if (typeof input === 'object') {
+    const rec = input as Record<string, unknown>;
+    const candidate = rec.command ?? rec.cmd ?? rec.CommandLine ?? rec.path ?? rec.Path ?? rec.file_path ?? rec.url ?? rec.query ?? rec.prompt;
+    const summary = typeof candidate === 'string' && candidate.trim()
+      ? clipText(candidate.trim().replace(/\s+/g, ' '), 160)
+      : undefined;
+    let serialized: string | undefined;
+    try {
+      serialized = clipText(JSON.stringify(input), 2000);
+    } catch {
+      serialized = undefined;
+    }
+    return { summary, serialized };
+  }
+  return { serialized: clipText(String(input), 2000) };
+}
+
+function buildWaitTimeline(messages: Message[], sessionRunning: boolean): SessionWaitTimelineSegment[] {
+  const resultsByCallId = new Map<string, { text: string; isError: boolean }>();
+  for (const m of messages) {
+    for (const b of m.blocks) {
+      if (b.type === 'tool_result') {
+        resultsByCallId.set(b.toolCallId, { text: b.text, isError: b.isError });
+      }
+    }
+  }
+  const segs: SessionWaitTimelineSegment[] = [];
+  for (const m of messages) {
+    if (m.role !== 'assistant') continue;
+    for (const b of m.blocks) {
+      if (b.type === 'thinking' && b.text.trim()) {
+        segs.push({ kind: 'thinking', text: clipText(b.text.trim(), 2000) });
+      } else if (b.type === 'tool_call') {
+        const { summary, serialized } = summarizeToolInput(b.input);
+        const res = resultsByCallId.get(b.id);
+        const state: 'running' | 'ok' | 'error' = res
+          ? (res.isError ? 'error' : 'ok')
+          : (sessionRunning ? 'running' : 'ok');
+        segs.push({
+          kind: 'tool',
+          name: clipText(b.name || 'tool', 60),
+          ...(summary ? { summary } : {}),
+          state,
+          ...(serialized ? { input: serialized } : {}),
+          ...(res?.text ? { output: clipText(res.text, 2000) } : {}),
+        });
+      } else if (b.type === 'text' && b.text.trim()) {
+        segs.push({ kind: 'text', text: clipText(b.text.trim(), 2000) });
+      }
+    }
+  }
+  if (segs.length > WAIT_TIMELINE_MAX_SEGMENTS) {
+    const tail = segs.slice(-WAIT_TIMELINE_MAX_SEGMENTS);
+    if (tail[0]) tail[0] = { ...tail[0], truncated: true };
+    return tail;
+  }
+  return segs;
+}
 
 type Args = Record<string, unknown>;
 type Handler = (c: Collab, caller: ToolCaller, a: Args) => Promise<unknown>;
@@ -224,16 +304,32 @@ const HANDLERS: Record<ToolName, Handler> = {
       cur = (await workerRpc<{ session: Session }>(c, workerId, 'sessions.get', { sessionId })).session;
     }
     const page = await workerRpc<{ messages: Message[] }>(c, workerId, 'messages.page', {
-      sessionId, limit: WAIT_TAIL_MESSAGES,
+      sessionId, limit: WAIT_TIMELINE_PAGE_LIMIT,
     });
+    const allMsgs = page.messages ?? [];
+    const tailMsgs = allMsgs.slice(-WAIT_TAIL_MESSAGES);
+    let costUsd = 0;
+    let errorText: string | undefined;
+    for (const m of allMsgs) {
+      if (typeof m.usage?.costUsd === 'number' && Number.isFinite(m.usage.costUsd)) {
+        costUsd += m.usage.costUsd;
+      }
+      if (m.errorText?.trim()) {
+        errorText = m.errorText.trim();
+      }
+    }
+    const settled = cur.status !== 'running' || cur.promptCount > 0;
     return {
       sessionId: cur.id,
       status: cur.status,
       title: cur.title,
       preview: cur.preview,
       promptCount: cur.promptCount,
-      settled: cur.status !== 'running' || cur.promptCount > 0,
-      messages: (page.messages ?? []).map((m) => ({
+      settled,
+      ...(costUsd > 0 ? { costUsd: Math.round(costUsd * 10000) / 10000 } : {}),
+      ...(errorText ? { errorText } : {}),
+      timeline: buildWaitTimeline(allMsgs, !settled),
+      messages: tailMsgs.map((m) => ({
         role: m.role, ts: m.ts,
         text: m.blocks.map(blockText).filter((t): t is string => t !== null).join('\n'),
       })),

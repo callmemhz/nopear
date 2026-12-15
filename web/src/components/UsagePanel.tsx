@@ -100,7 +100,7 @@ export function UsagePanel() {
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold">Agent 额度</h2>
           <p className="muted mt-0.5 text-xs">
-            实时查询 Antigravity（<code className="font-mono">agy usage</code>）与 Claude Code（<code className="font-mono">/usage</code>）剩余配额。
+            实时查询 Antigravity（<code className="font-mono">agy usage</code>）、Claude Code（<code className="font-mono">/usage</code>）与 Codex 账号剩余配额，并同步可用模型。
           </p>
         </div>
         {online.length > 1 && (
@@ -120,7 +120,7 @@ export function UsagePanel() {
           disabled={!selected || loading}
           onClick={() => void load(selected, true)}
         >
-          {loading ? '查询中…' : '刷新额度'}
+          {loading ? '同步中…' : '刷新额度与模型'}
         </button>
       </div>
 
@@ -132,7 +132,7 @@ export function UsagePanel() {
         <div className="card p-4 text-xs text-subtle">正在从机器查询额度（Claude Code `/usage` 约需 5–8 秒）…</div>
       ) : data ? (
         <>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {data.runtimes.map((rt) => <RuntimeCard key={rt.runtime} rt={rt} />)}
           </div>
           <div className="muted text-right text-[11px]">更新于 {relativeTime(data.checkedAt)}</div>

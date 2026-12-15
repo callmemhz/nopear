@@ -19,8 +19,10 @@ const sess = (id: string, title: string, over: Partial<Session>): Session => ({
 let el: HTMLDivElement;
 let root: Root;
 
-async function mount(density: SessionDensity, sortMode: SessionSortMode = 'project') {
-  const rootRoute = createRootRoute({ component: () => <SessionList filter="all" density={density} sortMode={sortMode} /> });
+async function mount(density: SessionDensity, sortMode: SessionSortMode = 'project', showAgentBadge = false) {
+  const rootRoute = createRootRoute({
+    component: () => <SessionList filter="all" density={density} sortMode={sortMode} showAgentBadge={showAgentBadge} />,
+  });
   const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: ['/'] }) });
   el = document.createElement('div');
   document.body.appendChild(el);
@@ -39,7 +41,7 @@ beforeEach(() => {
     sessions: {
       w1: {
         a: sess('a', 'Tagged', { projectId: 'p_1', runtime: 'claude', preview: '已完成移动端优化和单元测试' }),
-        b: sess('b', 'Untagged', { runtime: 'agy', preview: '正在排查构建问题' }),
+        b: sess('b', 'Untagged', { runtime: 'agy', status: 'running', preview: '正在排查构建问题' }),
       },
     },
   });
@@ -53,14 +55,28 @@ afterEach(async () => {
 
 const row = (title: string) => Array.from(el.querySelectorAll('a')).find((a) => a.textContent?.includes(title))!;
 
-describe('SessionList compact vs detailed views', () => {
-  it('compact view shows only agent badge, title and time without machine label or second line', async () => {
+describe('SessionList compact vs detailed views & slim status bar', () => {
+  it('hides CC/AGY agent badges by default and uses slim left vertical bar only when active/running', async () => {
     await mount('compact');
-    const r = row('Tagged');
-    expect(r.textContent).toContain('CC');
-    expect(r.textContent).toContain('Tagged');
-    expect(r.textContent).not.toContain('Mac Studio');
-    expect(r.querySelector('[data-testid="session-detail-line"]')).toBeNull();
+    const idleRow = row('Tagged');
+    expect(idleRow.textContent).not.toContain('CC');
+    expect(idleRow.textContent).toContain('Tagged');
+    expect(idleRow.textContent).not.toContain('Mac Studio');
+    expect(idleRow.querySelector('[data-testid="session-detail-line"]')).toBeNull();
+    expect(idleRow.querySelector('[data-testid="session-status-bar"]')).toBeNull();
+
+    const runningRow = row('Untagged');
+    expect(runningRow.textContent).not.toContain('AGY');
+    const bar = runningRow.querySelector<HTMLElement>('[data-testid="session-status-bar"]');
+    expect(bar).not.toBeNull();
+    expect(bar!.dataset.activity).toBe('running');
+    expect(bar!.className).toContain('bg-emerald-500');
+  });
+
+  it('shows CC/AGY agent badges when showAgentBadge is enabled', async () => {
+    await mount('compact', 'project', true);
+    expect(row('Tagged').textContent).toContain('CC');
+    expect(row('Untagged').textContent).toContain('AGY');
   });
 
   it('detailed view renders machine label and truncated preview on the second line', async () => {

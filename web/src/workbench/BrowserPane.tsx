@@ -1,7 +1,8 @@
 import { createElement, useEffect, useRef, useState } from 'react';
-import { engine } from '../engine';
+import { engine, saasClient, useEngine } from '../engine';
 import { Icon } from '../components/Icons';
 import { getDesktopBridge, isDesktopApp } from '../lib/desktop';
+import { openRemoteBrowser } from '../lib/preview';
 import { reportError } from '../routes/root';
 import { collectLeaves, getActiveTab, resolveChatTargetLeaf, useWorkbench, type SessionRef } from './splitTree';
 
@@ -70,14 +71,18 @@ const QUICK_URLS = [
 export function BrowserPane({
   tabId,
   url,
+  workerId,
   onFocusPane,
 }: {
   tabId: string;
   url: string;
+  workerId?: string;
   onFocusPane?: () => void;
 }) {
   const desktop = isDesktopApp();
   const updateBrowserTab = useWorkbench((s) => s.updateBrowserTab);
+  const remoteMachine = useEngine((s) => (workerId ? s.machines[workerId] : undefined));
+  const isRemoteBrowser = Boolean(workerId);
 
   const webviewRef = useRef<ElectronWebviewElement | null>(null);
   const lastExternalUrlRef = useRef<string>(url);
@@ -262,62 +267,88 @@ export function BrowserPane({
     <div className="flex h-full flex-col bg-app">
       {/* Compact Browser Address & Action Toolbar */}
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line bg-panel px-2">
-        <button
-          type="button"
-          disabled={!canBack}
-          onClick={() => webviewRef.current?.goBack()}
-          title="后退"
-          className="btn-icon h-7 w-7 disabled:opacity-30"
-        >
-          <span className="text-sm leading-none">←</span>
-        </button>
-        <button
-          type="button"
-          disabled={!canForward}
-          onClick={() => webviewRef.current?.goForward()}
-          title="前进"
-          className="btn-icon h-7 w-7 disabled:opacity-30"
-        >
-          <span className="text-sm leading-none">→</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (desktop && webviewRef.current) webviewRef.current.reload();
-            else navigateTo(inputUrl || url);
-          }}
-          title="刷新"
-          className="btn-icon h-7 w-7"
-        >
-          <span className={`text-xs leading-none ${loading ? 'animate-spin' : ''}`}>↻</span>
-        </button>
+        {isRemoteBrowser ? (
+          <>
+            <div className="flex min-w-0 flex-1 items-center gap-2 px-1">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+              <span className="truncate text-[12.5px] font-medium text-ink">
+                远程内置浏览器 · {remoteMachine?.label || workerId}
+              </span>
+              <span className="hidden truncate text-[11px] text-subtle sm:inline">
+                （与 Agent 共享登录态与标签页）
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (workerId) void openRemoteBrowser(workerId);
+              }}
+              title="重新连接远程内置浏览器"
+              className="rounded-md px-2 py-1 text-[11px] font-medium text-subtle hover:bg-hover hover:text-ink"
+            >
+              ↻ 重连
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              disabled={!canBack}
+              onClick={() => webviewRef.current?.goBack()}
+              title="后退"
+              className="btn-icon h-7 w-7 disabled:opacity-30"
+            >
+              <span className="text-sm leading-none">←</span>
+            </button>
+            <button
+              type="button"
+              disabled={!canForward}
+              onClick={() => webviewRef.current?.goForward()}
+              title="前进"
+              className="btn-icon h-7 w-7 disabled:opacity-30"
+            >
+              <span className="text-sm leading-none">→</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (desktop && webviewRef.current) webviewRef.current.reload();
+                else navigateTo(inputUrl || url);
+              }}
+              title="刷新"
+              className="btn-icon h-7 w-7"
+            >
+              <span className={`text-xs leading-none ${loading ? 'animate-spin' : ''}`}>↻</span>
+            </button>
 
-        <form
-          className="flex min-w-0 flex-1 items-center"
-          onSubmit={(e) => {
-            e.preventDefault();
-            navigateTo(inputUrl);
-          }}
-        >
-          <input
-            value={inputUrl}
-            onChange={(e) => setInputUrl(e.target.value)}
-            placeholder="输入网址或 localhost:端口（Agent 也可直接操控此浏览器）"
-            className="h-7 w-full rounded-md border border-line bg-app px-2.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
-          />
-        </form>
+            <form
+              className="flex min-w-0 flex-1 items-center"
+              onSubmit={(e) => {
+                e.preventDefault();
+                navigateTo(inputUrl);
+              }}
+            >
+              <input
+                value={inputUrl}
+                onChange={(e) => setInputUrl(e.target.value)}
+                placeholder="输入网址或 localhost:端口（Agent 也可直接操控此浏览器）"
+                className="h-7 w-full rounded-md border border-line bg-app px-2.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
+              />
+            </form>
 
-        {/* Responsive Mobile / Desktop Viewport Toggle */}
-        <button
-          type="button"
-          onClick={() => setMobileViewport((v) => !v)}
-          title={mobileViewport ? '切换为桌面宽屏视口' : '切换为手机 (390×844) 预览视口'}
-          className={`rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
-            mobileViewport ? 'bg-accent/15 text-accent' : 'text-subtle hover:bg-hover hover:text-ink'
-          }`}
-        >
-          {mobileViewport ? '📱 390px' : '🖥 桌面'}
-        </button>
+            {/* Responsive Mobile / Desktop Viewport Toggle */}
+            <button
+              type="button"
+              onClick={() => setMobileViewport((v) => !v)}
+              title={mobileViewport ? '切换为桌面宽屏视口' : '切换为手机 (390×844) 预览视口'}
+              className={`rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                mobileViewport ? 'bg-accent/15 text-accent' : 'text-subtle hover:bg-hover hover:text-ink'
+              }`}
+            >
+              {mobileViewport ? '📱 390px' : '🖥 桌面'}
+            </button>
+          </>
+        )}
 
         {desktop && (
           <>
@@ -331,39 +362,54 @@ export function BrowserPane({
               {sendingShot ? '截图中…' : '📸 发到会话'}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setConsoleOpen((v) => !v)}
-              title="查看页面 Console 日志与报错"
-              className={`flex items-center gap-1 rounded-md px-1.5 py-1 font-mono text-[11px] ${
-                errorCount > 0
-                  ? 'bg-red-500/15 text-red-600 dark:text-red-400'
-                  : consoleOpen
-                    ? 'bg-active text-ink'
-                    : 'text-subtle hover:bg-hover hover:text-ink'
-              }`}
-            >
-              <span>Console</span>
-              {errorCount > 0 && <span className="font-bold">{errorCount}</span>}
-            </button>
+            {!isRemoteBrowser && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setConsoleOpen((v) => !v)}
+                  title="查看页面 Console 日志与报错"
+                  className={`flex items-center gap-1 rounded-md px-1.5 py-1 font-mono text-[11px] ${
+                    errorCount > 0
+                      ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                      : consoleOpen
+                        ? 'bg-active text-ink'
+                        : 'text-subtle hover:bg-hover hover:text-ink'
+                  }`}
+                >
+                  <span>Console</span>
+                  {errorCount > 0 && <span className="font-bold">{errorCount}</span>}
+                </button>
 
-            <button
-              type="button"
-              onClick={toggleDevTools}
-              title="打开 / 关闭 Chromium DevTools"
-              className="btn-icon h-7 w-7 text-[11px] font-mono"
-            >
-              {'</>'}
-            </button>
+                <button
+                  type="button"
+                  onClick={toggleDevTools}
+                  title="打开 / 关闭 Chromium DevTools"
+                  className="btn-icon h-7 w-7 text-[11px] font-mono"
+                >
+                  {'</>'}
+                </button>
+              </>
+            )}
           </>
         )}
 
         <button
           type="button"
           onClick={() => {
+            const b = getDesktopBridge();
+            if (isRemoteBrowser && workerId) {
+              if (b) {
+                void saasClient()
+                  .openBrowser(workerId)
+                  .then((res) => b.openExternal(res.url))
+                  .catch(reportError);
+              } else {
+                void openRemoteBrowser(workerId, { newTab: true });
+              }
+              return;
+            }
             const target = lastExternalUrlRef.current;
             if (!target || target === 'about:blank') return;
-            const b = getDesktopBridge();
             if (b) void b.openExternal(target);
             else window.open(target, '_blank', 'noopener,noreferrer');
           }}

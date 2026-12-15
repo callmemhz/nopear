@@ -13,18 +13,22 @@ export {
   type PendingSend, type TimelineState, type ViewItem,
 } from './timeline';
 export { editNeedsConfirm, queueActions, queueBadge, queueErrorText, queuePreview, type QueueAction } from './queue';
-export { FILE_ICONS, fileBlobType, fileKind, type FileKind } from './fileKind';
+export {
+  FILE_ICONS, fileBlobType, fileKind, fileBaseName, fileExtOf, parseFileLineRange, inferFileKindAndMime,
+  type FileKind,
+} from './fileKind';
 export { noticeView, type NoticeTone, type NoticeView } from './notice';
 export { IMAGE_BUDGET_BYTES, IMAGE_STEPS, ATTACHMENTS_TOTAL_MAX_BYTES, compressToBudget } from './images';
 export { groupBoard, canDropOn, dropPatch, type BoardColumns } from './collab';
 export { recentCwds, parentDir, pathCrumbs, joinDir, sessionPlaceLabel, type CwdSuggestion, type CwdSourceState, type SessionPlaceLabel } from './cwd';
 export {
   UNGROUPED, matchesSearch, filterSessions, groupSessions, parseCollapsed, serializeCollapsed, toggleCollapsed, loadCollapsed,
-  saveCollapsed, latestSession, pickProjectTarget, clampThinkingForRuntime, pickProjectSessionDefaults, buildSessionUrl,
-  type SessionFilter, type SessionGroup, type SyncStorage, type ProjectSessionDefaults,
+  saveCollapsed, latestSession, pickProjectTarget, clampThinkingForRuntime, pickProjectSessionDefaults, pickInheritedSessionDefaults, buildSessionUrl,
+  type SessionFilter, type SessionGroup, type SyncStorage, type ProjectSessionDefaults, type GroupSessionSeed, type InheritedSessionDefaults,
 } from './sessionGroups';
 export {
   toolCategory, entryState, summarizeTools, buildTurns, sameEntries, sameSegments, isLongText,
+  extractBrowserToolAction, isBrowserOpenTrigger,
   type ToolEntry, type ThinkingEntry, type GroupEntry, type Segment, type Turn, type ToolCategory, type EntryState, type ToolSummary,
 } from './toolGroups';
 export {
@@ -38,4 +42,10 @@ export {
   modelProviderOf, shortModelName, matchesModelQuery, groupModels, filterAndGroupModels,
   type ApprovalOption, type ModelGroup,
 } from './modelPicker';
+export {
+  SENSEVOICE_SMALL_MODEL_ID, SENSEVOICE_SMALL_SAMPLE_RATE, SENSEVOICE_SMALL_FILES, SENSEVOICE_SMALL_TOTAL_APPROX_BYTES,
+  cleanSenseVoiceText, mergeTranscribedText, encodeMonoPcm16Wav, decodeWavToMonoFloat32,
+  formatRecordingDuration, formatModelBytes,
+  type SenseVoiceFileSpec, type DecodedWavAudio,
+} from './asr';
 export { createNoPearEngine, type EngineNotice, type EngineState, type NoPearEngine, type MachineConn } from './engine';

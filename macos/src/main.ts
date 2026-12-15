@@ -8,15 +8,19 @@ import {
   Notification,
   powerSaveBlocker,
   protocol,
+  session,
   shell,
+  systemPreferences,
   Tray,
   type MenuItemConstructorOptions,
 } from 'electron';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
-import { DesktopBrowserBridge } from './browser-bridge';
+import { SenseVoiceService } from '../../worker/src/asr/sensevoice';
+import { DesktopBrowserBridge, type BrowserBridgeAction } from './browser-bridge';
 import { parseNoPearDeepLink, readBootstrapSeed } from './deeplink';
 import { LocalWorkerSupervisor } from './local-worker';
+import { DesktopSimulatorBridge } from './simulator';
 import type { DesktopMenuCommand, TrayStatusPayload } from './preload';
 
 declare const __NOPEAR_DEV_REPO_ROOT__: string;
@@ -106,10 +110,31 @@ const localWorker = new LocalWorkerSupervisor({
 });
 
 const browserBridge = new DesktopBrowserBridge({
-  requestOpenBrowserPane: (url) => {
-    sendCommand({ type: 'open-browser', url, split: 'horizontal' });
+  requestOpenBrowserPane: (url, newTab) => {
+    sendRendererCommand({
+      type: 'open-browser',
+      url,
+      split: 'horizontal',
+      newTab: Boolean(newTab),
+      preserveFocus: true,
+    });
+  },
+  requestSelectBrowserTabIndex: (index) => {
+    sendRendererCommand({ type: 'select-browser-tab-index', index });
   },
 });
+
+const localAsr = new SenseVoiceService();
+const simulatorBridge = new DesktopSimulatorBridge();
+
+function sendRendererCommand(cmd: DesktopMenuCommand): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('nopear:command', cmd);
+  }
+}
 
 function sendCommand(cmd: DesktopMenuCommand): void {
   showMainWindow();
@@ -285,6 +310,11 @@ function installAppMenu(): void {
           label: '打开内置浏览器分屏',
           accelerator: 'CmdOrCtrl+Shift+B',
           click: () => sendCommand({ type: 'open-browser', url: 'http://localhost:5173', split: 'horizontal' }),
+        },
+        {
+          label: '打开 iOS 模拟器分屏',
+          accelerator: 'CmdOrCtrl+Shift+I',
+          click: () => sendCommand({ type: 'open-simulator', split: 'horizontal' }),
         },
         {
           label: '在新分屏开启新会话',
@@ -611,6 +641,50 @@ ipcMain.handle('nopear:browser:screenshot', (_ev, webContentsId?: number) =>
 ipcMain.handle('nopear:browser:logs', (_ev, webContentsId?: number) =>
   browserBridge.getLogsForWebview(typeof webContentsId === 'number' ? webContentsId : undefined),
 );
+ipcMain.handle('nopear:browser:act', (_ev, action: BrowserBridgeAction) =>
+  browserBridge.act(action),
+);
+
+ipcMain.handle('nopear:sim:list', () => simulatorBridge.listDevices());
+ipcMain.handle('nopear:sim:boot', (_ev, udid: string) => simulatorBridge.bootDevice(udid));
+ipcMain.handle('nopear:sim:shutdown', (_ev, udid: string) => simulatorBridge.shutdownDevice(udid));
+ipcMain.handle('nopear:sim:frame', (_ev, udid?: string) =>
+  simulatorBridge.captureFrame(typeof udid === 'string' && udid ? udid : undefined),
+);
+ipcMain.handle('nopear:sim:open-url', (_ev, udid: string | undefined, url: string) =>
+  simulatorBridge.openUrl(typeof udid === 'string' && udid ? udid : undefined, url),
+);
+ipcMain.handle('nopear:sim:appearance', (_ev, udid: string | undefined, appearance: 'light' | 'dark') =>
+  simulatorBridge.setAppearance(
+    typeof udid === 'string' && udid ? udid : undefined,
+    appearance === 'dark' ? 'dark' : 'light',
+  ),
+);
+ipcMain.handle('nopear:sim:reveal', (_ev, udid?: string) =>
+  simulatorBridge.revealNativeApp(typeof udid === 'string' && udid ? udid : undefined),
+);
+
+ipcMain.handle('nopear:asr:status', () => localAsr.getStatus());
+ipcMain.handle('nopear:asr:prepare', () => localAsr.prepare());
+ipcMain.handle('nopear:asr:clear', () => localAsr.clear());
+ipcMain.handle('nopear:asr:request-mic', async () => {
+  if (process.platform !== 'darwin') return true;
+  const status = systemPreferences.getMediaAccessStatus('microphone');
+  if (status === 'granted') return true;
+  if (status === 'not-determined') {
+    return systemPreferences.askForMediaAccess('microphone');
+  }
+  return false;
+});
+ipcMain.handle('nopear:asr:transcribe', (_ev, wavBase64: string, language?: string) =>
+  localAsr.transcribe(wavBase64, language),
+);
+
+localAsr.onStatusChange((status) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('nopear:asr:changed', status);
+  }
+});
 
 localWorker.onChange((state) => {
   rebuildTrayAndDock();
@@ -654,6 +728,42 @@ if (!gotLock) {
   void app.whenReady().then(() => {
     app.setAsDefaultProtocolClient('nopear');
     registerCustomProtocol();
+
+    // Allow microphone audio capture & clipboard access for NoPear's own privileged renderer origin
+    session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
+      if (requestingOrigin.startsWith(APP_ORIGIN)) {
+        if (
+          permission === 'media' ||
+          permission === 'clipboard-read' ||
+          permission === 'clipboard-sanitized-write' ||
+          permission === 'notifications'
+        ) {
+          return true;
+        }
+      }
+      return false;
+    });
+    session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+      const origin = details.requestingUrl || wc.getURL() || '';
+      if (origin.startsWith(APP_ORIGIN)) {
+        if (
+          permission === 'media' ||
+          permission === 'clipboard-read' ||
+          permission === 'clipboard-sanitized-write' ||
+          permission === 'notifications' ||
+          permission === 'fullscreen'
+        ) {
+          callback(true);
+          return;
+        }
+      }
+      if (permission === 'fullscreen' || permission === 'clipboard-sanitized-write') {
+        callback(true);
+        return;
+      }
+      callback(false);
+    });
+
     installAppMenu();
     void browserBridge.start();
 

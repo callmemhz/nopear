@@ -146,6 +146,7 @@ export const DOM_SNAPSHOT_JS = `(() => {
 interface TrackedWebview {
   wc: WebContents;
   logs: ConsoleEntry[];
+  createdAt: number;
   lastUsedAt: number;
 }
 
@@ -169,7 +170,8 @@ export class DesktopBrowserBridge {
   constructor(
     private readonly opts: {
       nopearHomeDir?: string;
-      requestOpenBrowserPane: (url: string) => void;
+      requestOpenBrowserPane: (url: string, newTab?: boolean) => void;
+      requestSelectBrowserTabIndex?: (zeroBasedIndex: number) => void;
       onWebviewLog?: (wcId: number, entry: ConsoleEntry) => void;
     },
   ) {
@@ -179,10 +181,12 @@ export class DesktopBrowserBridge {
 
   registerWebview(wc: WebContents): void {
     const id = wc.id;
+    const now = Date.now();
     const tracked: TrackedWebview = {
       wc,
       logs: [],
-      lastUsedAt: Date.now(),
+      createdAt: now,
+      lastUsedAt: now,
     };
     this.webviews.set(id, tracked);
     this.activeWebviewId = id;
@@ -293,10 +297,27 @@ export class DesktopBrowserBridge {
     return tracked ? [...tracked.logs] : [];
   }
 
+  private orderedAlive(): TrackedWebview[] {
+    return [...this.webviews.values()]
+      .filter((t) => !t.wc.isDestroyed())
+      .sort((a, b) => a.createdAt - b.createdAt || a.wc.id - b.wc.id);
+  }
+
+  private resolveByTabId(tabId: number): { tracked: TrackedWebview; index: number } | null {
+    const ordered = this.orderedAlive();
+    const exactIdx = ordered.findIndex((t) => t.wc.id === tabId);
+    if (exactIdx >= 0) return { tracked: ordered[exactIdx]!, index: exactIdx };
+    // Also support 1-based tab index (`1..N`) when LLMs pass `tabId: 1` or `tabId: 2`!
+    if (Number.isInteger(tabId) && tabId >= 1 && tabId <= ordered.length) {
+      return { tracked: ordered[tabId - 1]!, index: tabId - 1 };
+    }
+    return null;
+  }
+
   private pickTracked(explicitId?: number): TrackedWebview | null {
-    if (explicitId && this.webviews.has(explicitId)) {
-      const t = this.webviews.get(explicitId)!;
-      if (!t.wc.isDestroyed()) return t;
+    if (typeof explicitId === 'number') {
+      const hit = this.resolveByTabId(explicitId);
+      if (hit) return hit.tracked;
     }
     if (this.activeWebviewId && this.webviews.has(this.activeWebviewId)) {
       const t = this.webviews.get(this.activeWebviewId)!;
@@ -326,7 +347,7 @@ export class DesktopBrowserBridge {
       this.pendingWaiters.push(onReady);
     });
 
-    this.opts.requestOpenBrowserPane(normalizeUrl(initialUrl));
+    this.opts.requestOpenBrowserPane(normalizeUrl(initialUrl), forceNew);
     const wc = await waitPromise;
     await this.waitForLoad(wc, 8000);
     return this.webviews.get(wc.id)!;
@@ -396,11 +417,17 @@ export class DesktopBrowserBridge {
       return;
     }
 
+    const outcome = await this.act(body);
+    send(200, outcome);
+  }
+
+  /** Execute a `BrowserBridgeAction` directly (called both from loopback HTTP `/act` and remote worker E2EE IPC). */
+  async act(body: BrowserBridgeAction): Promise<Record<string, unknown>> {
     try {
       const result = await this.executeAction(body);
-      send(200, { ok: true, mode: 'desktop-live', ...result });
+      return { ok: true, mode: 'desktop-live', ...result };
     } catch (err) {
-      send(200, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   }
 
@@ -424,25 +451,25 @@ export class DesktopBrowserBridge {
   private async executeAction(body: BrowserBridgeAction): Promise<Record<string, unknown>> {
     switch (body.action) {
       case 'tabs': {
-        const list = [...this.webviews.values()]
-          .filter((t) => !t.wc.isDestroyed())
-          .map((t) => ({
-            tabId: t.wc.id,
-            url: t.wc.getURL(),
-            title: t.wc.getTitle(),
-            active: t.wc.id === this.activeWebviewId,
-          }));
+        const list = this.orderedAlive().map((t, idx) => ({
+          tabId: idx + 1,
+          wcId: t.wc.id,
+          url: t.wc.getURL(),
+          title: t.wc.getTitle(),
+          active: t.wc.id === this.activeWebviewId,
+        }));
         return { tabs: list };
       }
 
       case 'select_tab': {
-        if (!body.tabId || !this.webviews.has(body.tabId)) {
+        const hit = typeof body.tabId === 'number' ? this.resolveByTabId(body.tabId) : null;
+        if (!hit) {
           throw new Error(`Browser tab ${String(body.tabId)} not found`);
         }
-        this.activeWebviewId = body.tabId;
-        const tracked = this.webviews.get(body.tabId)!;
-        tracked.lastUsedAt = Date.now();
-        return { snapshot: await this.takeSnapshot(tracked) };
+        this.activeWebviewId = hit.tracked.wc.id;
+        hit.tracked.lastUsedAt = Date.now();
+        this.opts.requestSelectBrowserTabIndex?.(hit.index);
+        return { snapshot: await this.takeSnapshot(hit.tracked) };
       }
 
       case 'navigate': {

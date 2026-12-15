@@ -125,6 +125,10 @@ export interface NoPearEngine {
     removeMachine(workerId: string): Promise<{ deleted: boolean }>;
   };
   onNotice(listener: (n: EngineNotice) => void): () => void;
+  /** Subscribe to worker → desktop-client BrowserPane automation requests delivered over E2EE `machine.watch`. */
+  onBrowserRequest(
+    listener: (req: { workerId: string; reqId: string; action: Record<string, unknown> }) => void,
+  ): () => void;
   /** Write pending snapshot- and timeline-cache updates now (hosts call it on page hide / app background). */
   flushCache(): void;
   /** Health-check every long-lived stream now (hosts call it when the page becomes visible / the network comes back /
@@ -185,6 +189,8 @@ const authStatus = (e: unknown) => e instanceof RpcCallError && (e.status === 40
 
 export function createNoPearEngine(opts: {
   platform: Platform; defaultSaasUrl: string; clientLabel: string;
+  /** When true (macOS Desktop client), advertises `clientBrowser: true` on `machine.watch` so workers can drive this client's BrowserPane. */
+  clientBrowser?: boolean;
   /** Snapshot-cache write debounce (ms); tests shorten it. */
   cacheDelayMs?: number;
   /** Timeline-cache write debounce (ms, default 1500) and number of sessions kept (default 30); tests shorten them. */
@@ -211,6 +217,9 @@ export function createNoPearEngine(opts: {
   /** dead: the watch loop exited (end / auth failure) but views still hold refs; openSession revives it. */
   const sessionWatch = new Map<string, { refs: number; abort: AbortController; dead: boolean }>();
   const listeners = new Set<(n: EngineNotice) => void>();
+  const browserRequestListeners = new Set<
+    (req: { workerId: string; reqId: string; action: Record<string, unknown> }) => void
+  >();
   const notifiedPrompts = new Set<string>();       // `${sessionKey}/${promptId}` — one notice per prompt
   let draftTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -386,6 +395,15 @@ export function createNoPearEngine(opts: {
       case 'session.removed':
         set((st) => { const m = { ...st.sessions[workerId] }; delete m[e.sessionId]; return { sessions: { ...st.sessions, [workerId]: m } }; });
         break;
+      case 'browser.request':
+        for (const l of browserRequestListeners) {
+          try {
+            l({ workerId, reqId: e.reqId, action: e.action });
+          } catch {
+            // Never break machine.watch stream on listener error
+          }
+        }
+        break;
     }
   }
   function startMachineWatch(workerId: string) {
@@ -404,7 +422,8 @@ export function createNoPearEngine(opts: {
       while (!abort.signal.aborted) {
         try {
           const attempt = ctl.begin();
-          const r = await withAuthRetry(() => watchChecked(() => channel(workerId).watch('machine.watch', {} as WatchArgs<'machine.watch'>, (e) => {
+          const watchArgs: WatchArgs<'machine.watch'> = opts.clientBrowser ? { clientBrowser: true } : {};
+          const r = await withAuthRetry(() => watchChecked(() => channel(workerId).watch('machine.watch', watchArgs, (e) => {
             delay = BACKOFF_MIN;
             if (get().machineConn[workerId] !== 'online') setConn(workerId, 'online');
             onMachineEvent(workerId, e);
@@ -1309,6 +1328,7 @@ export function createNoPearEngine(opts: {
       removeMachine: async (workerId) => ({ deleted: (await saas.adminRemoveMachine(workerId)).deleted }),
     },
     onNotice(l) { listeners.add(l); return () => { listeners.delete(l); }; },
+    onBrowserRequest(l) { browserRequestListeners.add(l); return () => { browserRequestListeners.delete(l); }; },
     flushCache() { if (cacheTimer) writeCache(); flushTimelines(); },
     resume() {
       if (!get().token) return;
@@ -1333,6 +1353,7 @@ export function createNoPearEngine(opts: {
         void platform.storage.set(K_DRAFTS, JSON.stringify(get().drafts)).catch(() => {});
       }
       listeners.clear();
+      browserRequestListeners.clear();
     },
   };
   return engine;

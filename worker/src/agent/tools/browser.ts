@@ -11,7 +11,7 @@
 //    and drives it over pure WebSocket Chrome DevTools Protocol (zero Playwright npm dependency!).
 
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defineTool, type ToolContentPart, type ToolDefinition } from './types';
@@ -253,8 +253,32 @@ async function callDesktopBridge(
 // ---------------- Backend 2: Headless Chromium WebSocket CDP Fallback ----------------
 
 export function findChromiumBinary(): string | null {
-  const envBin = process.env.NOPEAR_CHROME_BIN?.trim();
+  const envBin = (process.env.NOPEAR_CHROME_BIN ?? process.env.NOPEAR_BROWSER_BIN)?.trim();
   if (envBin && existsSync(envBin)) return envBin;
+
+  // Playwright cache (~/.cache/ms-playwright/chromium-*) on Linux & macOS
+  const pwRoot = join(homedir(), '.cache', 'ms-playwright');
+  if (existsSync(pwRoot)) {
+    try {
+      const dirs = readdirSync(pwRoot)
+        .filter((d) => /^chromium-\d+/.test(d))
+        .sort()
+        .reverse();
+      for (const d of dirs) {
+        const pwCandidates = [
+          join(pwRoot, d, 'chrome-linux64', 'chrome'),
+          join(pwRoot, d, 'chrome-linux', 'chrome'),
+          join(pwRoot, d, 'chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
+          join(pwRoot, d, 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+        ];
+        for (const c of pwCandidates) {
+          if (existsSync(c)) return c;
+        }
+      }
+    } catch {
+      // Ignore unreadable cache
+    }
+  }
 
   const macCandidates = [
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -373,7 +397,9 @@ class CdpConnection {
 class HeadlessBrowserManager {
   private proc: ChildProcess | null = null;
   private profileDir: string | null = null;
+  private externalBrowser = false;
   private debugPort = 0;
+  private activeTargetId: string | null = null;
   private cdp: CdpConnection | null = null;
   private logs: Array<{ level: string; message: string; ts: string }> = [];
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -385,92 +411,38 @@ class HeadlessBrowserManager {
     this.idleTimer.unref?.();
   }
 
-  async ensurePage(): Promise<CdpConnection> {
+  async ensurePage(ensureSharedCdpPort?: () => Promise<number>): Promise<CdpConnection> {
     this.touchIdle();
-    if (this.cdp && this.cdp.isOpen && this.proc && !this.proc.killed) {
+    if (this.cdp && this.cdp.isOpen && (this.externalBrowser || (this.proc && !this.proc.killed))) {
       return this.cdp;
     }
     if (this.starting) return this.starting;
-    this.starting = this.boot().finally(() => {
+    this.starting = this.boot(ensureSharedCdpPort).finally(() => {
       this.starting = null;
     });
     return this.starting;
   }
 
-  private async boot(): Promise<CdpConnection> {
-    this.dispose();
-    const bin = findChromiumBinary();
-    if (!bin) {
-      throw new Error('未找到可用的浏览器内核（请打开 NoPear 桌面客户端使用内置浏览器，或安装 Chrome / Chromium）');
+  private async attachToTarget(pageWs: string, targetId?: string): Promise<CdpConnection> {
+    if (this.cdp) {
+      this.cdp.close();
+      this.cdp = null;
     }
-
-    const dir = mkdtempSync(join(tmpdir(), 'nopear-cdp-'));
-    this.profileDir = dir;
-
-    const child = spawn(
-      bin,
-      [
-        '--headless=new',
-        '--disable-gpu',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-background-networking',
-        '--disable-sync',
-        '--window-size=1280,820',
-        '--remote-debugging-port=0',
-        `--user-data-dir=${dir}`,
-        'about:blank',
-      ],
-      { stdio: ['ignore', 'ignore', 'pipe'] },
-    );
-    this.proc = child;
-
-    const wsEndpoint = await new Promise<string>((resolve, reject) => {
-      let stderrBuf = '';
-      const timer = setTimeout(() => reject(new Error('Headless Chromium startup timed out')), 12_000);
-      child.stderr?.on('data', (chunk: Buffer) => {
-        stderrBuf += chunk.toString('utf8');
-        const m = /DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/\S+)/.exec(stderrBuf);
-        if (m) {
-          clearTimeout(timer);
-          this.debugPort = Number(m[2]);
-          resolve(m[1]!);
-        }
-      });
-      child.once('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Headless Chromium exited early (code ${String(code)}): ${stderrBuf.slice(-300)}`));
-      });
-    });
-    void wsEndpoint;
-
-    const targetsRes = await fetch(`http://127.0.0.1:${this.debugPort}/json/list`, {
-      signal: AbortSignal.timeout(5000),
-    });
-    const targets = (await targetsRes.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
-    let pageWs = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)?.webSocketDebuggerUrl;
-    if (!pageWs) {
-      const created = await fetch(`http://127.0.0.1:${this.debugPort}/json/new?about:blank`, {
-        method: 'PUT',
-        signal: AbortSignal.timeout(5000),
-      });
-      const createdJson = (await created.json()) as { webSocketDebuggerUrl?: string };
-      pageWs = createdJson.webSocketDebuggerUrl;
-    }
-    if (!pageWs) throw new Error('Failed to attach to Chromium page target');
-
     const conn = await CdpConnection.connect(pageWs);
     this.cdp = conn;
+    this.activeTargetId = targetId ?? null;
     this.logs = [];
 
     await conn.send('Page.enable');
     await conn.send('Runtime.enable');
-    await conn.send('Emulation.setDeviceMetricsOverride', {
-      width: 1280,
-      height: 820,
-      deviceScaleFactor: 1,
-      mobile: false,
-    }).catch(() => {});
+    await conn
+      .send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 820,
+        deviceScaleFactor: 1,
+        mobile: false,
+      })
+      .catch(() => {});
 
     conn.on('Runtime.consoleAPICalled', (p) => {
       const level = p?.type === 'error' ? 'error' : p?.type === 'warning' ? 'warn' : 'log';
@@ -489,6 +461,101 @@ class HeadlessBrowserManager {
 
     this.touchIdle();
     return conn;
+  }
+
+  private async listPageTargets(): Promise<Array<{ id: string; title?: string; url?: string; webSocketDebuggerUrl?: string }>> {
+    const targetsRes = await fetch(`http://127.0.0.1:${this.debugPort}/json/list`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    const targets = (await targetsRes.json()) as Array<{
+      id?: string;
+      type?: string;
+      title?: string;
+      url?: string;
+      webSocketDebuggerUrl?: string;
+    }>;
+    return targets
+      .filter((t) => t.type === 'page' && t.id && t.webSocketDebuggerUrl)
+      .map((t) => ({
+        id: t.id!,
+        title: t.title,
+        url: t.url,
+        webSocketDebuggerUrl: t.webSocketDebuggerUrl,
+      }));
+  }
+
+  private async boot(ensureSharedCdpPort?: () => Promise<number>): Promise<CdpConnection> {
+    this.dispose();
+
+    if (ensureSharedCdpPort) {
+      this.debugPort = await ensureSharedCdpPort();
+      this.externalBrowser = true;
+    } else {
+      this.externalBrowser = false;
+      const bin = findChromiumBinary();
+      if (!bin) {
+        throw new Error('未找到可用的浏览器内核（请打开 NoPear 桌面客户端使用内置浏览器，或安装 Chrome / Chromium）');
+      }
+
+      const dir = mkdtempSync(join(tmpdir(), 'nopear-cdp-'));
+      this.profileDir = dir;
+
+      const child = spawn(
+        bin,
+        [
+          '--headless=new',
+          '--disable-gpu',
+          '--no-first-run',
+          '--no-default-browser-check',
+          '--disable-background-networking',
+          '--disable-dev-shm-usage',
+          '--disable-sync',
+          '--window-size=1280,820',
+          ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+          '--remote-debugging-port=0',
+          `--user-data-dir=${dir}`,
+          'about:blank',
+        ],
+        { stdio: ['ignore', 'ignore', 'pipe'] },
+      );
+      this.proc = child;
+
+      await new Promise<string>((resolve, reject) => {
+        let stderrBuf = '';
+        const timer = setTimeout(() => reject(new Error('Headless Chromium startup timed out')), 12_000);
+        child.stderr?.on('data', (chunk: Buffer) => {
+          stderrBuf += chunk.toString('utf8');
+          const m = /DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/\S+)/.exec(stderrBuf);
+          if (m) {
+            clearTimeout(timer);
+            this.debugPort = Number(m[2]);
+            resolve(m[1]!);
+          }
+        });
+        child.once('exit', (code) => {
+          clearTimeout(timer);
+          reject(new Error(`Headless Chromium exited early (code ${String(code)}): ${stderrBuf.slice(-300)}`));
+        });
+      });
+    }
+
+    const pages = await this.listPageTargets();
+    let target = (this.activeTargetId && pages.find((p) => p.id === this.activeTargetId)) || pages[0];
+    if (!target) {
+      const created = await fetch(`http://127.0.0.1:${this.debugPort}/json/new?about:blank`, {
+        method: 'PUT',
+        signal: AbortSignal.timeout(5000),
+      });
+      const createdJson = (await created.json()) as { id?: string; webSocketDebuggerUrl?: string };
+      if (createdJson.webSocketDebuggerUrl) {
+        target = {
+          id: createdJson.id ?? 'default',
+          webSocketDebuggerUrl: createdJson.webSocketDebuggerUrl,
+        };
+      }
+    }
+    if (!target?.webSocketDebuggerUrl) throw new Error('Failed to attach to Chromium page target');
+    return this.attachToTarget(target.webSocketDebuggerUrl, target.id);
   }
 
   private async evalJs<T = any>(conn: CdpConnection, expression: string): Promise<T> {
@@ -521,7 +588,10 @@ class HeadlessBrowserManager {
     return 'null';
   }
 
-  async act(params: BrowserToolParams): Promise<{
+  async act(
+    params: BrowserToolParams,
+    ensureSharedCdpPort?: () => Promise<number>,
+  ): Promise<{
     snapshot?: SnapshotData;
     pngBase64?: string;
     logs?: Array<{ level: string; message: string; ts: string }>;
@@ -533,7 +603,22 @@ class HeadlessBrowserManager {
       return { result: 'closed' };
     }
 
-    const conn = await this.ensurePage();
+    let conn = await this.ensurePage(ensureSharedCdpPort);
+
+    if (params.action === 'navigate' && params.newTab) {
+      if (!params.url) throw new Error('url is required for navigate');
+      const targetUrl = normalizeUrl(params.url);
+      const created = await fetch(
+        `http://127.0.0.1:${this.debugPort}/json/new?${encodeURIComponent(targetUrl)}`,
+        { method: 'PUT', signal: AbortSignal.timeout(5000) },
+      );
+      const createdJson = (await created.json()) as { id?: string; webSocketDebuggerUrl?: string };
+      if (createdJson.webSocketDebuggerUrl) {
+        conn = await this.attachToTarget(createdJson.webSocketDebuggerUrl, createdJson.id);
+        await new Promise((r) => setTimeout(r, 600));
+        return { snapshot: await this.takeSnapshot(conn) };
+      }
+    }
 
     switch (params.action) {
       case 'navigate': {
@@ -698,8 +783,31 @@ class HeadlessBrowserManager {
       }
 
       case 'tabs': {
-        const snap = await this.takeSnapshot(conn);
-        return { tabs: [{ tabId: 1, url: snap.url, title: snap.title, active: true }] };
+        const pages = await this.listPageTargets();
+        if (pages.length === 0) {
+          const snap = await this.takeSnapshot(conn);
+          return { tabs: [{ tabId: 1, url: snap.url, title: snap.title, active: true }] };
+        }
+        return {
+          tabs: pages.map((p, idx) => ({
+            tabId: idx + 1,
+            targetId: p.id,
+            url: p.url ?? '',
+            title: p.title ?? '',
+            active: p.id === this.activeTargetId || (!this.activeTargetId && idx === 0),
+          })),
+        };
+      }
+
+      case 'select_tab': {
+        const pages = await this.listPageTargets();
+        const idx = typeof params.tabId === 'number' ? params.tabId - 1 : -1;
+        const chosen = pages[idx];
+        if (!chosen?.webSocketDebuggerUrl) {
+          throw new Error(`Tab ${String(params.tabId)} not found (total tabs: ${pages.length})`);
+        }
+        const nextConn = await this.attachToTarget(chosen.webSocketDebuggerUrl, chosen.id);
+        return { snapshot: await this.takeSnapshot(nextConn) };
       }
 
       default:
@@ -716,6 +824,7 @@ class HeadlessBrowserManager {
       this.cdp.close();
       this.cdp = null;
     }
+    this.externalBrowser = false;
     if (this.proc && !this.proc.killed) {
       try {
         this.proc.kill('SIGTERM');
@@ -790,8 +899,49 @@ export const BROWSER_TOOL_PARAMETERS: Record<string, unknown> = {
 export const BROWSER_TOOL_DESCRIPTION =
   'Operate the built-in NoPear Browser (or headless Chromium fallback) to navigate web pages and localhost dev servers, inspect interactive DOM elements ([e1], [e2]…), click, fill forms, press keys, scroll, run JS, read Console errors, and capture visual PNG screenshots. When NoPear desktop is open, actions drive the user\'s live split-pane browser tab directly.';
 
-export function createBrowserTool(opts?: { nopearHome?: string }): ToolDefinition {
+import type { ClientBrowserRelay } from '../../client-browser-relay';
+
+function formatDesktopBridgeResponse(
+  modeLabel: string,
+  action: string,
+  res: Record<string, any>,
+): ToolContentPart[] {
+  const content: ToolContentPart[] = [];
+  if (action === 'screenshot' && typeof res.pngBase64 === 'string') {
+    content.push({
+      type: 'text',
+      text: `[Browser · ${modeLabel}] Captured screenshot (${res.width ?? '?'}×${res.height ?? '?'}) of ${res.url ?? ''}${res.title ? ` — "${res.title}"` : ''}`,
+    });
+    content.push({ type: 'image', data: res.pngBase64, mimeType: 'image/png' });
+    return content;
+  }
+
+  if (res.snapshot) {
+    content.push({ type: 'text', text: formatSnapshotReport(modeLabel, res.snapshot as SnapshotData) });
+  } else if (res.logs) {
+    const lines = (res.logs as Array<{ level: string; message: string; source?: string; line?: number }>).map(
+      (l) => `[${l.level.toUpperCase()}] ${l.message}${l.source ? ` (${l.source}:${l.line ?? 0})` : ''}`,
+    );
+    content.push({
+      type: 'text',
+      text: lines.length > 0 ? `Browser Console (${lines.length}):\n${lines.join('\n')}` : 'Browser Console: (empty)',
+    });
+  } else if (res.tabs) {
+    content.push({ type: 'text', text: `Open Browser Tabs:\n${JSON.stringify(res.tabs, null, 2)}` });
+  } else {
+    content.push({ type: 'text', text: JSON.stringify(res.result ?? res, null, 2) });
+  }
+  return content;
+}
+
+export function createBrowserTool(opts?: {
+  nopearHome?: string;
+  ensureSharedCdpPort?: () => Promise<number>;
+  clientBrowser?: ClientBrowserRelay;
+}): ToolDefinition {
   const nopearHome = opts?.nopearHome ?? join(homedir(), '.nopear');
+  const ensureSharedCdpPort = opts?.ensureSharedCdpPort;
+  const clientBrowser = opts?.clientBrowser;
 
   return defineTool({
     name: 'browser',
@@ -799,7 +949,7 @@ export function createBrowserTool(opts?: { nopearHome?: string }): ToolDefinitio
     description: BROWSER_TOOL_DESCRIPTION,
     parameters: BROWSER_TOOL_PARAMETERS,
     promptSnippet:
-      'Use `browser` to open, test, and interact with web apps or `http://localhost:<port>` dev servers: `navigate` returns an interactive snapshot with `[e1]`, `[e2]` element refs; pass `ref: "e1"` to `click` or `fill`, use `console` to inspect JS errors, and `screenshot` to visually verify UI.',
+      'Use `browser` to open, test, and interact with web apps or `http://localhost:<port>` dev servers directly inside the user\'s client BrowserPane: `navigate` returns an interactive snapshot with `[e1]`, `[e2]` element refs; pass `ref: "e1"` to `click` or `fill`, use `console` to inspect JS errors, and `screenshot` to visually verify UI.',
     async execute(_toolCallId, rawParams, signal) {
       const params = (rawParams ?? {}) as unknown as BrowserToolParams;
       const action = params?.action;
@@ -810,7 +960,7 @@ export function createBrowserTool(opts?: { nopearHome?: string }): ToolDefinitio
         };
       }
 
-      // 1) Prefer Live Desktop Built-in Browser Split-Pane if NoPear.app is running on this machine!
+      // 1) Fast path: Local Desktop Built-in Browser Split-Pane if NoPear.app is running on this machine!
       const desktopInfo = readDesktopBridgeInfo(nopearHome);
       if (desktopInfo && action !== 'close') {
         const res = await callDesktopBridge(desktopInfo, params as unknown as Record<string, unknown>, signal);
@@ -821,33 +971,7 @@ export function createBrowserTool(opts?: { nopearHome?: string }): ToolDefinitio
               content: [{ type: 'text', text: `Browser error: ${String(res.error ?? 'unknown error')}` }],
             };
           }
-
-          const content: ToolContentPart[] = [];
-          if (action === 'screenshot' && typeof res.pngBase64 === 'string') {
-            content.push({
-              type: 'text',
-              text: `[Browser · desktop-live] Captured screenshot (${res.width ?? '?'}×${res.height ?? '?'}) of ${res.url ?? ''}${res.title ? ` — "${res.title}"` : ''}`,
-            });
-            content.push({ type: 'image', data: res.pngBase64, mimeType: 'image/png' });
-            return { content };
-          }
-
-          if (res.snapshot) {
-            content.push({ type: 'text', text: formatSnapshotReport('desktop-live', res.snapshot as SnapshotData) });
-          } else if (res.logs) {
-            const lines = (res.logs as Array<{ level: string; message: string; source?: string; line?: number }>).map(
-              (l) => `[${l.level.toUpperCase()}] ${l.message}${l.source ? ` (${l.source}:${l.line ?? 0})` : ''}`,
-            );
-            content.push({
-              type: 'text',
-              text: lines.length > 0 ? `Browser Console (${lines.length}):\n${lines.join('\n')}` : 'Browser Console: (empty)',
-            });
-          } else if (res.tabs) {
-            content.push({ type: 'text', text: `Open Browser Tabs:\n${JSON.stringify(res.tabs, null, 2)}` });
-          } else {
-            content.push({ type: 'text', text: JSON.stringify(res.result ?? res, null, 2) });
-          }
-
+          const content = formatDesktopBridgeResponse('desktop-live', action, res);
           if (params.screenshot && action !== 'screenshot') {
             const shotRes = await callDesktopBridge(desktopInfo, { action: 'screenshot', tabId: params.tabId }, signal);
             if (shotRes?.ok && typeof shotRes.pngBase64 === 'string') {
@@ -858,24 +982,65 @@ export function createBrowserTool(opts?: { nopearHome?: string }): ToolDefinitio
         }
       }
 
-      // 2) Fallback: Headless Local Chrome / Chromium over pure WebSocket CDP!
+      // 2) Client BrowserPane E2EE Relay: drive the user's connected NoPear.app BrowserPane directly (zero remote datacenter IP anti-fraud)!
+      if (clientBrowser) {
+        if (action === 'close') {
+          return { content: [{ type: 'text', text: 'Client BrowserPane kept open under user control.' }] };
+        }
+        if (clientBrowser.hasOnlineClient()) {
+          const res = await clientBrowser.act(params as unknown as Record<string, unknown>, signal);
+          if (!res.ok) {
+            return {
+              isError: true,
+              content: [{ type: 'text', text: `Browser error: ${String(res.error ?? 'unknown error')}` }],
+            };
+          }
+          const content = formatDesktopBridgeResponse('client-pane', action, res);
+          if (params.screenshot && action !== 'screenshot') {
+            const shotRes = await clientBrowser.act({ action: 'screenshot', tabId: params.tabId }, signal);
+            if (shotRes?.ok && typeof shotRes.pngBase64 === 'string') {
+              content.push({ type: 'image', data: shotRes.pngBase64, mimeType: 'image/png' });
+            }
+          }
+          return { content };
+        }
+
+        if (process.env.NOPEAR_ALLOW_HEADLESS_BROWSER !== '1') {
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: 'Browser error: 当前未检测到在线的 NoPear 桌面客户端浏览器面板（浏览器工具固定操纵你客户端右侧的 BrowserPane，不会在远程开发机无头打开网页以免触发账号异地风控）。请打开 Mac 客户端 NoPear.app 后重试。',
+              },
+            ],
+          };
+        }
+      }
+
+      // 2) Fallback: Shared Persistent Remote Browser (`BrowserManager` / Ports → 内置浏览器) or Headless Chromium CDP!
+      const modeLabel = ensureSharedCdpPort ? 'shared-remote' : 'headless-cdp';
       try {
-        const out = await sharedHeadless.act(params);
+        const out = await sharedHeadless.act(params, ensureSharedCdpPort);
         const content: ToolContentPart[] = [];
 
         if (action === 'screenshot' && out.pngBase64) {
           content.push({
             type: 'text',
             text: out.snapshot
-              ? formatSnapshotReport('headless-cdp', out.snapshot)
-              : '[Browser · headless-cdp] Captured screenshot',
+              ? formatSnapshotReport(modeLabel, out.snapshot)
+              : `[Browser · ${modeLabel}] Captured screenshot`,
           });
           content.push({ type: 'image', data: out.pngBase64, mimeType: 'image/png' });
           return { content };
         }
 
         if (out.snapshot) {
-          content.push({ type: 'text', text: formatSnapshotReport('headless-cdp', out.snapshot) });
+          const takeoverHint =
+            modeLabel === 'shared-remote' && action === 'navigate'
+              ? '\n\n[Human Login Takeover Tip] If the user needs to log in, complete MFA/CAPTCHA, or view this live browser manually, include the clickable Markdown link `[👉 点击打开内置浏览器登录](#nopear-browser)` in your reply — clicking it opens this exact shared browser in NoPear\'s right-side panel.'
+              : '';
+          content.push({ type: 'text', text: `${formatSnapshotReport(modeLabel, out.snapshot)}${takeoverHint}` });
         } else if (out.logs) {
           const lines = out.logs.map((l) => `[${l.level.toUpperCase()}] ${l.message}`);
           content.push({
@@ -889,7 +1054,7 @@ export function createBrowserTool(opts?: { nopearHome?: string }): ToolDefinitio
         }
 
         if (params.screenshot && action !== 'screenshot') {
-          const shot = await sharedHeadless.act({ action: 'screenshot' });
+          const shot = await sharedHeadless.act({ action: 'screenshot' }, ensureSharedCdpPort);
           if (shot.pngBase64) {
             content.push({ type: 'image', data: shot.pngBase64, mimeType: 'image/png' });
           }
