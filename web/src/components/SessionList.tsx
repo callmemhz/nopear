@@ -7,7 +7,7 @@ import { engine, useEngine } from '../engine';
 import { isDesktopApp } from '../lib/desktop';
 import { relativeTime } from '../lib/format';
 import { clearUnreadFor, useUnreadMap, type UnreadEntry } from '../lib/notifications';
-import { buildSessionUrl, filterSessions, groupSessions, loadCollapsed, matchesSearch, saveCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, UNGROUPED, type SessionActivity, type SessionFilter, type SessionGroup } from '@nopear/core';
+import { buildSessionUrl, filterSessions, formatDotTitle, groupSessions, isDotSession, loadCollapsed, matchesSearch, saveCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, UNGROUPED, type SessionActivity, type SessionFilter, type SessionGroup } from '@nopear/core';
 import { reportError } from '../routes/root';
 import { clearDragEvent, encodeDragEvent } from '../workbench/DesktopWorkbench';
 import { collectLeaves, getActiveTab, resolveChatTargetLeaf, sameRef, useWorkbench } from '../workbench/splitTree';
@@ -267,7 +267,10 @@ function Row({ s, density, showAgentBadge = false, unread, isChild = false, cros
             className="min-w-0 flex-1 rounded bg-elev px-1.5 py-0.5 text-[13px] text-ink outline-none ring-1 ring-accent"
           />
         ) : (
-          <span className={`min-w-0 flex-1 truncate ${unread ? 'font-semibold' : ''}`}>{s.title || '未命名会话'}</span>
+          <span className={`flex min-w-0 flex-1 items-center gap-1 ${unread ? 'font-semibold' : ''}`}>
+            {isDotSession(s) && <Icon name="target" size={12} className="shrink-0 text-accent" />}
+            <span className="truncate">{(isDotSession(s) ? s.title.replace(/^🎯\s*/, '') : s.title) || '未命名会话'}</span>
+          </span>
         )}
         {ownerGroupName !== null && (
           <span
@@ -457,6 +460,25 @@ function Row({ s, density, showAgentBadge = false, unread, isChild = false, cros
           </button>
 
           <div className="my-1 h-px bg-line" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setCtxPos(null);
+              const nextDot = !isDotSession(s);
+              engine
+                .updateSession(s.workerId, s.id, {
+                  isDot: nextDot,
+                  title: formatDotTitle(s.title, nextDot),
+                  ...(nextDot ? { pinned: true } : {}),
+                })
+                .catch(reportError);
+            }}
+            className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+          >
+            <Icon name="target" size={13} className="text-accent" />
+            <span>{isDotSession(s) ? '取消 War Room (Dot)' : '设为 War Room (Dot)'}</span>
+          </button>
           <button
             type="button"
             role="menuitem"

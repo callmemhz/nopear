@@ -8,7 +8,7 @@ import type { Message, SessionEvent } from '@nopear/protocol';
 import type { WorkerConfig } from '../../config';
 import { BlobStore } from '../blobs';
 import { MetaStore } from '../meta-store';
-import { formatHandoffContext } from './flavors';
+import { buildAcpLaunchSpec, formatHandoffContext } from './flavors';
 import { AcpSessionHost } from './host';
 import { createAcpToolTracker, handleAcpUpdate, mapPermissionToPrompt, shouldAutoApprovePermission } from './mapping';
 import { LocalMcpBridge, matchesToolFilter } from './mcp-bridge';
@@ -130,6 +130,105 @@ describe('ACP mapping & handoff helpers', () => {
       'prog:t1:running',
       'res:t1:Bash:ok:false',
     ]);
+  });
+
+  it('extracts Codex view_image (resource_link) and MCP inline image results cleanly without dumping raw JSON', () => {
+    const tracker = createAcpToolTracker();
+    const calls: Array<{ id: string; name: string; input: unknown }> = [];
+    const results: Array<{ id: string; name: string; text: string; images: unknown }> = [];
+    const cb = {
+      onDelta: () => {},
+      onToolCall: (id: string, name: string, input: unknown) => calls.push({ id, name, input }),
+      onToolProgress: () => {},
+      onToolResult: (id: string, name: string, text: string, _err: boolean, images?: unknown) =>
+        results.push({ id, name, text, images }),
+    };
+
+    // 1. Exact payload emitted by @agentclientprotocol/codex-acp ImageViewReporter.viewed(item)
+    handleAcpUpdate(
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'img_1',
+        name: 'view_image',
+        kind: 'read',
+        title: 'View Image /repo/dist/Bridge.png',
+        status: 'completed',
+        content: [
+          {
+            type: 'content',
+            content: { type: 'resource_link', name: '/repo/dist/Bridge.png', uri: '/repo/dist/Bridge.png' },
+          },
+        ] as unknown as never,
+        locations: [{ path: '/repo/dist/Bridge.png' }],
+        rawInput: { path: '/repo/dist/Bridge.png' },
+      },
+      cb,
+      tracker,
+    );
+
+    assert.equal(calls[0]?.name, 'view_image');
+    assert.deepEqual(calls[0]?.input, { path: '/repo/dist/Bridge.png' });
+    assert.equal(results[0]?.name, 'view_image');
+    assert.equal(results[0]?.text, '/repo/dist/Bridge.png');
+    assert.deepEqual(results[0]?.images, [{ kind: 'path', path: '/repo/dist/Bridge.png' }]);
+
+    // 2. Exact payload emitted by @agentclientprotocol/codex-acp McpToolReporter.completed(item) with image content
+    handleAcpUpdate(
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'mcp_1',
+        kind: 'execute',
+        title: 'nopear: browser',
+        status: 'in_progress',
+        rawInput: { server: 'nopear', tool: 'browser', arguments: { action: 'screenshot' } },
+      },
+      cb,
+      tracker,
+    );
+    handleAcpUpdate(
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'mcp_1',
+        title: 'nopear: browser',
+        status: 'completed',
+        rawOutput: {
+          result: {
+            content: [
+              { type: 'text', text: 'Captured BrowserPane screenshot' },
+              { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+            ],
+          },
+          error: null,
+        },
+      },
+      cb,
+      tracker,
+    );
+
+    assert.equal(results[1]?.text, 'Captured BrowserPane screenshot');
+    assert.deepEqual(results[1]?.images, [{ kind: 'inline', data: 'iVBORw0KGgo=', mimeType: 'image/png' }]);
+
+    // 3. Codex `Image generation` with huge inline base64 `result` must NOT dump megabytes of base64 into `tool_result.text`
+    const fakePngB64 = `iVBORw0KGgo${'A'.repeat(20_000)}`;
+    handleAcpUpdate(
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'imggen_1',
+        kind: 'other',
+        title: 'Image generation',
+        status: 'completed',
+        rawOutput: {
+          status: 'completed',
+          revisedPrompt: 'Anime MOBA river arena',
+          savedPath: '/tmp/generated.png',
+          result: fakePngB64,
+        },
+      },
+      cb,
+      tracker,
+    );
+    assert.equal(results[2]?.text, '已保存：/tmp/generated.png\nPrompt: Anime MOBA river arena');
+    assert.deepEqual(results[2]?.images, [{ kind: 'inline', data: fakePngB64, mimeType: 'image/png' }]);
   });
 
   it('maps ACP permission request into nopear Prompt with option lookup and synthetic session-allow', () => {
@@ -322,6 +421,335 @@ describe('AcpSessionHost end-to-end with fake ACP servers', () => {
       assert.equal(meta.get(created.id)!.lastActivityAt, users[users.length - 2]!.ts);
 
       await host.shutdown();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('completes the full Claude Code background task notification & autonomous follow-up wakeup loop (including deferredSettle subagents)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nopear-acp-bg-loop-'));
+    try {
+      const fakeClaudePath = join(dir, 'fake-claude-bg.cjs');
+      const fakeClaudeCode = `#!/usr/bin/env node
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('close', () => process.exit(0));
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {
+      protocolVersion: 1,
+      agentInfo: { name: 'claude-code-acp', version: '1.0.0' },
+      agentCapabilities: { loadSession: true },
+      _meta: { steering: { supported: true } },
+    }});
+    return;
+  }
+  if (msg.method === 'session/new' || msg.method === 'session/load') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId || 'cc_sess_bg_1' } });
+    return;
+  }
+  if (msg.method === 'session/set_config_option' || msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId;
+    const text = (msg.params.prompt || []).map((b) => b.text || '').join('\\n');
+
+    // Scenario A: Background Bash task -> Turn 1 resolves immediately, then 70ms later task_notification + autonomous turn
+    if (text.includes('RUN_BG_BASH')) {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc_bg_bash_1',
+        title: 'Bash',
+        kind: 'execute',
+        rawInput: { command: 'npm test', description: 'Run full unit test suite', run_in_background: true },
+      }}});
+      send({ jsonrpc: '2.0', method: '_claude/sdkMessage', params: {
+        sessionId: sid,
+        message: {
+          type: 'system',
+          subtype: 'task_started',
+          task_id: 'b_test_99',
+          task_type: 'local_bash',
+          description: 'Run full unit test suite',
+          is_backgrounded: true,
+          tool_use_id: 'tc_bg_bash_1',
+        },
+      }});
+      send({ jsonrpc: '2.0', method: 'session/update', params: { update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc_bg_bash_1',
+        title: 'Bash',
+        status: 'completed',
+        rawOutput: 'Command running in background with ID: b_test_99. Output is being written to: /tmp/b_test_99.output',
+      }}});
+      send({ jsonrpc: '2.0', method: 'session/update', params: { update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '已在后台启动全量单测，完成后我会立刻汇报。' },
+      }}});
+      send({ jsonrpc: '2.0', method: '_claude/sdkMessage', params: {
+        sessionId: sid,
+        message: { type: 'result', num_turns: 1, is_error: false },
+      }});
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+
+      // 70ms after Turn 1 already ended: background task finishes and Claude wakes up autonomously!
+      setTimeout(() => {
+        send({ jsonrpc: '2.0', method: '_claude/sdkMessage', params: {
+          sessionId: sid,
+          message: {
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 'b_test_99',
+            status: 'completed',
+            summary: '179 passed, 0 failed in 4.2s',
+            output_file: '/tmp/b_test_99.output',
+            tool_use_id: 'tc_bg_bash_1',
+          },
+        }});
+        send({ jsonrpc: '2.0', method: '_claude/sdkMessage', params: {
+          sessionId: sid,
+          message: { type: 'system', subtype: 'status', status: 'requesting' },
+        }});
+        // Placeholder num_turns: 0 result must NOT prematurely close the autonomous turn
+        send({ jsonrpc: '2.0', method: '_claude/sdkMessage', params: {
+          sessionId: sid,
+          message: { type: 'result', num_turns: 0, is_error: false, origin: { kind: 'task-notification' } },
+        }});
+        setTimeout(() => {
+          send({ jsonrpc: '2.0', method: 'session/update', params: { update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '后台全量单测已全部通过（179/179），无任何回归失败。' },
+          }}});
+          send({ jsonrpc: '2.0', method: '_claude/sdkMessage', params: {
+            sessionId: sid,
+            message: { type: 'result', num_turns: 1, is_error: false, origin: { kind: 'task-notification' } },
+          }});
+        }, 25);
+      }, 70);
+      return;
+    }
+
+    // Scenario B: Background Subagent -> claude-agent-acp holds session/prompt open (deferredSettle) until subagent finishes
+    if (text.includes('RUN_BG_SUBAGENT')) {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc_bg_sub_1',
+        title: 'Agent',
+        kind: 'other',
+        rawInput: { description: 'Audit auth token rotation', subagent_type: 'Explore', run_in_background: true },
+      }}});
+      send({ jsonrpc: '2.0', method: '_claude/sdkMessage', params: {
+        sessionId: sid,
+        message: {
+          type: 'system',
+          subtype: 'task_started',
+          task_id: 'sub_auth_1',
+          task_type: 'local_agent',
+          subagent_type: 'Explore',
+          description: 'Audit auth token rotation',
+          is_backgrounded: true,
+          tool_use_id: 'tc_bg_sub_1',
+        },
+      }});
+      send({ jsonrpc: '2.0', method: 'session/update', params: { update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc_bg_sub_1',
+        title: 'Agent',
+        status: 'completed',
+        rawOutput: 'Async agent launched successfully. agentId: sub_auth_1',
+      }}});
+      send({ jsonrpc: '2.0', method: 'session/update', params: { update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '后台子 Agent 已开始审计鉴权模块，你可以随时继续提问。' },
+      }}});
+      // Turn 1 result arrives, while session/prompt RPC response is held open!
+      send({ jsonrpc: '2.0', method: '_claude/sdkMessage', params: {
+        sessionId: sid,
+        message: { type: 'result', num_turns: 1, is_error: false },
+      }});
+
+      setTimeout(() => {
+        send({ jsonrpc: '2.0', method: '_claude/sdkMessage', params: {
+          sessionId: sid,
+          message: {
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 'sub_auth_1',
+            status: 'completed',
+            summary: 'Refresh token rotation is atomic and replay-safe',
+            tool_use_id: 'tc_bg_sub_1',
+          },
+        }});
+        setTimeout(() => {
+          send({ jsonrpc: '2.0', method: 'session/update', params: { update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '鉴权子 Agent 审计完成：Refresh Token 轮换具备原子性与防重放保护。' },
+          }}});
+          send({ jsonrpc: '2.0', method: '_claude/sdkMessage', params: {
+            sessionId: sid,
+            message: { type: 'result', num_turns: 1, is_error: false, origin: { kind: 'task-notification' } },
+          }});
+          send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        }, 25);
+      }, 80);
+      return;
+    }
+  }
+});
+`;
+      writeFileSync(fakeClaudePath, fakeClaudeCode, 'utf8');
+      chmodSync(fakeClaudePath, 0o755);
+
+      const meta = new MetaStore(join(dir, 'sessions.json'));
+      await meta.load();
+      const blobs = new BlobStore(join(dir, 'blobs'));
+      const cfg: WorkerConfig = {
+        saasUrl: 'http://127.0.0.1:9999',
+        bootstrapToken: null,
+        label: 'test-worker',
+        home: dir,
+        agentDir: join(dir, 'agent'),
+        sessionsDir: join(dir, 'sessions'),
+        blobsDir: join(dir, 'blobs'),
+        defaultCwd: dir,
+        defaultModel: '',
+        defaultThinking: 'medium',
+        piAuthPath: '',
+        piModelsPath: '',
+        persona: 'test',
+        askTimeoutMs: 0,
+        idleDisposeMs: 60_000,
+        version: '3.2.0',
+        e2e: 'auto',
+        cardWip: 1,
+        installCode: null,
+        envFile: '',
+        dnsOrder: 'ipv4first',
+        autoTitle: false,
+        autoUpdate: false,
+        claudeBin: fakeClaudePath,
+        agyBin: fakeClaudePath,
+      } as WorkerConfig;
+
+      // Verify Claude launch spec enables emitRawSDKMessages for task & result boundaries
+      const claudeSpec = buildAcpLaunchSpec('claude', cfg, { systemPromptAppend: 'global memory' });
+      const claudeMeta = claudeSpec.sessionMeta?.({ protocolVersion: 1 }) as {
+        claudeCode?: { emitRawSDKMessages?: Array<{ type: string; subtype?: string }> };
+      };
+      assert.ok(Array.isArray(claudeMeta?.claudeCode?.emitRawSDKMessages));
+      assert.ok(claudeMeta!.claudeCode!.emitRawSDKMessages!.some((f) => f.subtype === 'task_notification'));
+      assert.ok(claudeMeta!.claudeCode!.emitRawSDKMessages!.some((f) => f.type === 'result'));
+
+      const machineTransitions: Array<{ status: string; taskCount: number; preview: string }> = [];
+      let host!: AcpSessionHost;
+      let trackedId = '';
+      host = new AcpSessionHost({
+        config: cfg,
+        meta,
+        blobs,
+        workerId: 'w1',
+        notify: (id) => {
+          if (trackedId && id === trackedId) {
+            const m = meta.get(id);
+            if (m) {
+              const s = host.toSession(m);
+              machineTransitions.push({ status: s.status, taskCount: s.taskCount, preview: s.preview });
+            }
+          }
+        },
+      });
+
+      const created = await host.create(
+        {
+          runtime: 'agy',
+          text: '',
+          clientMsgId: 'c_bg_init',
+        },
+        { autoStart: false },
+      );
+      trackedId = created.id;
+
+      try {
+        // --- Scenario A: Background Bash + Between-Turn Autonomous Follow-up ---
+      await host.send({ sessionId: created.id, text: 'RUN_BG_BASH', clientMsgId: 'c_bg_1' });
+      await host.waitIdle(created.id);
+
+      // Right after Turn 1 completes: status is idle, but taskCount === 1!
+      const afterTurn1 = host.toSession(meta.get(created.id)!);
+      assert.equal(afterTurn1.status, 'idle');
+      assert.equal(afterTurn1.taskCount, 1);
+      assert.match(afterTurn1.preview, /已在后台启动全量单测/);
+
+      // Wait for background task completion + autonomous wakeup turn to finish
+      const t0 = Date.now();
+      while (true) {
+        const s = host.toSession(meta.get(created.id)!);
+        if (s.taskCount === 0 && s.status === 'idle' && /179\/179/.test(s.preview)) break;
+        if (Date.now() - t0 > 4000) {
+          throw new Error(`timed out waiting for autonomous background followup; transitions=${JSON.stringify(machineTransitions)}`);
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
+      const pageA = await host.page({ sessionId: created.id });
+      const sysNoticesA = pageA.messages.filter((m) => m.role === 'system' && m.notice?.kind === 'subagent');
+      assert.equal(sysNoticesA.length, 1);
+      assert.equal(sysNoticesA[0]!.notice?.status, 'completed');
+      assert.equal(sysNoticesA[0]!.notice?.agent, 'bash');
+      const sysTextA = (sysNoticesA[0]!.blocks[0] as { type: 'text'; text: string }).text;
+      assert.match(sysTextA, /179 passed, 0 failed/);
+
+      const assistantsA = pageA.messages.filter((m) => m.role === 'assistant');
+      assert.equal(assistantsA.length, 3);
+      assert.match(JSON.stringify(assistantsA[2]!.blocks), /后台全量单测已全部通过（179\/179）/);
+
+      // Verify machine.watch saw a real running -> idle transition for the autonomous wakeup (which triggers engine.onNotice)
+      const autoIdleIdx = machineTransitions.findIndex((t) => /179\/179/.test(t.preview) && t.status === 'idle');
+      assert.ok(autoIdleIdx > 0, `expected autonomous idle transition in ${JSON.stringify(machineTransitions)}`);
+      assert.ok(
+        machineTransitions.slice(0, autoIdleIdx).some((t) => t.taskCount === 0 && t.status === 'running'),
+        `expected autonomous running transition before idle in ${JSON.stringify(machineTransitions)}`,
+      );
+
+      // --- Scenario B: Background Subagent with held session/prompt (deferredSettle) ---
+      await host.send({ sessionId: created.id, text: 'RUN_BG_SUBAGENT', clientMsgId: 'c_bg_2' });
+
+      // Within ~40ms Turn 1's result arrives while subagent is still running: session becomes idle with taskCount === 1!
+      const tSub0 = Date.now();
+      while (true) {
+        const s = host.toSession(meta.get(created.id)!);
+        if (s.status === 'idle' && s.taskCount === 1 && /后台子 Agent 已开始审计/.test(s.preview)) break;
+        if (Date.now() - tSub0 > 2000) {
+          throw new Error(`timed out waiting for deferredSettle idle release; cur=${JSON.stringify(host.toSession(meta.get(created.id)!))}`);
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+
+      // Then subagent finishes and follow-up reply lands cleanly
+      const tSub1 = Date.now();
+      while (true) {
+        const s = host.toSession(meta.get(created.id)!);
+        if (s.status === 'idle' && s.taskCount === 0 && /防重放保护/.test(s.preview)) break;
+        if (Date.now() - tSub1 > 4000) {
+          throw new Error(`timed out waiting for background subagent followup; cur=${JSON.stringify(host.toSession(meta.get(created.id)!))}`);
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
+      const pageB = await host.page({ sessionId: created.id });
+      const sysNoticesB = pageB.messages.filter((m) => m.role === 'system' && m.notice?.kind === 'subagent');
+      assert.equal(sysNoticesB.length, 2);
+      assert.equal(sysNoticesB[1]!.notice?.agent, 'Explore');
+      assert.equal(sysNoticesB[1]!.notice?.status, 'completed');
+      } finally {
+        await host.shutdown();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -581,6 +1009,126 @@ describe('LocalMcpBridge', () => {
       assert.equal(meta.get(created.id)?.title, 'Game Jam 投放复盘');
 
       await host.shutdown();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('interrupts unresponsive ACP turns within cancelGraceMs and ignores late post-cancel updates without zombie revival', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nopear-acp-stop-'));
+    try {
+      const fakeStuck = join(dir, 'fake-stuck.cjs');
+      writeFileSync(
+        fakeStuck,
+        [
+          `#!/usr/bin/env node`,
+          `const readline = require('node:readline');`,
+          `const rl = readline.createInterface({ input: process.stdin });`,
+          `function out(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }`,
+          `rl.on('close', () => process.exit(0));`,
+          `rl.on('line', (line) => {`,
+          `  if (!line.trim()) return;`,
+          `  const m = JSON.parse(line);`,
+          `  if (m.method === 'initialize') {`,
+          `    out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });`,
+          `    return;`,
+          `  }`,
+          `  if (m.method === 'session/new') {`,
+          `    out({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'sess_stuck_1' } });`,
+          `    return;`,
+          `  }`,
+          `  if (m.method === 'session/set_model' || m.method === 'session/set_mode' || m.method === 'session/set_config_option') {`,
+          `    out({ jsonrpc: '2.0', id: m.id, result: {} });`,
+          `    return;`,
+          `  }`,
+          `  if (m.method === 'session/prompt') {`,
+          `    const text = (m.params.prompt || []).map((b) => b.text || '').join('\\n');`,
+          `    if (text.includes('LATE_CHUNK_AFTER_CANCEL')) {`,
+          `      out({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working...' } } } });`,
+          `      global.__promptId = m.id;`,
+          `      return;`,
+          `    }`,
+          `    // Otherwise: completely ignore session/cancel to simulate a hung shell/MCP tool!`,
+          `    out({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Stuck tool...' } } } });`,
+          `    return;`,
+          `  }`,
+          `  if (m.method === 'session/cancel' && global.__promptId) {`,
+          `    const pid = global.__promptId;`,
+          `    global.__promptId = null;`,
+          `    out({ jsonrpc: '2.0', id: pid, result: { stopReason: 'cancelled' } });`,
+          `    // Emit a late trailing tool_call_update 40ms AFTER prompt already resolved cancelled!`,
+          `    setTimeout(() => {`,
+          `      out({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'tool_call_update', toolCallId: 'late_exec_1', status: 'completed', rawOutput: 'late output' } } });`,
+          `    }, 40);`,
+          `    return;`,
+          `  }`,
+          `});`,
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+
+      const meta = new MetaStore(join(dir, 'sessions.json'));
+      await meta.load();
+      const blobs = new BlobStore(join(dir, 'blobs'));
+      const cfg = {
+        home: dir,
+        sessionsDir: join(dir, 'sessions'),
+        blobsDir: join(dir, 'blobs'),
+        saasUrl: 'http://127.0.0.1:0',
+        bootstrapToken: null,
+        label: 'test',
+        defaultModel: 'm',
+        defaultThinking: 'medium',
+        defaultCwd: dir,
+        idleDisposeMs: 0,
+        askTimeoutMs: 5000,
+        e2e: 'auto',
+        openrouterFreeSync: false,
+        openrouterFreeIntervalMs: null,
+        cardWip: 1,
+        installCode: null,
+        envFile: '',
+        dnsOrder: 'ipv4first',
+        autoTitle: false,
+        autoUpdate: false,
+        agyBin: fakeStuck,
+      } as unknown as WorkerConfig;
+
+      const host = new AcpSessionHost({
+        config: cfg,
+        meta,
+        blobs,
+        workerId: 'w1',
+        notify: () => {},
+        cancelGraceMs: 120,
+      });
+
+      const created = await host.create({ runtime: 'agy', text: '', clientMsgId: 'c_stop_init' }, { autoStart: false });
+      try {
+        // 1) Late trailing `tool_call_update` after `session/cancel` MUST NOT resurrect a zombie running turn
+        await host.send({ sessionId: created.id, text: 'LATE_CHUNK_AFTER_CANCEL', clientMsgId: 'c_stop_1' });
+        await new Promise((r) => setTimeout(r, 60));
+        assert.equal(host.statusOf(created.id), 'running');
+        await host.interrupt(created.id);
+        await host.waitIdle(created.id);
+        assert.equal(host.statusOf(created.id), 'idle');
+
+        // Wait past the 40ms late trailing `tool_call_update` and assert session stays idle (zero zombie revival!)
+        await new Promise((r) => setTimeout(r, 100));
+        assert.equal(host.statusOf(created.id), 'idle');
+
+        // 2) Hung adapter ignoring `session/cancel` is terminated automatically within `cancelGraceMs`
+        await host.send({ sessionId: created.id, text: 'TOTALLY_STUCK', clientMsgId: 'c_stop_2' });
+        await new Promise((r) => setTimeout(r, 60));
+        assert.equal(host.statusOf(created.id), 'running');
+        const tStop = Date.now();
+        await host.interrupt(created.id);
+        await host.waitIdle(created.id);
+        assert.ok(Date.now() - tStop < 1500, 'hung ACP child must be force-terminated promptly');
+        assert.equal(host.statusOf(created.id), 'idle');
+      } finally {
+        await host.shutdown();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

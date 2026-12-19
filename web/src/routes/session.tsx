@@ -351,7 +351,7 @@ export function SessionView({
 
   return (
     <FilePreviewProvider workerId={workerId} sessionId={sessionId} onOpenTarget={openDockFile}>
-    <div className="flex h-full">
+    <div className="flex h-full w-full min-w-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col">
         {!embedded && (
           <header className="panel safe-top flex min-h-12 shrink-0 items-center gap-1.5 border-b px-2.5 md:gap-2.5 md:px-4">

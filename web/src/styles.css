@@ -76,6 +76,10 @@
 html, body, #root { height: 100%; height: 100dvh; }
 html { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
 body { @apply bg-app text-ink antialiased; font-family: var(--font-sans); font-size: 14px; }
+html.dot-transparent, html.dot-transparent body, html.dot-transparent #root {
+  background: transparent !important;
+  overflow: hidden;
+}
 
 /* Eliminate 300ms double-tap zoom delay on interactive controls. */
 button, a, select, input, textarea, [role="button"] { touch-action: manipulation; }
@@ -97,6 +101,7 @@ button, a, select, input, textarea, [role="button"] { touch-action: manipulation
 .app-drag { -webkit-app-region: drag; }
 .app-no-drag { -webkit-app-region: no-drag; }
 body.workbench-dragging .app-drag { -webkit-app-region: no-drag !important; }
+body.workbench-dragging [data-persistent-browser] { pointer-events: none !important; }
 
 @utility safe-top { padding-top: env(safe-area-inset-top); }
 @utility safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
@@ -125,6 +130,19 @@ body.workbench-dragging .app-drag { -webkit-app-region: no-drag !important; }
   color: color-mix(in oklab, var(--ink) 94%, var(--subtle));
   overflow-wrap: break-word;
   word-break: normal;
+}
+
+.prose-mini .prose-chat {
+  font-size: 12.5px;
+  line-height: 1.58;
+}
+.prose-mini .prose-chat p {
+  margin: 0.4rem 0;
+}
+.prose-mini .prose-chat pre {
+  font-size: 11.5px;
+  padding: 0.55rem 0.7rem;
+  margin: 0.5rem 0;
 }
 
 @layer components {

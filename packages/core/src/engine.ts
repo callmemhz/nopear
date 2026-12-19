@@ -9,6 +9,7 @@ import {
   SSE_PING_MS, SSE_STALL_MS,
 } from '@nopear/protocol';
 import { b64url, fromB64url, generateClientKey, publicKeyOf, randomId, type KeyPair } from './crypto';
+import { attachDotLiveRadar, isDotSession } from './dot';
 import type { KV, Platform } from './platform';
 import { SaasClient, SaasError } from './saas';
 import { RpcCallError, WorkerChannel } from './channel';
@@ -129,6 +130,10 @@ export interface NoPearEngine {
   onBrowserRequest(
     listener: (req: { workerId: string; reqId: string; action: Record<string, unknown> }) => void,
   ): () => void;
+  /** Desktop host hint: `workerId` has a live local Unix socket shortcut on this machine, so its data plane
+   *  (`machine.watch`, `session.watch`, `rpc`) stays immediately reachable even before `/api/events` connects or
+   *  during transient SaaS/proxy disconnects. Pass `null` when the local shortcut stops. */
+  setLocalDirectWorker(workerId: string | null): void;
   /** Write pending snapshot- and timeline-cache updates now (hosts call it on page hide / app background). */
   flushCache(): void;
   /** Health-check every long-lived stream now (hosts call it when the page becomes visible / the network comes back /
@@ -212,6 +217,8 @@ export function createNoPearEngine(opts: {
   let saas = new SaasClient({ baseUrl: opts.defaultSaasUrl, platform, getToken: () => get().token });
   let clientKey: KeyPair | null = null;
   let life = new AbortController();               // aborted on logout/dispose
+  let localDirectWorkerId: string | null = null;
+  const saasOnline = new Map<string, boolean>();
   const channels = new Map<string, WorkerChannel>();
   const machineWatch = new Map<string, AbortController>();
   /** dead: the watch loop exited (end / auth failure) but views still hold refs; openSession revives it. */
@@ -283,13 +290,6 @@ export function createNoPearEngine(opts: {
   // ---------- state helpers ----------
   function upsertSession(workerId: string, s: Session) {
     const prev = get().sessions[workerId]?.[s.id];
-    if (prev) {
-      if (prev.status === 'running' && s.status === 'idle') notify({ kind: 'session.idle', workerId, sessionId: s.id, title: s.title });
-      if (prev.status === 'running' && s.status === 'error') notify({ kind: 'session.error', workerId, sessionId: s.id, title: s.title });
-      // While a session.watch is open, prompt.opened drives the notice (deduped by prompt id).
-      const sw = sessionWatch.get(sessionKey(workerId, s.id));
-      if (s.promptCount > prev.promptCount && (!sw || sw.dead)) notify({ kind: 'prompt', workerId, sessionId: s.id, title: s.title });
-    }
     set((st) => {
       const key = sessionKey(workerId, s.id);
       const tl = st.timelines[key];
@@ -298,6 +298,13 @@ export function createNoPearEngine(opts: {
         ...(tl ? { timelines: { ...st.timelines, [key]: { ...tl, session: s } } } : {}),
       };
     });
+    if (prev) {
+      if (prev.status === 'running' && s.status === 'idle') notify({ kind: 'session.idle', workerId, sessionId: s.id, title: s.title });
+      if (prev.status === 'running' && s.status === 'error') notify({ kind: 'session.error', workerId, sessionId: s.id, title: s.title });
+      // While a session.watch is open, prompt.opened drives the notice (deduped by prompt id).
+      const sw = sessionWatch.get(sessionKey(workerId, s.id));
+      if (s.promptCount > prev.promptCount && (!sw || sw.dead)) notify({ kind: 'prompt', workerId, sessionId: s.id, title: s.title });
+    }
   }
   function updateTimeline(key: string, f: (t: TimelineState) => TimelineState) {
     set((st) => ({ timelines: { ...st.timelines, [key]: f(st.timelines[key] ?? emptyTimeline()) } }));
@@ -456,8 +463,11 @@ export function createNoPearEngine(opts: {
     machineWatch.delete(workerId);
   }
   function applyMachine(m: Machine) {
-    set((st) => ({ machines: { ...st.machines, [m.workerId]: m } }));
-    if (m.online) {
+    saasOnline.set(m.workerId, m.online);
+    const effectiveOnline = m.online || m.workerId === localDirectWorkerId;
+    const nextMachine = effectiveOnline === m.online ? m : { ...m, online: effectiveOnline };
+    set((st) => ({ machines: { ...st.machines, [m.workerId]: nextMachine } }));
+    if (effectiveOnline) {
       if (get().machineConn[m.workerId] === 'offline') setConn(m.workerId, 'connecting');
       startMachineWatch(m.workerId);
     } else {
@@ -466,6 +476,7 @@ export function createNoPearEngine(opts: {
     }
   }
   function forgetMachine(workerId: string) {
+    saasOnline.delete(workerId);
     stopMachineWatch(workerId);
     set((st) => {
       const drop = <T,>(r: Record<string, T>) => { const n = { ...r }; delete n[workerId]; return n; };
@@ -674,6 +685,9 @@ export function createNoPearEngine(opts: {
     life = new AbortController();
     const key = await ensureClientKey();
     set({ clientPub: key.pub });
+    if (localDirectWorkerId && get().machines[localDirectWorkerId]) {
+      startMachineWatch(localDirectWorkerId);
+    }
     try {
       const { user, role, allowlistEnabled } = await saas.me();
       const prev = get().user;
@@ -709,6 +723,7 @@ export function createNoPearEngine(opts: {
     collabGen++;
     collabBuffer = null;
     settingsLive = false;
+    saasOnline.clear();
     set({ drafts: {}, token: null, user: null, access: null, machines: {}, machineConn: {}, workerInfo: {}, sessions: {}, timelines: {}, ...COLLAB_EMPTY, syncing: false });
   }
   /** The token belongs to a different account than the state on screen: drop that account's state + cache. */
@@ -721,6 +736,7 @@ export function createNoPearEngine(opts: {
     collabGen++;
     collabBuffer = null;
     settingsLive = false;
+    saasOnline.clear();
     set({ user: null, access: null, machines: {}, machineConn: {}, workerInfo: {}, sessions: {}, timelines: {}, ...COLLAB_EMPTY, syncing: false });
   }
 
@@ -788,7 +804,13 @@ export function createNoPearEngine(opts: {
       && (['machines', 'workerInfo', 'sessions', 'projects', 'cards', 'sessionIndex'] as const).every((k) => isRecord(snap[k]));
     if (!ok) { await platform.storage.remove(key).catch(() => {}); return false; }
     const c = snap as unknown as CacheSnapshot;
-    const machines = Object.fromEntries(Object.entries(c.machines).map(([id, m]) => [id, { ...m, online: false }]));
+    saasOnline.clear();
+    const machines = Object.fromEntries(
+      Object.entries(c.machines).map(([id, m]) => {
+        saasOnline.set(id, false);
+        return [id, { ...m, online: id === localDirectWorkerId }];
+      }),
+    );
     const known = <T,>(r: Record<string, T>) => Object.fromEntries(Object.entries(r).filter(([id]) => id in machines));
     cachePtr = JSON.stringify({ saasUrl: url, userId: ptr.userId });
     set({
@@ -970,7 +992,19 @@ export function createNoPearEngine(opts: {
 
   async function sendWith(workerId: string, sessionId: string, clientMsgId: string, text: string, o: { attachments?: Attachment[]; delivery?: 'followUp' | 'steer' }) {
     const key = sessionKey(workerId, sessionId);
-    const args: RpcArgs<'messages.send'> = { sessionId, text, clientMsgId };
+    const st = get();
+    const sess = st.sessions[workerId]?.[sessionId] ?? st.timelines[key]?.session;
+    const wireText =
+      sess && isDotSession(sess) && text.trim() && !text.trim().startsWith('/')
+        ? attachDotLiveRadar(text, {
+            dotSessionId: sessionId,
+            dotWorkerId: workerId,
+            allSessions: Object.values(st.sessions).flatMap((byId) => Object.values(byId)),
+            machines: st.machines,
+            projects: st.projects,
+          })
+        : text;
+    const args: RpcArgs<'messages.send'> = { sessionId, text: wireText, clientMsgId };
     if (o.attachments) args.attachments = o.attachments;
     if (o.delivery) args.delivery = o.delivery;
     try {
@@ -1098,7 +1132,22 @@ export function createNoPearEngine(opts: {
       if (patch.delivery !== undefined) args.delivery = patch.delivery;
       await rpc(workerId, 'messages.queue.update', args);
     },
-    async interrupt(workerId, sessionId) { await rpc(workerId, 'sessions.interrupt', { sessionId }); },
+    async interrupt(workerId, sessionId) {
+      try {
+        await rpc(workerId, 'sessions.interrupt', { sessionId });
+      } catch (e) {
+        if (e instanceof RpcCallError && e.code === 'conflict') {
+          try {
+            const { session } = await rpc(workerId, 'sessions.get', { sessionId });
+            upsertSession(workerId, session);
+            return;
+          } catch {
+            // Fall through if refresh fails
+          }
+        }
+        throw e;
+      }
+    },
     async resumeSession(workerId, sessionId) { await rpc(workerId, 'sessions.resume', { sessionId }); },
     async rewind(workerId, sessionId, messageId) {
       const { undoneText } = await rpc(workerId, 'sessions.rewind', { sessionId, messageId });
@@ -1329,6 +1378,26 @@ export function createNoPearEngine(opts: {
     },
     onNotice(l) { listeners.add(l); return () => { listeners.delete(l); }; },
     onBrowserRequest(l) { browserRequestListeners.add(l); return () => { browserRequestListeners.delete(l); }; },
+    setLocalDirectWorker(workerId) {
+      const next = workerId && workerId.trim() ? workerId.trim() : null;
+      if (next === localDirectWorkerId) return;
+      const prev = localDirectWorkerId;
+      localDirectWorkerId = next;
+      if (prev && get().machines[prev]) {
+        const remoteOnline = saasOnline.get(prev) === true;
+        applyMachine({ ...get().machines[prev]!, online: remoteOnline });
+      }
+      if (next && get().machines[next]) {
+        const remoteOnline = saasOnline.get(next) === true;
+        if (get().token && clientKey) {
+          applyMachine({ ...get().machines[next]!, online: remoteOnline });
+        } else {
+          set((st) => ({
+            machines: { ...st.machines, [next]: { ...st.machines[next]!, online: true } },
+          }));
+        }
+      }
+    },
     flushCache() { if (cacheTimer) writeCache(); flushTimelines(); },
     resume() {
       if (!get().token) return;

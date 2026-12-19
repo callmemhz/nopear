@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { readLocalWorkerDirectInfo } from './local-direct';
 
 export type LocalWorkerStateKind =
   | 'stopped'
@@ -26,6 +27,7 @@ export interface LocalWorkerSnapshot {
   pid: number | null;
   launchdLabel: string | null;
   localWorkerId: string | null;
+  directReady: boolean;
   autoStartEnabled: boolean;
   preventSleepEnabled: boolean;
   recentLogs: string[];
@@ -113,6 +115,7 @@ export class LocalWorkerSupervisor {
   private pid: number | null = null;
   private launchdLabel: string | null = null;
   private localWorkerId: string | null = null;
+  private directReady = false;
   private errorMessage: string | null = null;
   private recentLogs: string[] = [];
   private prefs: SupervisorPrefs;
@@ -156,6 +159,10 @@ export class LocalWorkerSupervisor {
         this.periodicHealthCheck();
       }, 4000);
     }
+  }
+
+  getHomeDir(): string {
+    return this.nopearHomeDir;
   }
 
   private loadPrefs(): SupervisorPrefs {
@@ -222,7 +229,7 @@ export class LocalWorkerSupervisor {
       case 'externalRunning':
         shortLabel = this.launchdLabel
           ? `外部服务运行中 (${this.launchdLabel} · PID ${this.pid ?? '?'})`
-          : `外部进程运行中 (PID ${this.pid ?? '?'})`;
+          : `独立常驻运行中 (PID ${this.pid ?? '?'})`;
         break;
       case 'error':
         shortLabel = `异常：${this.errorMessage ?? '启动失败'}`;
@@ -234,6 +241,7 @@ export class LocalWorkerSupervisor {
       pid: this.pid,
       launchdLabel: this.launchdLabel,
       localWorkerId: this.localWorkerId,
+      directReady: this.directReady,
       autoStartEnabled: this.prefs.autoStartEnabled,
       preventSleepEnabled: this.prefs.preventSleepEnabled,
       recentLogs: this.recentLogs.slice(-120),
@@ -261,6 +269,9 @@ export class LocalWorkerSupervisor {
       this.status = 'running';
       this.pid = this.child.pid;
       this.launchdLabel = null;
+      this.directReady = Boolean(
+        this.localWorkerId && readLocalWorkerDirectInfo(this.nopearHomeDir)?.workerId === this.localWorkerId,
+      );
       return;
     }
 
@@ -274,11 +285,17 @@ export class LocalWorkerSupervisor {
       this.pid = null;
       this.launchdLabel = null;
     }
+    this.directReady = Boolean(
+      this.status === 'externalRunning' &&
+      this.localWorkerId &&
+      readLocalWorkerDirectInfo(this.nopearHomeDir)?.workerId === this.localWorkerId,
+    );
   }
 
   private periodicHealthCheck(): void {
     const prevStatus = this.status;
     const prevPid = this.pid;
+    const prevDirect = this.directReady;
     this.refreshIdentityAndExternalState();
     this.loadLogTail();
 
@@ -292,7 +309,7 @@ export class LocalWorkerSupervisor {
       return;
     }
 
-    if (prevStatus !== this.status || prevPid !== this.pid) {
+    if (prevStatus !== this.status || prevPid !== this.pid || prevDirect !== this.directReady) {
       this.emit();
     }
   }
@@ -456,8 +473,10 @@ export class LocalWorkerSupervisor {
       const child = spawn(nodeBin, args, {
         cwd: join(workerRoot, 'worker'),
         env,
+        detached: true,
         stdio: ['ignore', logFd, logFd],
       });
+      child.unref();
       closeSync(logFd);
 
       this.child = child;
@@ -512,14 +531,15 @@ export class LocalWorkerSupervisor {
 
   stop(): LocalWorkerSnapshot {
     this.intentionalStop = true;
-    if (this.child && this.child.pid) {
+    const pidToStop = this.child?.pid ?? readAliveExternalPid(this.nopearHomeDir, null);
+    if (pidToStop) {
       try {
-        process.kill(this.child.pid, 'SIGTERM');
+        process.kill(pidToStop, 'SIGTERM');
       } catch {
         // Ignore
       }
-      this.child = null;
     }
+    this.child = null;
     this.pid = null;
     this.status = 'stopped';
     this.refreshIdentityAndExternalState();
@@ -540,6 +560,7 @@ export class LocalWorkerSupervisor {
     this.child = null;
     this.pid = null;
     this.status = 'stopped';
+    this.directReady = false;
     this.emit();
 
     await new Promise((r) => setTimeout(r, 700));
@@ -567,18 +588,18 @@ export class LocalWorkerSupervisor {
     return this.start(saasUrl);
   }
 
+  /**
+   * Called when the Electron UI quits or restarts for a client update:
+   * detaches the supervisor timer WITHOUT killing the local worker daemon so running local Agent sessions
+   * continue uninterrupted across UI restarts/updates! (Explicit "停止本机 Worker" still calls `stop()`.)
+   */
   shutdownOnAppQuit(): void {
     if (this.monitorTimer) {
       clearInterval(this.monitorTimer);
       this.monitorTimer = null;
     }
-    this.intentionalStop = true;
-    if (this.child && this.child.pid) {
-      try {
-        process.kill(this.child.pid, 'SIGTERM');
-      } catch {
-        // Ignore
-      }
+    if (this.child) {
+      this.child.unref();
       this.child = null;
     }
   }

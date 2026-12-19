@@ -15,6 +15,7 @@ import { ProjectPage } from './routes/project';
 import { GlobalMemoryPage } from './routes/global-memory';
 import { SettingsPage } from './routes/settings';
 import { AdminPage } from './routes/admin';
+import { DotCompanionPage } from './routes/dot-companion';
 
 const rootRoute = createRootRoute({ component: RootLayout });
 
@@ -25,6 +26,7 @@ const loginRoute = createRoute({
   component: LoginPage,
 });
 const authCallbackRoute = createRoute({ getParentRoute: () => rootRoute, path: '/auth/callback', component: AuthCallbackPage });
+const dotCompanionRoute = createRoute({ getParentRoute: () => rootRoute, path: '/dot', component: DotCompanionPage });
 
 /** Everything below requires a SaaS login; unauthenticated visits bounce to /login (with return path). */
 const appRoute = createRoute({
@@ -68,6 +70,7 @@ const adminRoute = createRoute({ getParentRoute: () => appRoute, path: '/admin',
 const routeTree = rootRoute.addChildren([
   loginRoute,
   authCallbackRoute,
+  dotCompanionRoute,
   appRoute.addChildren([
     homeRoute, newSessionRoute, sessionRoute, machinesRoute, claimRoute, memoryRoute, globalMemoryRoute, projectsRoute, projectRoute, boardRoute, settingsRoute, adminRoute,
   ]),

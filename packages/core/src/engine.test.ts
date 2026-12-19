@@ -1312,4 +1312,49 @@ describe('NoPearEngine stream liveness (watchdog + resume)', () => {
     e.resume();
     await until(() => ofOp(fk, 'session.watch').length === 3);
   });
+
+  it('setLocalDirectWorker keeps local machine watch & sessions reachable when SaaS presence drops, and drops back when cleared', async () => {
+    const fk = fakeSaas();
+    const { e, mw } = await bootLive(fk, {});
+    e.setLocalDirectWorker(WID);
+
+    // SaaS tunnel momentarily drops (`online: false` on control plane), but local Unix socket shortcut is active:
+    // the local machine stays online and its watch is NOT torn down!
+    fk.saasEvt({ type: 'machine.updated', machine: { ...machine, online: false } });
+    await sleepMs(40);
+    expect(e.store.getState().machines[WID]?.online).toBe(true);
+    expect(e.store.getState().machineConn[WID]).toBe('online');
+    expect(mw.aborted).toBe(false);
+
+    // When the local direct socket stops while SaaS still says offline, machine transitions cleanly to offline
+    e.setLocalDirectWorker(null);
+    expect(e.store.getState().machines[WID]?.online).toBe(false);
+    expect(e.store.getState().machineConn[WID]).toBe('offline');
+    expect(mw.aborted).toBe(true);
+  });
+
+  it('automatically attaches <dot_live_radar> when sending from any client into a War Room session while keeping optimistic bubble clean', async () => {
+    const fk = fakeSaas();
+    let wireSentText = '';
+    fk.st.rpc = (h) => {
+      if (h.op === 'messages.send') {
+        wireSentText = (h.args as { text: string }).text;
+        return { ok: true, result: { queued: false } };
+      }
+      return { ok: true, result: {} };
+    };
+    const { e, mw } = await bootLive(fk, {});
+    const dotSess = sess({ id: 'dot1', title: '🎯 总控 War Room', isDot: true });
+    const idleTopic = sess({ id: 's_git', title: '部署 Forgejo 自建 Git', status: 'idle', lastActivityAt: '2026-12-18T10:00:00Z' });
+    fk.evt(mw, { type: 'session.updated', session: dotSess });
+    fk.evt(mw, { type: 'session.updated', session: idleTopic });
+    await until(() => Boolean(e.store.getState().sessions[WID]?.dot1 && e.store.getState().sessions[WID]?.s_git));
+
+    await e.send(WID, 'dot1', '帮我查下自建 Git 管理员权限');
+    expect(wireSentText).toContain('<dot_live_radar>');
+    expect(wireSentText).toContain('部署 Forgejo 自建 Git');
+    expect(wireSentText).toContain('session_send');
+    const pendingEntries = Object.values(e.store.getState().timelines[`${WID}/dot1`]?.pending ?? {});
+    expect(pendingEntries[0]?.text).toBe('帮我查下自建 Git 管理员权限');
+  });
 });

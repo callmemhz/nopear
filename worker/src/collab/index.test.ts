@@ -151,7 +151,7 @@ test('hooks are usable before attach: tools report saas_unreachable, no project 
   assert.equal(collab.hooks.systemPromptAppend(meta('s1')), undefined);
   await collab.hooks.onTagged('p1'); // must not throw
   const tools = collab.hooks.extraTools(meta('s1'));
-  assert.equal(tools.length, 15);
+  assert.equal(tools.length, 18);
   const r = await tools[0]!.execute('t1', {} as never, undefined, undefined, undefined as never);
   assert.match((r.content[0] as { text: string }).text, /saas_unreachable/);
 });
@@ -181,13 +181,13 @@ test('onTagged prefetches project memory; systemPromptAppend returns the memory 
   assert.equal(collab.hooks.systemPromptAppend(meta('s2')), '# 用户全局记忆\n\nG-MEM');
 });
 
-test('extraTools(meta) returns 15 tools bound to meta.id', async () => {
+test('extraTools(meta) returns 18 tools bound to meta.id', async () => {
   const { link, host, collab } = setup();
   collab.attach(link, host);
   link.connect();
   await flush();
   const tools = collab.hooks.extraTools(meta('sess-42'));
-  assert.equal(tools.length, 15);
+  assert.equal(tools.length, 18);
   const t = tools.find((x) => x.name === 'card_list')!;
   await t.execute('t1', {} as never, undefined, undefined, undefined as never);
   assert.deepEqual(link.calls.at(-1), { name: 'card_list', args: {}, sessionId: 'sess-42' });

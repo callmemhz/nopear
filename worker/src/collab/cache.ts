@@ -1,6 +1,7 @@
 // Local collaboration cache: the account's project list (for cwd auto-tagging and card paths) and
 // global / project memories (for the synchronous systemPromptAppend hook). Filled via SaaS tools over the tunnel;
 // memory entries go stale after ttlMs — a stale read returns the old value and refreshes in the background.
+import { DOT_WAR_ROOM_SYSTEM_PROMPT, isDotSession } from '@nopear/core/dot';
 import { memoryKey, type MemoryDoc, type MemoryScope, type Project, type ToolName } from '@nopear/protocol';
 import type { CollabLink } from './link';
 
@@ -103,9 +104,12 @@ export class CollabCache {
     return p;
   }
 
-  /** Sync hook: "# 用户全局记忆" (+ "# 项目记忆（<name>）" when tagged) from the local cache; empty sections omitted. */
-  systemPromptAppend(meta: { projectId?: string }): string | undefined {
+  /** Sync hook: War Room guidelines (when isDot) + "# 用户全局记忆" (+ "# 项目记忆（<name>）" when tagged) from the local cache; empty sections omitted. */
+  systemPromptAppend(meta: { projectId?: string; isDot?: boolean; title?: string }): string | undefined {
     const parts: string[] = [];
+    if (isDotSession({ isDot: meta.isDot, title: meta.title ?? '' })) {
+      parts.push(DOT_WAR_ROOM_SYSTEM_PROMPT);
+    }
     const g = this.read('global', null);
     if (g?.trim()) parts.push(`# 用户全局记忆\n\n${g}`);
     if (meta.projectId) {

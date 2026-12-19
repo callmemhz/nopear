@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { activeTaskCount, buildSessionUrl, sessionActivity, SESSION_ACTIVITY_LABEL } from '@nopear/core';
 import { sessionKey, type Session } from '@nopear/protocol';
@@ -10,27 +10,29 @@ import { Popover } from '../components/Popover';
 import type { SidePanelTab } from '../components/SidePanel';
 import { getDesktopBridge, type SplitDirection } from '../lib/desktop';
 import { clearUnreadFor, useUnreadMap } from '../lib/notifications';
-import { openRemoteBrowser } from '../lib/preview';
 import { NewSessionView, useNewSessionDrafts } from '../routes/new-session';
 import { reportError } from '../routes/root';
 import { SessionMoreMenu, SessionView } from '../routes/session';
 import { BrowserPane } from './BrowserPane';
 import { SimulatorPane } from './SimulatorPane';
 import {
+  browserOwnerKeyForTab,
   collectLeaves,
   computeBodyDropZone,
   DRAG_MIME,
   findLeaf,
   getActiveTab,
   isAuxiliaryTab,
+  parseSessionRefFromOwnerKey,
   refKey,
   resolveChatTargetLeaf,
-  topEdgeLeafIds,
-  topLeftLeafId,
   useWorkbench,
+  type EmbeddedBrowserTab,
   type PaneDropZone,
   type PaneLeaf,
   type PaneTab,
+  type SessionBrowserDock,
+  type SessionRef,
   type SplitBranch,
   type SplitNode,
   type WorkbenchDragPayload,
@@ -133,11 +135,12 @@ export function DesktopWorkbench() {
   }, []);
 
   const zoomedLeaf = zoomedPaneId ? findLeaf(root, zoomedPaneId) : undefined;
+  const stageRef = useRef<HTMLDivElement>(null);
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-app">
       <WorkspaceGroupBar groups={groups} activeGroupId={activeGroupId} activeRoot={root} />
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div ref={stageRef} className="relative isolate flex min-h-0 flex-1 overflow-hidden bg-app">
         {zoomedLeaf ? (
           <PaneGroupContainer
             leaf={zoomedLeaf}
@@ -149,8 +152,262 @@ export function DesktopWorkbench() {
         ) : (
           <SplitNodeView node={root} paneCount={paneCount} topLeftId="" topEdges={new Set()} />
         )}
+        <PersistentBrowserLayer
+          stageRef={stageRef}
+          groups={groups}
+          activeGroupId={activeGroupId}
+          activeRoot={root}
+          zoomedPaneId={zoomedPaneId}
+        />
       </div>
     </div>
+  );
+}
+
+interface PersistentBrowserEntry {
+  tabId: string;
+  url: string;
+  workerId?: string;
+  ownerSession: SessionRef | null;
+  groupId: string | null;
+  paneId: string | null;
+  isVisible: boolean;
+}
+
+interface SlotBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Keeps EVERY session's embedded `<BrowserPane>` across ALL Workspace Groups, Split Panes, and Tabs permanently mounted
+ * at a stable top-level React key (`key={tabId}`).
+ * - Switching session tabs, collapsing (`收起`) the embedded browser, switching Workspace Groups (`⌘1`/`⌘2`),
+ *   zooming a pane, or dragging a session tab to another pane/Group NEVER unmounts or reloads `<webview>`!
+ * - Background/collapsed browser tabs retain real non-zero viewport dimensions (`opacity: 0; pointer-events: none; z-index: -10`)
+ *   so background Agents can freely `navigate`, `snapshot`, `click`, `fill`, and `screenshot` without interruption!
+ */
+function PersistentBrowserLayer({
+  stageRef,
+  groups,
+  activeGroupId,
+  activeRoot,
+  zoomedPaneId,
+}: {
+  stageRef: React.RefObject<HTMLDivElement | null>;
+  groups: WorkbenchGroup[];
+  activeGroupId: string;
+  activeRoot: SplitNode;
+  zoomedPaneId: string | null;
+}) {
+  const sessionBrowsers = useWorkbench((s) => s.sessionBrowsers);
+  const focusedPaneId = useWorkbench((s) => s.focusedPaneId);
+  const focusPane = useWorkbench((s) => s.focusPane);
+  const sidebarOpen = useWorkbench((s) => s.sidebarOpen);
+
+  const browserEntries = useMemo<PersistentBrowserEntry[]>(() => {
+    // Map currently visible ownerKeys in the active Group -> their displayed paneId
+    const visibleOwnerPane = new Map<string, string>();
+    const activeGroup = groups.find((g) => g.id === activeGroupId);
+    if (activeGroup) {
+      for (const leaf of collectLeaves(activeGroup.root)) {
+        if (zoomedPaneId && zoomedPaneId !== leaf.id) continue;
+        const activeTab = getActiveTab(leaf);
+        const ok = browserOwnerKeyForTab(activeTab);
+        if (ok && !visibleOwnerPane.has(ok)) {
+          visibleOwnerPane.set(ok, leaf.id);
+        }
+      }
+    }
+
+    // Also find owning groupId/paneId for focus routing even when in another pane
+    const anyOwnerLocation = new Map<string, { groupId: string; paneId: string }>();
+    for (const g of groups) {
+      for (const leaf of collectLeaves(g.root)) {
+        for (const t of leaf.tabs) {
+          const ok = browserOwnerKeyForTab(t);
+          if (ok && !anyOwnerLocation.has(ok)) {
+            anyOwnerLocation.set(ok, { groupId: g.id, paneId: leaf.id });
+          }
+        }
+      }
+    }
+
+    const out: PersistentBrowserEntry[] = [];
+    const seenIds = new Set<string>();
+
+    // 1) Session-bound embedded browsers (`sessionBrowsers[ownerKey]`)
+    for (const [ownerKey, dock] of Object.entries(sessionBrowsers)) {
+      const shownPaneId = visibleOwnerPane.get(ownerKey) ?? null;
+      const loc = anyOwnerLocation.get(ownerKey);
+      const ownerSession = parseSessionRefFromOwnerKey(ownerKey);
+      for (const bt of dock.tabs) {
+        seenIds.add(bt.id);
+        out.push({
+          tabId: bt.id,
+          url: bt.browser.url,
+          workerId: bt.browser.workerId,
+          ownerSession,
+          groupId: shownPaneId ? activeGroupId : (loc?.groupId ?? null),
+          paneId: shownPaneId ?? loc?.paneId ?? null,
+          isVisible: Boolean(shownPaneId && !dock.collapsed && dock.activeTabId === bt.id),
+        });
+      }
+    }
+
+    // 2) Legacy fallback if any standalone `PaneTab.browser` still exists
+    for (const g of groups) {
+      const isActiveGroup = g.id === activeGroupId;
+      for (const leaf of collectLeaves(g.root)) {
+        const activeTab = getActiveTab(leaf);
+        const leafShown = isActiveGroup && (!zoomedPaneId || zoomedPaneId === leaf.id);
+        for (const tab of leaf.tabs) {
+          if (!tab.browser || seenIds.has(tab.id)) continue;
+          seenIds.add(tab.id);
+          out.push({
+            tabId: tab.id,
+            url: tab.browser.url,
+            workerId: tab.browser.workerId,
+            ownerSession: tab.browser.callerKey ? parseSessionRefFromOwnerKey(tab.browser.callerKey) : null,
+            groupId: g.id,
+            paneId: leaf.id,
+            isVisible: leafShown && activeTab.id === tab.id,
+          });
+        }
+      }
+    }
+
+    // Sort deterministically by `tabId` so moving a session tab across panes or across Groups never reorders DOM nodes!
+    out.sort((a, b) => (a.tabId < b.tabId ? -1 : a.tabId > b.tabId ? 1 : 0));
+    return out;
+  }, [sessionBrowsers, groups, activeGroupId, zoomedPaneId]);
+
+  const [slotBoxes, setSlotBoxes] = useState<Record<string, SlotBox>>({});
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 1080, height: 720 });
+  const lastSizesRef = useRef<Record<string, { width: number; height: number }>>({});
+
+  useLayoutEffect(() => {
+    if (browserEntries.length === 0) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    const measure = () => {
+      const sr = stage.getBoundingClientRect();
+      if (sr.width > 0 && sr.height > 0) {
+        setStageSize((prev) =>
+          prev.width === Math.round(sr.width) && prev.height === Math.round(sr.height)
+            ? prev
+            : { width: Math.round(sr.width), height: Math.round(sr.height) },
+        );
+      }
+      const nextBoxes: Record<string, SlotBox> = {};
+      const slots = stage.querySelectorAll<HTMLElement>('[data-browser-slot]');
+      slots.forEach((el) => {
+        const id = el.getAttribute('data-browser-slot');
+        if (!id) return;
+        const r = el.getBoundingClientRect();
+        const box: SlotBox = {
+          left: Math.round(r.left - sr.left),
+          top: Math.round(r.top - sr.top),
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+        };
+        nextBoxes[id] = box;
+        if (box.width > 20 && box.height > 20) {
+          lastSizesRef.current[id] = { width: box.width, height: box.height };
+        }
+      });
+      setSlotBoxes((prev) => {
+        const prevKeys = Object.keys(prev);
+        const nextKeys = Object.keys(nextBoxes);
+        if (
+          prevKeys.length === nextKeys.length &&
+          nextKeys.every((k) => {
+            const a = prev[k];
+            const b = nextBoxes[k]!;
+            return a && a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
+          })
+        ) {
+          return prev;
+        }
+        return nextBoxes;
+      });
+    };
+
+    measure();
+
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(stage);
+    stage.querySelectorAll<HTMLElement>('[data-browser-slot]').forEach((el) => ro?.observe(el));
+    window.addEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [stageRef, browserEntries, sessionBrowsers, activeGroupId, activeRoot, zoomedPaneId, sidebarOpen]);
+
+  if (browserEntries.length === 0) return null;
+
+  const fallbackW = Math.max(480, Math.round(stageSize.width * 0.5));
+  const fallbackH = Math.max(360, stageSize.height - 32);
+
+  return (
+    <>
+      {browserEntries.map((entry) => {
+        const box = entry.isVisible ? slotBoxes[entry.tabId] : undefined;
+        const showForeground = Boolean(entry.isVisible && box && box.width > 0 && box.height > 0);
+        const rawBgSize = lastSizesRef.current[entry.tabId] ?? { width: fallbackW, height: fallbackH };
+        const bgSize = {
+          width: Math.max(320, Math.min(rawBgSize.width, Math.max(480, stageSize.width))),
+          height: Math.max(240, Math.min(rawBgSize.height, Math.max(360, stageSize.height))),
+        };
+
+        return (
+          <div
+            key={entry.tabId}
+            data-persistent-browser={entry.tabId}
+            aria-hidden={!showForeground || undefined}
+            style={
+              showForeground && box
+                ? {
+                    position: 'absolute',
+                    left: box.left,
+                    top: box.top,
+                    width: box.width,
+                    height: box.height,
+                    zIndex: 15,
+                  }
+                : {
+                    position: 'absolute',
+                    left: 0,
+                    top: 0,
+                    width: bgSize.width,
+                    height: bgSize.height,
+                    zIndex: -10,
+                    opacity: 0,
+                    visibility: 'hidden',
+                    pointerEvents: 'none',
+                  }
+            }
+            className="overflow-hidden bg-app"
+          >
+            <BrowserPane
+              tabId={entry.tabId}
+              url={entry.url}
+              workerId={entry.workerId}
+              ownerSession={entry.ownerSession}
+              onFocusPane={() => {
+                if (entry.groupId === activeGroupId && entry.paneId && focusedPaneId !== entry.paneId) {
+                  focusPane(entry.paneId);
+                }
+              }}
+            />
+          </div>
+        );
+      })}
+    </>
   );
 }
 
@@ -177,6 +434,12 @@ function WorkspaceGroupBar({
   const tileActiveGroupTabs = useWorkbench((s) => s.tileActiveGroupTabs);
   const applyPreset = useWorkbench((s) => s.applyPreset);
   const openBrowser = useWorkbench((s) => s.openBrowser);
+  const toggleSessionBrowser = useWorkbench((s) => s.toggleSessionBrowser);
+  const setSessionBrowserCollapsed = useWorkbench((s) => s.setSessionBrowserCollapsed);
+  const selectSessionBrowserTab = useWorkbench((s) => s.selectSessionBrowserTab);
+  const addSessionBrowserTab = useWorkbench((s) => s.addSessionBrowserTab);
+  const closeSessionBrowserTab = useWorkbench((s) => s.closeSessionBrowserTab);
+  const setSessionBrowserRatio = useWorkbench((s) => s.setSessionBrowserRatio);
   const openSimulator = useWorkbench((s) => s.openSimulator);
 
   const sessions = useEngine((s) => s.sessions);
@@ -437,8 +700,8 @@ function WorkspaceGroupBar({
         )}
         <button
           type="button"
-          onClick={() => openBrowser('about:blank', { split: 'horizontal', reuseExisting: true })}
-          title="在右侧面板打开内置浏览器 (⌘⇧B)"
+          onClick={() => openBrowser('about:blank', { reuseExisting: true })}
+          title="在当前会话面板内展开/打开内置浏览器 (⌘⇧B)"
           className="grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
         >
           <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
@@ -671,6 +934,12 @@ function PaneGroupContainer({
   const selectTab = useWorkbench((s) => s.selectTab);
   const addDraftTab = useWorkbench((s) => s.addDraftTab);
   const openBrowser = useWorkbench((s) => s.openBrowser);
+  const toggleSessionBrowser = useWorkbench((s) => s.toggleSessionBrowser);
+  const setSessionBrowserCollapsed = useWorkbench((s) => s.setSessionBrowserCollapsed);
+  const selectSessionBrowserTab = useWorkbench((s) => s.selectSessionBrowserTab);
+  const addSessionBrowserTab = useWorkbench((s) => s.addSessionBrowserTab);
+  const closeSessionBrowserTab = useWorkbench((s) => s.closeSessionBrowserTab);
+  const setSessionBrowserRatio = useWorkbench((s) => s.setSessionBrowserRatio);
   const openSimulator = useWorkbench((s) => s.openSimulator);
   const closeTab = useWorkbench((s) => s.closeTab);
   const closeOtherTabs = useWorkbench((s) => s.closeOtherTabs);
@@ -734,6 +1003,14 @@ function PaneGroupContainer({
   const isChatTarget = chatTargetId === leaf.id;
   const activeTab = getActiveTab(leaf);
   const activeRef = activeTab.session;
+  const activeOwnerKey = browserOwnerKeyForTab(activeTab);
+  const embeddedBrowserDock = useWorkbench((s) =>
+    activeOwnerKey ? s.sessionBrowsers[activeOwnerKey] : undefined,
+  );
+  const embeddedBrowserCount = embeddedBrowserDock?.tabs.length ?? 0;
+  const embeddedBrowserExpanded = Boolean(
+    activeOwnerKey && embeddedBrowserDock && embeddedBrowserCount > 0 && !embeddedBrowserDock.collapsed,
+  );
   const [flashing, setFlashing] = useState(false);
 
   useEffect(() => {
@@ -984,31 +1261,36 @@ function PaneGroupContainer({
             </div>
           )}
 
-          {/* Quick Open Built-in Browser in Right Panel (opens remote machine's shared Chromium when viewing a remote session!) */}
+          {/* Toggle Session-Bound Embedded Browser right inside THIS Session Pane (`可并排/收起`) */}
           <button
             type="button"
             onClick={() => {
-              if (isAuxiliaryTab(activeTab)) {
-                openBrowser('about:blank', { targetPaneId: leaf.id });
-              } else if (activeRef) {
-                void openRemoteBrowser(activeRef.workerId);
+              if (activeOwnerKey) {
+                toggleSessionBrowser(activeOwnerKey);
               } else {
-                openBrowser('about:blank', { targetPaneId: leaf.id });
+                openBrowser('about:blank', { targetPaneId: leaf.id, reuseExisting: true });
               }
             }}
             title={
-              isAuxiliaryTab(activeTab)
-                ? '在此右侧面板新增浏览器标签页'
-                : activeRef
-                  ? '在右侧面板打开此会话所属机器的内置共享浏览器 (⌘⇧B)'
-                  : '在右侧面板打开内置浏览器 (⌘⇧B)'
+              embeddedBrowserCount > 0
+                ? embeddedBrowserExpanded
+                  ? `收起本会话内嵌浏览器（共 ${embeddedBrowserCount} 个标签，后台保持运行）`
+                  : `展开本会话内嵌浏览器（共 ${embeddedBrowserCount} 个后台常驻标签）`
+                : '在此会话面板内打开专属浏览器 (⌘⇧B)'
             }
-            className="grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
+            className={`flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors ${
+              embeddedBrowserExpanded
+                ? 'bg-accent/15 font-medium text-accent hover:bg-accent/25'
+                : embeddedBrowserCount > 0
+                  ? 'bg-hover/80 font-medium text-ink hover:bg-hover'
+                  : 'text-subtle hover:bg-hover hover:text-ink'
+            }`}
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
               <circle cx="12" cy="12" r="9" />
               <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 1 0 18M12 3a14.5 14.5 0 0 0 0 18" />
             </svg>
+            {embeddedBrowserCount > 0 && <span className="tabular-nums">{embeddedBrowserCount}</span>}
           </button>
 
           {/* Quick Open iOS Simulator in Right Panel */}
@@ -1078,18 +1360,14 @@ function PaneGroupContainer({
                 className="flex w-full items-center justify-between rounded-md px-2 py-1.5 hover:bg-hover"
                 onClick={() => {
                   setLayoutMenuOpen(false);
-                  if (isAuxiliaryTab(activeTab)) {
-                    openBrowser('about:blank', { targetPaneId: leaf.id });
+                  if (activeOwnerKey) {
+                    toggleSessionBrowser(activeOwnerKey);
                   } else {
-                    openBrowser('about:blank', {
-                      targetPaneId: leaf.id,
-                      reuseExisting: true,
-                      ...(activeRef ? { split: 'horizontal' as const } : {}),
-                    });
+                    openBrowser('about:blank', { targetPaneId: leaf.id, reuseExisting: true });
                   }
                 }}
               >
-                <span>打开内置浏览器</span>
+                <span>{embeddedBrowserExpanded ? '收起本会话浏览器' : '展开本会话浏览器'}</span>
                 <span className="text-[11px] text-faint">⌘⇧B</span>
               </button>
               <button
@@ -1199,23 +1477,9 @@ function PaneGroupContainer({
         }}
         className="relative min-h-0 flex-1 overflow-hidden"
       >
-        {/* Keep all BrowserPane tabs in this leaf mounted simultaneously so multi-tab `<webview>` instances stay alive across tab switches */}
-        {leaf.tabs
-          .filter((t) => Boolean(t.browser))
-          .map((t) => (
-            <div key={t.id} className={t.id === activeTab.id ? 'h-full w-full' : 'hidden'}>
-              <BrowserPane
-                tabId={t.id}
-                url={t.browser!.url}
-                workerId={t.browser!.workerId}
-                onFocusPane={() => {
-                  if (!isFocused) focusPane(leaf.id);
-                }}
-              />
-            </div>
-          ))}
-
-        {activeTab.browser ? null : activeTab.file ? (
+        {activeTab.browser ? (
+          <div data-browser-slot={activeTab.id} className="h-full w-full" />
+        ) : activeTab.file ? (
           <FilePreviewProvider
             workerId={activeTab.file.target.workerId}
             sessionId={activeTab.file.target.sessionId ?? ''}
@@ -1237,37 +1501,64 @@ function PaneGroupContainer({
               if (!isFocused) focusPane(leaf.id);
             }}
           />
-        ) : activeRef ? (
-          <SessionView
-            key={refKey(activeRef)}
-            workerId={activeRef.workerId}
-            sessionId={activeRef.sessionId}
-            embedded
-            dimComposer={isMultiPane && !isFocused}
-            externalPanel={panel}
-            onExternalPanelChange={setPanel}
-            onOpenForked={(w, newSid) => openSession({ workerId: w, sessionId: newSid }, { split: 'horizontal' })}
-            onConfigTouch={(patch) => updateGroupDefaults(activeGroupId, patch)}
-          />
         ) : (
-          <NewSessionView
-            key={activeTab.id}
-            draftKey={activeTab.id}
-            embedded
-            initialWorkerId={activeTab.prefill?.workerId}
-            initialProjectId={activeTab.prefill?.projectId}
-            groupDefaults={activeGroup?.lastDefaults}
-            groupSessions={activeGroupSessions}
-            onUpdateGroupDefaults={(patch) => updateGroupDefaults(activeGroupId, patch)}
-            onCreated={(w, newSid) => {
-              const paneId = leaf.id;
-              const tabId = activeTab.id;
-              useWorkbench.getState().replaceTabWithSession(paneId, tabId, {
-                workerId: w,
-                sessionId: newSid,
-              });
-            }}
-          />
+          <div className="flex h-full w-full min-h-0 min-w-0 flex-row overflow-hidden">
+            {/* Left Side: Session Chat or New Session Draft */}
+            <div
+              className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+              style={
+                embeddedBrowserExpanded && embeddedBrowserDock
+                  ? { width: `${((1 - embeddedBrowserDock.ratio) * 100).toFixed(3)}%` }
+                  : { width: '100%' }
+              }
+            >
+              {activeRef ? (
+                <SessionView
+                  key={refKey(activeRef)}
+                  workerId={activeRef.workerId}
+                  sessionId={activeRef.sessionId}
+                  embedded
+                  dimComposer={isMultiPane && !isFocused}
+                  externalPanel={panel}
+                  onExternalPanelChange={setPanel}
+                  onOpenForked={(w, newSid) => openSession({ workerId: w, sessionId: newSid }, { split: 'horizontal' })}
+                  onConfigTouch={(patch) => updateGroupDefaults(activeGroupId, patch)}
+                />
+              ) : (
+                <NewSessionView
+                  key={activeTab.id}
+                  draftKey={activeTab.id}
+                  embedded
+                  initialWorkerId={activeTab.prefill?.workerId}
+                  initialProjectId={activeTab.prefill?.projectId}
+                  groupDefaults={activeGroup?.lastDefaults}
+                  groupSessions={activeGroupSessions}
+                  onUpdateGroupDefaults={(patch) => updateGroupDefaults(activeGroupId, patch)}
+                  onCreated={(w, newSid) => {
+                    const paneId = leaf.id;
+                    const tabId = activeTab.id;
+                    useWorkbench.getState().replaceTabWithSession(paneId, tabId, {
+                      workerId: w,
+                      sessionId: newSid,
+                    });
+                  }}
+                />
+              )}
+            </div>
+
+            {/* Right Side: Session-Bound Embedded Browser Drawer (Resizable + Multi-Tab + Collapsible!) */}
+            {embeddedBrowserExpanded && activeOwnerKey && embeddedBrowserDock && (
+              <EmbeddedSessionBrowserDrawer
+                dock={embeddedBrowserDock}
+                bodyRef={bodyRef}
+                onSelectTab={(tid) => selectSessionBrowserTab(activeOwnerKey, tid)}
+                onAddTab={() => addSessionBrowserTab(activeOwnerKey, 'about:blank')}
+                onCloseTab={(tid) => closeSessionBrowserTab(activeOwnerKey, tid)}
+                onCollapse={() => setSessionBrowserCollapsed(activeOwnerKey, true)}
+                onResizeRatio={(r) => setSessionBrowserRatio(activeOwnerKey, r)}
+              />
+            )}
+          </div>
         )}
 
         {bodyDropZone && (
@@ -1279,6 +1570,153 @@ function PaneGroupContainer({
         )}
       </div>
     </div>
+  );
+}
+
+function formatEmbeddedBrowserTabTitle(bt: EmbeddedBrowserTab): string {
+  const info = bt.browser;
+  if (info.title && info.title.trim()) return info.title.trim();
+  if (!info.url || info.url === 'about:blank') return '新网页';
+  try {
+    const u = new URL(info.url);
+    return u.host || info.url;
+  } catch {
+    return info.url;
+  }
+}
+
+function EmbeddedSessionBrowserDrawer({
+  dock,
+  bodyRef,
+  onSelectTab,
+  onAddTab,
+  onCloseTab,
+  onCollapse,
+  onResizeRatio,
+}: {
+  dock: SessionBrowserDock;
+  bodyRef: React.RefObject<HTMLDivElement | null>;
+  onSelectTab: (tabId: string) => void;
+  onAddTab: () => void;
+  onCloseTab: (tabId: string) => void;
+  onCollapse: () => void;
+  onResizeRatio: (ratio: number) => void;
+}) {
+  const activeTab = dock.tabs.find((t) => t.id === dock.activeTabId) ?? dock.tabs[0]!;
+  const widthPct = `${(dock.ratio * 100).toFixed(3)}%`;
+
+  const onSashMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const container = bodyRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const onMove = (ev: MouseEvent) => {
+      const rightShare = (rect.right - ev.clientX) / Math.max(1, rect.width);
+      onResizeRatio(rightShare);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  return (
+    <>
+      {/* 1px hairline divider between Session Chat and its own Embedded Browser */}
+      <div
+        role="separator"
+        aria-label="调整会话内嵌浏览器宽度"
+        onMouseDown={onSashMouseDown}
+        onDoubleClick={() => onResizeRatio(0.5)}
+        title="拖拽调整浏览器宽度 · 双击恢复 50/50"
+        className="app-no-drag relative z-20 h-full w-px shrink-0 cursor-col-resize bg-line transition-colors hover:bg-accent active:bg-accent"
+      >
+        <div className="absolute inset-y-0 -left-1 w-2.5" />
+      </div>
+
+      <div
+        data-testid="session-embedded-browser"
+        style={{ width: widthPct }}
+        className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-app"
+      >
+        {/* Session's Own Embedded Browser Tab Strip */}
+        <div className="flex h-[28px] shrink-0 select-none items-center justify-between border-b border-line bg-side/85">
+          <div className="no-scrollbar flex h-full min-w-0 flex-1 items-center overflow-x-auto">
+            {dock.tabs.map((bt) => {
+              const isActive = bt.id === activeTab.id;
+              const tabTitle = formatEmbeddedBrowserTabTitle(bt);
+              return (
+                <div
+                  key={bt.id}
+                  onClick={() => onSelectTab(bt.id)}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      onCloseTab(bt.id);
+                    }
+                  }}
+                  title={bt.browser.url && bt.browser.url !== 'about:blank' ? `${tabTitle}\n${bt.browser.url}` : tabTitle}
+                  className={`group relative flex h-full max-w-[172px] min-w-[84px] cursor-pointer items-center gap-1 border-r border-line px-2 text-[11.5px] transition-colors ${
+                    isActive
+                      ? 'bg-app font-medium text-ink'
+                      : 'text-subtle hover:bg-hover/75 hover:text-ink'
+                  }`}
+                >
+                  {isActive && <span className="absolute inset-x-0 top-0 h-[2px] bg-accent" />}
+                  <span className="shrink-0 text-[10.5px] leading-none">🌐</span>
+                  <span className="min-w-0 flex-1 truncate">{tabTitle}</span>
+                  <button
+                    type="button"
+                    title="关闭此网页标签"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseTab(bt.id);
+                    }}
+                    className={`grid h-4 w-4 shrink-0 place-items-center rounded text-subtle hover:bg-active hover:text-ink ${
+                      isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-80'
+                    }`}
+                  >
+                    <Icon name="x" size={9.5} />
+                  </button>
+                </div>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={onAddTab}
+              title="在本会话浏览器中新增网页标签"
+              className="mx-1 grid h-5 w-5 shrink-0 place-items-center rounded text-subtle hover:bg-hover hover:text-ink"
+            >
+              <Icon name="plus" size={11.5} />
+            </button>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1 px-1.5">
+            <button
+              type="button"
+              onClick={onCollapse}
+              title="收起本会话浏览器（网页在后台继续运行，Agent 仍可操作，点右上角 🌐 随时展开）"
+              className="inline-flex h-5 items-center gap-0.5 rounded px-1.5 text-[11px] text-subtle transition-colors hover:bg-hover hover:text-ink"
+            >
+              <span>收起</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Active Browser Slot (`PersistentBrowserLayer` overlays the live `<BrowserPane>` at this exact rect!) */}
+        <div className="relative min-h-0 flex-1 overflow-hidden">
+          <div data-browser-slot={activeTab.id} className="h-full w-full" />
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -1355,6 +1793,10 @@ function GroupTabItem({
   const saasUrl = useEngine((s) => s.saasUrl);
   const unreadMap = useUnreadMap();
   const hasUnread = Boolean(!isActive && ref && unreadMap[sessionKey(ref.workerId, ref.sessionId)]);
+  const tabOwnerKey = browserOwnerKeyForTab(tab);
+  const tabBrowserCount = useWorkbench((s) =>
+    tabOwnerKey ? (s.sessionBrowsers[tabOwnerKey]?.tabs.length ?? 0) : 0,
+  );
 
   const [dropSide, setDropSide] = useState<'left' | 'right' | null>(null);
   const [ctxPos, setCtxPos] = useState<{ x: number; y: number } | null>(null);
@@ -1554,6 +1996,14 @@ function GroupTabItem({
       )}
 
       {hasUnread && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
+      {tabBrowserCount > 0 && (
+        <span
+          title={`本会话内嵌了 ${tabBrowserCount} 个常驻浏览器标签`}
+          className="shrink-0 text-[10.5px] leading-none opacity-75"
+        >
+          🌐
+        </span>
+      )}
 
       {canShowClose && (
         <button

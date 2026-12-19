@@ -12,6 +12,7 @@ export interface LocalWorkerSnapshot {
   pid: number | null;
   launchdLabel: string | null;
   localWorkerId: string | null;
+  directReady?: boolean;
   autoStartEnabled: boolean;
   preventSleepEnabled: boolean;
   recentLogs: string[];
@@ -72,6 +73,7 @@ export type DesktopMenuCommand =
       split?: SplitDirection;
       newTab?: boolean;
       preserveFocus?: boolean;
+      caller?: { workerId: string; sessionId: string };
     }
   | { type: 'select-browser-tab-index'; index: number }
   | { type: 'open-simulator'; udid?: string; split?: SplitDirection }
@@ -93,6 +95,15 @@ export interface NoPearDesktopBridge {
     captureScreenshot(webContentsId?: number): Promise<{ dataUrl: string; title: string; url: string } | null>;
     getConsoleLogs(webContentsId?: number): Promise<Array<{ level: string; message: string; source?: string; line?: number; ts: string }>>;
     act(action: Record<string, unknown>): Promise<Record<string, unknown>>;
+    onEnsurePaneRequest?(
+      cb: (req: {
+        reqId: string;
+        url: string;
+        newTab?: boolean;
+        caller?: { workerId: string; sessionId: string };
+        selectTabId?: number;
+      }) => { tabId?: string; existingWcId?: number },
+    ): () => void;
   };
   simulator?: {
     listDevices(): Promise<SimulatorDeviceInfo[]>;
@@ -121,6 +132,14 @@ export interface NoPearDesktopBridge {
     setAutoStart(enabled: boolean, saasUrl?: string): Promise<LocalWorkerSnapshot>;
     setPreventSleep(enabled: boolean): Promise<LocalWorkerSnapshot>;
     onStateChange(cb: (state: LocalWorkerSnapshot) => void): () => void;
+  };
+  dot?: {
+    resize(opts: { width: number; height: number; focus?: boolean; focusable?: boolean }): void;
+    openInWorkbench(workerId: string, sessionId: string): void;
+    getState(): Promise<{ enabled: boolean; visible: boolean }>;
+    setEnabled(enabled: boolean): Promise<{ enabled: boolean; visible: boolean }>;
+    toggleDrawer(): void;
+    onTrigger(cb: (action: 'toggle-drawer' | 'toggle-voice' | 'whats-next') => void): () => void;
   };
   onCommand(cb: (cmd: DesktopMenuCommand) => void): () => void;
 }

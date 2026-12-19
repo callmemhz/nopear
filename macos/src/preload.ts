@@ -33,6 +33,7 @@ export type DesktopMenuCommand =
       split?: 'horizontal' | 'vertical';
       newTab?: boolean;
       preserveFocus?: boolean;
+      caller?: { workerId: string; sessionId: string };
     }
   | { type: 'select-browser-tab-index'; index: number }
   | { type: 'open-simulator'; udid?: string; split?: 'horizontal' | 'vertical' }
@@ -75,6 +76,33 @@ const desktopBridge = {
     },
     act(action: Record<string, unknown>): Promise<Record<string, unknown>> {
       return ipcRenderer.invoke('nopear:browser:act', action);
+    },
+    onEnsurePaneRequest(
+      cb: (req: {
+        reqId: string;
+        url: string;
+        newTab?: boolean;
+        caller?: { workerId: string; sessionId: string };
+        selectTabId?: number;
+      }) => { tabId?: string; existingWcId?: number },
+    ): () => void {
+      const handler = (
+        _ev: unknown,
+        req: {
+          reqId: string;
+          url: string;
+          newTab?: boolean;
+          caller?: { workerId: string; sessionId: string };
+          selectTabId?: number;
+        },
+      ) => {
+        const res = cb(req);
+        ipcRenderer.send('nopear:browser:ensure-pane:res', { reqId: req.reqId, ...res });
+      };
+      ipcRenderer.on('nopear:browser:ensure-pane', handler);
+      return () => {
+        ipcRenderer.removeListener('nopear:browser:ensure-pane', handler);
+      };
     },
   },
 
@@ -157,6 +185,31 @@ const desktopBridge = {
       ipcRenderer.on('nopear:worker:changed', handler);
       return () => {
         ipcRenderer.removeListener('nopear:worker:changed', handler);
+      };
+    },
+  },
+
+  dot: {
+    resize(opts: { width: number; height: number; focus?: boolean; focusable?: boolean }): void {
+      ipcRenderer.send('nopear:dot:resize', opts);
+    },
+    openInWorkbench(workerId: string, sessionId: string): void {
+      ipcRenderer.send('nopear:dot:open-in-workbench', { workerId, sessionId });
+    },
+    getState(): Promise<{ enabled: boolean; visible: boolean }> {
+      return ipcRenderer.invoke('nopear:dot:state');
+    },
+    setEnabled(enabled: boolean): Promise<{ enabled: boolean; visible: boolean }> {
+      return ipcRenderer.invoke('nopear:dot:set-enabled', enabled);
+    },
+    toggleDrawer(): void {
+      ipcRenderer.send('nopear:dot:toggle-drawer');
+    },
+    onTrigger(cb: (action: 'toggle-drawer' | 'toggle-voice' | 'whats-next') => void): () => void {
+      const handler = (_ev: unknown, action: 'toggle-drawer' | 'toggle-voice' | 'whats-next') => cb(action);
+      ipcRenderer.on('nopear:dot:trigger', handler);
+      return () => {
+        ipcRenderer.removeListener('nopear:dot:trigger', handler);
       };
     },
   },

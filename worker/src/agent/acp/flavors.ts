@@ -335,7 +335,22 @@ export function buildAcpLaunchSpec(
         if (opts.systemPromptAppend) {
           ccOpts.systemPrompt = { type: 'preset', preset: 'claude_code', append: opts.systemPromptAppend };
         }
-        return Object.keys(ccOpts).length > 0 ? { claudeCode: { options: ccOpts } } : undefined;
+        return {
+          claudeCode: {
+            ...(Object.keys(ccOpts).length > 0 ? { options: ccOpts } : {}),
+            // Stream background task lifecycle & autonomous wakeup boundaries via `_claude/sdkMessage`
+            // without switching tool-call payloads into JetBrains AIR-only shapes.
+            emitRawSDKMessages: [
+              { type: 'system', subtype: 'task_started' },
+              { type: 'system', subtype: 'task_progress' },
+              { type: 'system', subtype: 'task_updated' },
+              { type: 'system', subtype: 'task_notification' },
+              { type: 'system', subtype: 'session_state_changed' },
+              { type: 'system', subtype: 'status' },
+              { type: 'result' },
+            ],
+          },
+        };
       },
       steerMode: 'extension',
       initialMode: cfg.claudePermissionMode,

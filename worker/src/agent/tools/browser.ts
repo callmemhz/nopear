@@ -938,10 +938,16 @@ export function createBrowserTool(opts?: {
   nopearHome?: string;
   ensureSharedCdpPort?: () => Promise<number>;
   clientBrowser?: ClientBrowserRelay;
+  workerId?: string;
+  sessionId?: string;
 }): ToolDefinition {
   const nopearHome = opts?.nopearHome ?? join(homedir(), '.nopear');
   const ensureSharedCdpPort = opts?.ensureSharedCdpPort;
   const clientBrowser = opts?.clientBrowser;
+  const caller =
+    opts?.workerId && opts?.sessionId
+      ? { workerId: opts.workerId, sessionId: opts.sessionId }
+      : undefined;
 
   return defineTool({
     name: 'browser',
@@ -960,10 +966,15 @@ export function createBrowserTool(opts?: {
         };
       }
 
+      const bridgePayload: Record<string, unknown> = {
+        ...(params as unknown as Record<string, unknown>),
+        ...(caller ? { _caller: caller } : {}),
+      };
+
       // 1) Fast path: Local Desktop Built-in Browser Split-Pane if NoPear.app is running on this machine!
       const desktopInfo = readDesktopBridgeInfo(nopearHome);
       if (desktopInfo && action !== 'close') {
-        const res = await callDesktopBridge(desktopInfo, params as unknown as Record<string, unknown>, signal);
+        const res = await callDesktopBridge(desktopInfo, bridgePayload, signal);
         if (res) {
           if (!res.ok) {
             return {
@@ -973,7 +984,11 @@ export function createBrowserTool(opts?: {
           }
           const content = formatDesktopBridgeResponse('desktop-live', action, res);
           if (params.screenshot && action !== 'screenshot') {
-            const shotRes = await callDesktopBridge(desktopInfo, { action: 'screenshot', tabId: params.tabId }, signal);
+            const shotRes = await callDesktopBridge(
+              desktopInfo,
+              { action: 'screenshot', tabId: params.tabId, ...(caller ? { _caller: caller } : {}) },
+              signal,
+            );
             if (shotRes?.ok && typeof shotRes.pngBase64 === 'string') {
               content.push({ type: 'image', data: shotRes.pngBase64, mimeType: 'image/png' });
             }
@@ -988,7 +1003,7 @@ export function createBrowserTool(opts?: {
           return { content: [{ type: 'text', text: 'Client BrowserPane kept open under user control.' }] };
         }
         if (clientBrowser.hasOnlineClient()) {
-          const res = await clientBrowser.act(params as unknown as Record<string, unknown>, signal);
+          const res = await clientBrowser.act(bridgePayload, signal);
           if (!res.ok) {
             return {
               isError: true,
@@ -997,7 +1012,10 @@ export function createBrowserTool(opts?: {
           }
           const content = formatDesktopBridgeResponse('client-pane', action, res);
           if (params.screenshot && action !== 'screenshot') {
-            const shotRes = await clientBrowser.act({ action: 'screenshot', tabId: params.tabId }, signal);
+            const shotRes = await clientBrowser.act(
+              { action: 'screenshot', tabId: params.tabId, ...(caller ? { _caller: caller } : {}) },
+              signal,
+            );
             if (shotRes?.ok && typeof shotRes.pngBase64 === 'string') {
               content.push({ type: 'image', data: shotRes.pngBase64, mimeType: 'image/png' });
             }

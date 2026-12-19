@@ -116,7 +116,17 @@ function DesktopLocalWorkerCard() {
         <div className="flex items-center gap-2">
           <span className={`h-2.5 w-2.5 rounded-full ${isRunning ? 'bg-emerald-500' : snap.status === 'error' ? 'bg-red-500' : 'bg-zinc-400'}`} />
           <div>
-            <div className="text-sm font-semibold">本机内置 Worker 托管</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-semibold">本机内置 Worker 托管</span>
+              {snap.directReady && (
+                <span
+                  className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+                  title="本机会话数据面（发消息、流式输出、附件预览、内置浏览器）已直连本地 Unix Socket，不绕经公网服务器"
+                >
+                  本地直连
+                </span>
+              )}
+            </div>
             <div className="muted text-xs">
               {snap.shortLabel}
               {snap.localWorkerId ? ` · ${snap.localWorkerId}` : ''}
@@ -142,7 +152,7 @@ function DesktopLocalWorkerCard() {
               >
                 重启
               </button>
-              {snap.status === 'running' && (
+              {(snap.status === 'running' || (snap.status === 'externalRunning' && !snap.launchdLabel)) && (
                 <button
                   className="btn-ghost border panel text-xs"
                   disabled={busy}

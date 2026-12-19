@@ -1,6 +1,6 @@
 import { memo, useState } from 'react';
 import type { Block } from '@nopear/protocol';
-import { isLongText, noticeView, type NoticeTone, type NoticeView, type ViewItem } from '@nopear/core';
+import { isLongText, noticeView, stripDotLiveRadar, type NoticeTone, type NoticeView, type ViewItem } from '@nopear/core';
 import { Markdown } from './Markdown';
 import { BlobImage } from './BlobImage';
 import { ImageGroup, ViewableImage } from './ImageViewer';
@@ -36,7 +36,7 @@ export { isLongText };
 function UserBubble({ item, workerId }: { item: ViewItem; workerId: string }) {
   const m = item.message;
   const p = item.pending;
-  const text = m.blocks.map((b) => (b.type === 'text' ? b.text : '')).join('');
+  const text = stripDotLiveRadar(m.blocks.map((b) => (b.type === 'text' ? b.text : '')).join(''));
   const long = isLongText(text);
   const [expanded, setExpanded] = useState(false);
   const collapsed = long && !expanded;
@@ -60,7 +60,7 @@ function UserBubble({ item, workerId }: { item: ViewItem; workerId: string }) {
                 </div>
               );
             }
-            return g.block.type === 'text' ? <span key={g.i}>{g.block.text}</span> : null;
+            return g.block.type === 'text' ? <span key={g.i}>{stripDotLiveRadar(g.block.text)}</span> : null;
           })}
         </ImageGroup>
       </div>

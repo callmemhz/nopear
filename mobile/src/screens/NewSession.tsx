@@ -99,6 +99,7 @@ export function NewSession({
   const [model, setModel] = useState('');
   const [thinking, setThinking] = useState<ThinkingLevel>('medium');
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>('yolo');
+  const [isDot, setIsDot] = useState(false);
   const savedNewDraft = useEngine((s) => s.drafts['__new__/mobile'] ?? '');
   const [text, setText] = useState(() => savedNewDraft);
   const [busy, setBusy] = useState(false);
@@ -303,10 +304,13 @@ export function NewSession({
       };
       if (cwd.trim()) args.cwd = cwd.trim();
       if (title.trim()) args.title = title.trim();
+      else if (isDot) args.title = `🎯 ${projectId && projects[projectId]?.name ? `${projects[projectId]!.name} War Room` : 'War Room'}`;
+      if (isDot) args.isDot = true;
       if (projectId) args.projectId = projectId;
       if (model) args.model = model;
       if (attachments.length) args.attachments = attachments;
       const s = await engine.createSession(workerId, args);
+      if (isDot) void engine.updateSession(workerId, s.id, { isDot: true, pinned: true }).catch(() => {});
       engine.setDraft('__new__', 'mobile', '');
       router.replace(sessionHref(workerId, s.id) as never);
     } finally {
@@ -469,7 +473,13 @@ export function NewSession({
           </Section>
         ) : null}
         <Section title="项目标签">
-          <Row title={projectName ?? '无项目'} chevron last onPress={projectMenu} />
+          <Row title={projectName ?? '无项目'} chevron onPress={projectMenu} />
+          <Row
+            title="设为 War Room (Dot 常驻参谋)"
+            last
+            onPress={() => setIsDot((v) => !v)}
+            right={isDot ? <Text style={{ color: c.tint, fontSize: 17 }}>✓</Text> : undefined}
+          />
         </Section>
         <View style={{ margin: 16, gap: 14 }}>
           <Field label="标题（可选）" value={title} onChangeText={setTitle} placeholder="自动生成" />

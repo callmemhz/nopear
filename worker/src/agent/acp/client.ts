@@ -86,6 +86,7 @@ export interface AcpMcpServerSpec {
 
 export interface AcpClientCallbacks {
   onUpdate?: (update: AcpSessionUpdate) => void;
+  onNotification?: (method: string, params: Record<string, unknown> | undefined) => void;
   onPermissionRequest?: (req: AcpPermissionRequest) => Promise<AcpPermissionOutcome>;
   onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; stderr: string[] }) => void;
 }
@@ -131,6 +132,7 @@ export class AcpClient {
       cwd: opts.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       env,
+      detached: process.platform !== 'win32',
     });
 
     this.child.stderr?.on('data', (chunk: Buffer) => {
@@ -220,16 +222,24 @@ export class AcpClient {
       return;
     }
 
-    // 3. Incoming notification (e.g. session/update)
-    if (!hasId && method === 'session/update') {
-      const params = msg.params as { update?: AcpSessionUpdate } | undefined;
-      const update = params?.update ?? (params as AcpSessionUpdate | undefined);
-      if (update && typeof update === 'object') {
-        try {
-          this.callbacks.onUpdate?.(update);
-        } catch {
-          // isolate callback errors
+    // 3. Incoming notification (e.g. session/update or adapter extensions like _claude/sdkMessage)
+    if (!hasId && method) {
+      if (method === 'session/update') {
+        const params = msg.params as { update?: AcpSessionUpdate } | undefined;
+        const update = params?.update ?? (params as AcpSessionUpdate | undefined);
+        if (update && typeof update === 'object') {
+          try {
+            this.callbacks.onUpdate?.(update);
+          } catch {
+            // isolate callback errors
+          }
         }
+        return;
+      }
+      try {
+        this.callbacks.onNotification?.(method, msg.params as Record<string, unknown> | undefined);
+      } catch {
+        // isolate callback errors
       }
     }
   }
@@ -314,11 +324,17 @@ export class AcpClient {
     });
   }
 
-  loadSession(params: { sessionId: string; cwd: string; mcpServers?: AcpMcpServerSpec[] }): Promise<AcpSessionResponse | null> {
+  loadSession(params: {
+    sessionId: string;
+    cwd: string;
+    mcpServers?: AcpMcpServerSpec[];
+    _meta?: Record<string, unknown>;
+  }): Promise<AcpSessionResponse | null> {
     return this.request<AcpSessionResponse | null>('session/load', {
       sessionId: params.sessionId,
       cwd: params.cwd,
       mcpServers: params.mcpServers ?? [],
+      ...(params._meta ? { _meta: params._meta } : {}),
     });
   }
 
@@ -359,14 +375,30 @@ export class AcpClient {
     this.failAllPending(new Error('ACP client closed'));
     try { this.child.stdin?.end(); } catch { /* ignore */ }
     if (!this.exited) {
-      try { this.child.kill('SIGTERM'); } catch { /* ignore */ }
+      const signalChildTree = (sig: NodeJS.Signals) => {
+        const pid = this.child.pid;
+        if (process.platform !== 'win32' && pid && pid > 1) {
+          try {
+            process.kill(-pid, sig);
+            return;
+          } catch {
+            // Fall back to direct child signal
+          }
+        }
+        try {
+          this.child.kill(sig);
+        } catch {
+          /* ignore */
+        }
+      };
+      signalChildTree('SIGTERM');
       await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
           if (!this.exited) {
-            try { this.child.kill('SIGKILL'); } catch { /* ignore */ }
+            signalChildTree('SIGKILL');
           }
           resolve();
-        }, 1500);
+        }, 1000);
         this.child.once('exit', () => { clearTimeout(timer); resolve(); });
       });
     }

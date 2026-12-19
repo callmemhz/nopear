@@ -16,6 +16,23 @@ export interface ConsoleEntry {
   ts: string;
 }
 
+export interface CallerSessionRef {
+  workerId: string;
+  sessionId: string;
+}
+
+export interface EnsureBrowserPaneRequest {
+  url: string;
+  newTab?: boolean;
+  caller?: CallerSessionRef;
+  selectTabId?: number;
+}
+
+export interface EnsureBrowserPaneResponse {
+  tabId?: string;
+  existingWcId?: number;
+}
+
 export interface BrowserBridgeAction {
   action:
     | 'navigate'
@@ -48,6 +65,7 @@ export interface BrowserBridgeAction {
   amount?: number;
   script?: string;
   clearConsole?: boolean;
+  _caller?: CallerSessionRef;
 }
 
 /** Injected into guest page to build a compact, LLM-friendly interactive element tree with stable `[e1]` refs. */
@@ -148,6 +166,11 @@ interface TrackedWebview {
   logs: ConsoleEntry[];
   createdAt: number;
   lastUsedAt: number;
+  ownerKey: string | null;
+}
+
+function callerKeyOf(caller?: CallerSessionRef): string | null {
+  return caller?.workerId && caller?.sessionId ? `${caller.workerId}/${caller.sessionId}` : null;
 }
 
 function normalizeUrl(raw: string): string {
@@ -170,7 +193,8 @@ export class DesktopBrowserBridge {
   constructor(
     private readonly opts: {
       nopearHomeDir?: string;
-      requestOpenBrowserPane: (url: string, newTab?: boolean) => void;
+      requestOpenBrowserPane: (url: string, newTab?: boolean, caller?: CallerSessionRef) => void;
+      ensureBrowserPane?: (req: EnsureBrowserPaneRequest) => Promise<EnsureBrowserPaneResponse | null>;
       requestSelectBrowserTabIndex?: (zeroBasedIndex: number) => void;
       onWebviewLog?: (wcId: number, entry: ConsoleEntry) => void;
     },
@@ -187,9 +211,17 @@ export class DesktopBrowserBridge {
       logs: [],
       createdAt: now,
       lastUsedAt: now,
+      ownerKey: null,
     };
     this.webviews.set(id, tracked);
     this.activeWebviewId = id;
+    try {
+      // Allow hidden background 3D/WebGL tabs to throttle `requestAnimationFrame` when idle;
+      // `act()` / `captureActiveWebviewPng()` temporarily unthrottles during Agent automation!
+      wc.setBackgroundThrottling?.(true);
+    } catch {
+      // Ignore on mock WebContents in unit tests
+    }
 
     const pushLog = (level: ConsoleEntry['level'], message: string, source?: string, line?: number) => {
       const entry: ConsoleEntry = {
@@ -278,18 +310,43 @@ export class DesktopBrowserBridge {
     }
   }
 
+  /** Temporarily unthrottle all alive webviews during an Agent action or screenshot so hidden tabs render immediately. */
+  private setAllWebviewsThrottled(throttled: boolean): void {
+    for (const t of this.webviews.values()) {
+      if (t.wc.isDestroyed()) continue;
+      try {
+        t.wc.setBackgroundThrottling?.(throttled);
+      } catch {
+        // Ignore on mock WebContents
+      }
+    }
+  }
+
   /** Capture a PNG screenshot of a specific webview (or the active one) for the UI toolbar's 1-click "Send to Chat" button! */
   async captureActiveWebviewPng(webContentsId?: number): Promise<{ dataUrl: string; title: string; url: string } | null> {
     const tracked = this.pickTracked(webContentsId);
     if (!tracked || tracked.wc.isDestroyed()) return null;
-    const img = await tracked.wc.capturePage();
-    const size = img.getSize();
-    const resized = size.width > 1440 ? img.resize({ width: 1440 }) : img;
-    return {
-      dataUrl: `data:image/png;base64,${resized.toPNG().toString('base64')}`,
-      title: tracked.wc.getTitle() || '',
-      url: tracked.wc.getURL() || '',
-    };
+    try {
+      tracked.wc.setBackgroundThrottling?.(false);
+    } catch {
+      // Ignore
+    }
+    try {
+      const img = await tracked.wc.capturePage();
+      const size = img.getSize();
+      const resized = size.width > 1440 ? img.resize({ width: 1440 }) : img;
+      return {
+        dataUrl: `data:image/png;base64,${resized.toPNG().toString('base64')}`,
+        title: tracked.wc.getTitle() || '',
+        url: tracked.wc.getURL() || '',
+      };
+    } finally {
+      try {
+        tracked.wc.setBackgroundThrottling?.(true);
+      } catch {
+        // Ignore
+      }
+    }
   }
 
   getLogsForWebview(webContentsId?: number): ConsoleEntry[] {
@@ -297,27 +354,40 @@ export class DesktopBrowserBridge {
     return tracked ? [...tracked.logs] : [];
   }
 
-  private orderedAlive(): TrackedWebview[] {
-    return [...this.webviews.values()]
+  private orderedAlive(caller?: CallerSessionRef): TrackedWebview[] {
+    const key = callerKeyOf(caller);
+    const all = [...this.webviews.values()]
       .filter((t) => !t.wc.isDestroyed())
       .sort((a, b) => a.createdAt - b.createdAt || a.wc.id - b.wc.id);
+    if (!key) return all;
+    const owned = all.filter((t) => t.ownerKey === key);
+    return owned.length > 0 ? owned : all;
   }
 
-  private resolveByTabId(tabId: number): { tracked: TrackedWebview; index: number } | null {
-    const ordered = this.orderedAlive();
-    const exactIdx = ordered.findIndex((t) => t.wc.id === tabId);
-    if (exactIdx >= 0) return { tracked: ordered[exactIdx]!, index: exactIdx };
-    // Also support 1-based tab index (`1..N`) when LLMs pass `tabId: 1` or `tabId: 2`!
-    if (Number.isInteger(tabId) && tabId >= 1 && tabId <= ordered.length) {
-      return { tracked: ordered[tabId - 1]!, index: tabId - 1 };
+  private resolveByTabId(tabId: number, caller?: CallerSessionRef): { tracked: TrackedWebview; index: number } | null {
+    const allOrdered = this.orderedAlive();
+    const exactIdx = allOrdered.findIndex((t) => t.wc.id === tabId);
+    if (exactIdx >= 0) return { tracked: allOrdered[exactIdx]!, index: exactIdx };
+    const scoped = this.orderedAlive(caller);
+    if (Number.isInteger(tabId) && tabId >= 1 && tabId <= scoped.length) {
+      const picked = scoped[tabId - 1]!;
+      const globalIdx = allOrdered.findIndex((t) => t.wc.id === picked.wc.id);
+      return { tracked: picked, index: globalIdx >= 0 ? globalIdx : tabId - 1 };
     }
     return null;
   }
 
-  private pickTracked(explicitId?: number): TrackedWebview | null {
+  private pickTracked(explicitId?: number, caller?: CallerSessionRef): TrackedWebview | null {
     if (typeof explicitId === 'number') {
-      const hit = this.resolveByTabId(explicitId);
+      const hit = this.resolveByTabId(explicitId, caller);
       if (hit) return hit.tracked;
+    }
+    const key = callerKeyOf(caller);
+    if (key) {
+      const owned = [...this.webviews.values()]
+        .filter((t) => !t.wc.isDestroyed() && t.ownerKey === key)
+        .sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+      return owned[0] ?? null;
     }
     if (this.activeWebviewId && this.webviews.has(this.activeWebviewId)) {
       const t = this.webviews.get(this.activeWebviewId)!;
@@ -329,11 +399,59 @@ export class DesktopBrowserBridge {
     return alive[0] ?? null;
   }
 
-  private async ensureWebview(initialUrl = 'about:blank', forceNew = false): Promise<TrackedWebview> {
-    if (!forceNew) {
-      const existing = this.pickTracked();
-      if (existing) return existing;
+  /**
+   * Ensure a `<webview>` exists immediately to the RIGHT of `caller`'s own split pane!
+   * When `opts.ensureBrowserPane` is wired, queries the workbench split tree first so:
+   * - Each chat pane opens/reuses ONLY the auxiliary browser pane directly on its right (never hijacking another pane!).
+   * - If the user already manually opened a browser tab on the right of `caller`'s pane, binds & reuses its `existingWcId`!
+   */
+  private async ensureWebview(
+    initialUrl = 'about:blank',
+    forceNew = false,
+    caller?: CallerSessionRef,
+    explicitTabId?: number,
+  ): Promise<TrackedWebview> {
+    const cleanUrl = normalizeUrl(initialUrl);
+    const key = callerKeyOf(caller);
+
+    if (!this.opts.ensureBrowserPane) {
+      if (!forceNew) {
+        const existing = this.pickTracked(explicitTabId, caller);
+        if (existing) return existing;
+      }
+      let cancelWait = () => {};
+      const waitPromise = new Promise<WebContents>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const idx = this.pendingWaiters.indexOf(onReady);
+          if (idx >= 0) this.pendingWaiters.splice(idx, 1);
+          reject(new Error('Timed out waiting for built-in browser pane to mount'));
+        }, 8000);
+        const onReady = (wc: WebContents) => {
+          clearTimeout(timer);
+          resolve(wc);
+        };
+        cancelWait = () => {
+          clearTimeout(timer);
+          const idx = this.pendingWaiters.indexOf(onReady);
+          if (idx >= 0) this.pendingWaiters.splice(idx, 1);
+        };
+        this.pendingWaiters.push(onReady);
+      });
+      try {
+        this.opts.requestOpenBrowserPane(cleanUrl, forceNew, caller);
+        const wc = await waitPromise;
+        await this.waitForLoad(wc, 8000);
+        const tracked = this.webviews.get(wc.id)!;
+        if (key) tracked.ownerKey = key;
+        return tracked;
+      } catch (e) {
+        cancelWait();
+        throw e;
+      }
     }
+
+    // Register mount waiter BEFORE asking renderer to ensure/open the right-hand pane so fast mounts never race!
+    let cancelWait = () => {};
     const waitPromise = new Promise<WebContents>((resolve, reject) => {
       const timer = setTimeout(() => {
         const idx = this.pendingWaiters.indexOf(onReady);
@@ -344,13 +462,40 @@ export class DesktopBrowserBridge {
         clearTimeout(timer);
         resolve(wc);
       };
+      cancelWait = () => {
+        clearTimeout(timer);
+        const idx = this.pendingWaiters.indexOf(onReady);
+        if (idx >= 0) this.pendingWaiters.splice(idx, 1);
+      };
       this.pendingWaiters.push(onReady);
     });
 
-    this.opts.requestOpenBrowserPane(normalizeUrl(initialUrl), forceNew);
-    const wc = await waitPromise;
-    await this.waitForLoad(wc, 8000);
-    return this.webviews.get(wc.id)!;
+    try {
+      const ensured = await this.opts.ensureBrowserPane({
+        url: cleanUrl,
+        newTab: forceNew,
+        caller,
+        selectTabId: explicitTabId,
+      });
+      if (!forceNew && typeof ensured?.existingWcId === 'number') {
+        const existing = this.webviews.get(ensured.existingWcId);
+        if (existing && !existing.wc.isDestroyed()) {
+          cancelWait();
+          if (key) existing.ownerKey = key;
+          existing.lastUsedAt = Date.now();
+          this.activeWebviewId = existing.wc.id;
+          return existing;
+        }
+      }
+      const wc = await waitPromise;
+      await this.waitForLoad(wc, 8000);
+      const tracked = this.webviews.get(wc.id)!;
+      if (key) tracked.ownerKey = key;
+      return tracked;
+    } catch (e) {
+      cancelWait();
+      throw e;
+    }
   }
 
   private waitForLoad(wc: WebContents, timeoutMs = 10_000): Promise<void> {
@@ -423,11 +568,14 @@ export class DesktopBrowserBridge {
 
   /** Execute a `BrowserBridgeAction` directly (called both from loopback HTTP `/act` and remote worker E2EE IPC). */
   async act(body: BrowserBridgeAction): Promise<Record<string, unknown>> {
+    this.setAllWebviewsThrottled(false);
     try {
       const result = await this.executeAction(body);
       return { ok: true, mode: 'desktop-live', ...result };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      setTimeout(() => this.setAllWebviewsThrottled(true), 500).unref?.();
     }
   }
 
@@ -451,7 +599,7 @@ export class DesktopBrowserBridge {
   private async executeAction(body: BrowserBridgeAction): Promise<Record<string, unknown>> {
     switch (body.action) {
       case 'tabs': {
-        const list = this.orderedAlive().map((t, idx) => ({
+        const list = this.orderedAlive(body._caller).map((t, idx) => ({
           tabId: idx + 1,
           wcId: t.wc.id,
           url: t.wc.getURL(),
@@ -462,26 +610,36 @@ export class DesktopBrowserBridge {
       }
 
       case 'select_tab': {
-        const hit = typeof body.tabId === 'number' ? this.resolveByTabId(body.tabId) : null;
+        const hit = typeof body.tabId === 'number' ? this.resolveByTabId(body.tabId, body._caller) : null;
         if (!hit) {
           throw new Error(`Browser tab ${String(body.tabId)} not found`);
         }
         this.activeWebviewId = hit.tracked.wc.id;
         hit.tracked.lastUsedAt = Date.now();
-        this.opts.requestSelectBrowserTabIndex?.(hit.index);
+        if (this.opts.ensureBrowserPane && body._caller) {
+          await this.opts.ensureBrowserPane({
+            url: hit.tracked.wc.getURL() || 'about:blank',
+            caller: body._caller,
+            selectTabId: hit.tracked.wc.id,
+          });
+        } else {
+          this.opts.requestSelectBrowserTabIndex?.(hit.index);
+        }
         return { snapshot: await this.takeSnapshot(hit.tracked) };
       }
 
       case 'navigate': {
         if (!body.url) throw new Error('url is required for navigate');
         const targetUrl = normalizeUrl(body.url);
-        const hadExisting = !body.newTab && this.pickTracked(body.tabId) !== null;
-        const tracked = hadExisting
-          ? this.pickTracked(body.tabId)!
-          : await this.ensureWebview(targetUrl, Boolean(body.newTab));
+        const tracked = await this.ensureWebview(
+          targetUrl,
+          Boolean(body.newTab),
+          body._caller,
+          body.tabId,
+        );
         tracked.lastUsedAt = Date.now();
         this.activeWebviewId = tracked.wc.id;
-        if (hadExisting || tracked.wc.getURL() !== targetUrl) {
+        if (tracked.wc.getURL() !== targetUrl) {
           await tracked.wc.loadURL(targetUrl).catch(() => {});
           await this.waitForLoad(tracked.wc, 10_000);
         }
@@ -492,7 +650,7 @@ export class DesktopBrowserBridge {
       case 'back':
       case 'forward':
       case 'reload': {
-        const tracked = this.pickTracked(body.tabId);
+        const tracked = this.pickTracked(body.tabId, body._caller);
         if (!tracked) throw new Error('No open browser tab');
         if (body.action === 'back' && tracked.wc.navigationHistory.canGoBack()) tracked.wc.navigationHistory.goBack();
         else if (body.action === 'forward' && tracked.wc.navigationHistory.canGoForward()) tracked.wc.navigationHistory.goForward();
@@ -503,12 +661,14 @@ export class DesktopBrowserBridge {
       }
 
       case 'snapshot': {
-        const tracked = this.pickTracked(body.tabId) ?? (await this.ensureWebview('about:blank'));
+        const tracked =
+          this.pickTracked(body.tabId, body._caller) ??
+          (await this.ensureWebview('about:blank', false, body._caller, body.tabId));
         return { snapshot: await this.takeSnapshot(tracked) };
       }
 
       case 'click': {
-        const tracked = this.pickTracked(body.tabId);
+        const tracked = this.pickTracked(body.tabId, body._caller);
         if (!tracked) throw new Error('No open browser tab; call navigate first');
         if (typeof body.x === 'number' && typeof body.y === 'number') {
           const x = Math.round(body.x);
@@ -539,7 +699,7 @@ export class DesktopBrowserBridge {
 
       case 'fill':
       case 'type': {
-        const tracked = this.pickTracked(body.tabId);
+        const tracked = this.pickTracked(body.tabId, body._caller);
         if (!tracked) throw new Error('No open browser tab; call navigate first');
         const text = String(body.text ?? '');
         const shouldClear = body.action === 'fill' ? body.clear !== false : Boolean(body.clear);
@@ -584,7 +744,7 @@ export class DesktopBrowserBridge {
       }
 
       case 'press': {
-        const tracked = this.pickTracked(body.tabId);
+        const tracked = this.pickTracked(body.tabId, body._caller);
         if (!tracked) throw new Error('No open browser tab');
         const key = String(body.key || 'Enter');
         tracked.wc.sendInputEvent({ type: 'keyDown', keyCode: key });
@@ -595,7 +755,7 @@ export class DesktopBrowserBridge {
       }
 
       case 'scroll': {
-        const tracked = this.pickTracked(body.tabId);
+        const tracked = this.pickTracked(body.tabId, body._caller);
         if (!tracked) throw new Error('No open browser tab');
         const dir = body.direction ?? 'down';
         const amt = typeof body.amount === 'number' ? body.amount : 560;
@@ -622,7 +782,7 @@ export class DesktopBrowserBridge {
       }
 
       case 'evaluate': {
-        const tracked = this.pickTracked(body.tabId);
+        const tracked = this.pickTracked(body.tabId, body._caller);
         if (!tracked) throw new Error('No open browser tab');
         if (!body.script) throw new Error('script is required for evaluate');
         const val = await tracked.wc.executeJavaScript(
@@ -633,7 +793,7 @@ export class DesktopBrowserBridge {
       }
 
       case 'screenshot': {
-        const tracked = this.pickTracked(body.tabId);
+        const tracked = this.pickTracked(body.tabId, body._caller);
         if (!tracked) throw new Error('No open browser tab; call navigate first');
         const img = await tracked.wc.capturePage();
         const size = img.getSize();
@@ -649,7 +809,7 @@ export class DesktopBrowserBridge {
       }
 
       case 'console': {
-        const tracked = this.pickTracked(body.tabId);
+        const tracked = this.pickTracked(body.tabId, body._caller);
         if (!tracked) return { logs: [] };
         const logs = [...tracked.logs];
         if (body.clearConsole) tracked.logs.length = 0;

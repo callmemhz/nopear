@@ -48,4 +48,16 @@ export {
   formatRecordingDuration, formatModelBytes,
   type SenseVoiceFileSpec, type DecodedWavAudio,
 } from './asr';
+export {
+  DOT_INBOX_STORAGE_KEY, DOT_ACTIVE_KEY, DOT_TITLE_PREFIX, DOT_STARTED_BUBBLE_TTL_MS, DOT_COMPLETED_BUBBLE_TTL_MS, DOT_URGENT_BUBBLE_TTL_MS,
+  DOT_INBOX_MAX_ITEMS, DOT_VISIBLE_BUBBLES_MAX, DOT_WAR_ROOM_SYSTEM_PROMPT, DOT_NOTICE_LABEL,
+  DOT_LIVE_RADAR_OPEN, DOT_LIVE_RADAR_CLOSE, stripDotLiveRadar, attachDotLiveRadar,
+  emptyDotInbox, noticeKindToDotKind, isDotSession, formatDotTitle, listDotSessions, childrenOfDot,
+  enqueueDotNotice, snoozeDotBubble, snoozeAllPoppedBubbles, repopSnoozedDotBubbles, autoSnoozeExpiredBubbles,
+  acknowledgeDotItem, acknowledgeSessionDotItems, acknowledgeAllDotItems, summarizeDotCompanionStatus,
+  parseDotInbox, serializeDotInbox, loadDotInbox, saveDotInbox,
+  buildWhatsNextBriefingPrompt, buildQuickVoiceDispatchPrompt,
+  type DotNoticeKind, type DotBubbleState, type DotInboxItem, type DotInboxState,
+  type DotCompanionTone, type DotCompanionSummary,
+} from './dot';
 export { createNoPearEngine, type EngineNotice, type EngineState, type NoPearEngine, type MachineConn } from './engine';

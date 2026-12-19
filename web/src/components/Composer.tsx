@@ -90,15 +90,37 @@ export function Composer({ workerId, sessionId, running, disabled, dimmed, texta
     onAdd: (a) => setAttachments((prev) => [...prev, ...a]),
     onError: (m) => reportError(new Error(m)),
   });
-  // auto-grow up to ~40% of the viewport, then scroll
+  // auto-grow up to ~40% of the viewport, then scroll.
+  // Never measure `scrollHeight` when `draft` is empty (Chromium includes wrapped placeholder height,
+  // which balloons to 40vh if measured during a transient narrow/zero-width flex pass or monitor switch),
+  // and re-measure on container/window resize so switching screens always reflows cleanly.
   useLayoutEffect(() => {
     const el = ta.current;
     if (!el) return;
-    el.style.height = 'auto';
-    const max = Math.max(160, Math.round(window.innerHeight * 0.4));
-    el.style.height = `${Math.min(el.scrollHeight, max)}px`;
-    el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
-  }, [draft]);
+    const syncHeight = () => {
+      if (!draft) {
+        el.style.height = '';
+        el.style.overflowY = 'hidden';
+        return;
+      }
+      if (el.clientWidth <= 0) return;
+      el.style.height = 'auto';
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const max = Math.max(140, Math.round(vh * 0.38));
+      const next = Math.min(el.scrollHeight, max);
+      el.style.height = `${next}px`;
+      el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
+    };
+    syncHeight();
+    if (!draft) return;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHeight) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', syncHeight);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncHeight);
+    };
+  }, [draft, ta]);
 
   const sendWithText = (rawText: string, steer = false) => {
     if (disabled) return;

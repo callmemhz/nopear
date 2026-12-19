@@ -75,6 +75,8 @@ export interface Session {
   /** Parent session when spawned via `session_start` (supports cross-machine parent). */
   parentSessionId?: string;
   parentWorkerId?: string;
+  /** Persistent War Room (Dot) coordinator session flag. */
+  isDot?: boolean;
   title: string;
   cwd: string;
   status: SessionStatus;
@@ -246,6 +248,8 @@ export const CARD_MOVE_STATES: readonly CardMoveState[] = ['inbox', 'queued', 'd
 export interface Card {
   id: string;                 // c_<随机>
   projectId: string | null;   // 卡可以没有项目
+  /** Persistent War Room (Dot) coordinator session flag. */
+  isDot?: boolean;
   title: string;
   body: string;               // 需求描述（markdown）
   state: CardState;
@@ -732,12 +736,13 @@ export interface RpcCatalog {
       text: string; clientMsgId: string; cwd?: string; title?: string; runtime?: AgentRuntime; model?: string; thinking?: ThinkingLevel; approvalMode?: ApprovalMode; attachments?: Attachment[];
       projectId?: string;
       parentSessionId?: string; parentWorkerId?: string;
+      isDot?: boolean;
     };
     result: { session: Session };
   };
   'sessions.update': {
     args: SessionRef & {
-      title?: string; pinned?: boolean; starred?: boolean; archived?: boolean; runtime?: AgentRuntime; model?: string; thinking?: ThinkingLevel; approvalMode?: ApprovalMode;
+      title?: string; pinned?: boolean; starred?: boolean; archived?: boolean; isDot?: boolean; runtime?: AgentRuntime; model?: string; thinking?: ThinkingLevel; approvalMode?: ApprovalMode;
       projectId?: string | null;
     };
     result: { session: Session };

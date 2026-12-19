@@ -10,6 +10,8 @@ import { useIsMobile } from '../lib/useMediaQuery';
 import { startWebNotifications, useUnreadMap } from '../lib/notifications';
 import { DesktopWorkbench } from '../workbench/DesktopWorkbench';
 import { useWorkbench } from '../workbench/splitTree';
+import { ackDotSession, ensureDotInboxSyncStarted } from '../lib/dotStore';
+import { WebFloatingDotWidget } from './dot-companion';
 
 export function RootLayout() {
   const error = useEngine((s) => s.error);
@@ -102,7 +104,22 @@ function DesktopRuntimeSync() {
     });
   }, []);
 
-  // 3b) Remote / Local Worker → Desktop Client `BrowserPane` E2EE Relay:
+  // 3b) Synchronous Main → Renderer right-hand BrowserPane locator & opener:
+  //     Guarantees each session's Agent opens & drives a BrowserPane IMMEDIATELY to the right of its OWN split pane!
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge?.browser?.onEnsurePaneRequest) return;
+    return bridge.browser.onEnsurePaneRequest((req) =>
+      useWorkbench.getState().ensureBrowserForCaller({
+        url: req.url,
+        newTab: req.newTab,
+        caller: req.caller,
+        selectTabId: req.selectTabId,
+      }),
+    );
+  }, []);
+
+  // 3c) Remote / Local Worker → Desktop Client `BrowserPane` E2EE Relay:
   //     Executes `browser` tool calls directly inside this client's local BrowserPane (zero datacenter IP anti-fraud!).
   //     If a remote machine navigates to its own `http://localhost:<port>`, transparently tunnels it via `createPreview`.
   useEffect(() => {
@@ -198,6 +215,7 @@ function DesktopRuntimeSync() {
             reuseExisting: !cmd.newTab,
             dockInAuxiliary: Boolean(cmd.newTab),
             preserveFocus: cmd.preserveFocus,
+            caller: cmd.caller,
           });
           void navigate({ to: '/' });
           break;
@@ -236,6 +254,10 @@ function AppShell() {
   const locationObj = useLocation();
   const pathname = locationObj.pathname;
 
+  useEffect(() => {
+    ensureDotInboxSyncStarted();
+  }, []);
+
   useEffect(() => { close(); }, [pathname, close]);
   useEffect(() => { if (!isMobile) close(); }, [isMobile, close]);
   useEffect(() => startWebNotifications((workerId, sessionId) => {
@@ -254,10 +276,11 @@ function AppShell() {
       const parts = pathname.slice(3).split('/');
       const w = decodeURIComponent(parts[0] ?? '');
       const sid = decodeURIComponent(parts[1] ?? '');
-      if (w && sid) {
-        useWorkbench.getState().openSession({ workerId: w, sessionId: sid });
-        void navigate({ to: '/', replace: true });
-      }
+        if (w && sid) {
+          ackDotSession(w, sid);
+          useWorkbench.getState().openSession({ workerId: w, sessionId: sid });
+          void navigate({ to: '/', replace: true });
+        }
     } else if (pathname === '/new') {
       const sp = new URLSearchParams(locationObj.searchStr ?? '');
       useWorkbench.getState().openNewSessionDraft({
@@ -283,11 +306,18 @@ function AppShell() {
         <OfflineBanner />
         {desktop ? (
           <>
-            <div className={showWorkbench ? 'min-h-0 flex-1 overflow-hidden' : 'hidden'}>
+            <div
+              className={
+                showWorkbench
+                  ? 'min-h-0 flex-1 overflow-hidden'
+                  : 'pointer-events-none absolute inset-0 -z-10 overflow-hidden opacity-0'
+              }
+              aria-hidden={!showWorkbench || undefined}
+            >
               <DesktopWorkbench />
             </div>
             {!showWorkbench && (
-              <div className="min-h-0 flex-1 overflow-hidden">
+              <div className="relative z-10 min-h-0 flex-1 overflow-hidden bg-app">
                 <Outlet />
               </div>
             )}
@@ -295,6 +325,7 @@ function AppShell() {
         ) : (
           <div className="min-h-0 flex-1"><Outlet /></div>
         )}
+        <WebFloatingDotWidget />
       </main>
     </div>
   );

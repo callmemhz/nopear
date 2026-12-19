@@ -17,7 +17,7 @@ export function toolSummary(name: string, input: unknown): string {
   const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
   switch (name) {
     case 'bash': return str(i.command).split('\n')[0] ?? '';
-    case 'read': case 'write': case 'edit': return str(i.path) || str(i.file_path);
+    case 'read': case 'view_image': case 'write': case 'edit': return str(i.path) || str(i.file_path) || str(i.Path);
     case 'grep': return `${str(i.pattern)}${i.path ? `  ${str(i.path)}` : ''}`;
     case 'find': case 'ls': return str(i.pattern) || str(i.path) || '.';
     case 'ask_user_question': {

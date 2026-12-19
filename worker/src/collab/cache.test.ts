@@ -149,6 +149,7 @@ test('systemPromptAppend: empty global → only the project section; all empty �
   await cache.prefetchMemory('project', 'p1');
   assert.equal(cache.systemPromptAppend({ projectId: 'p1' }), '# 项目记忆（Proj One）\n\nP');
   assert.equal(cache.systemPromptAppend({}), undefined);
+  assert.match(cache.systemPromptAppend({ isDot: true }) ?? '', /War Room \(Dot\) 参谋长工作准则/);
 });
 
 test('stale entry returns the old value and triggers exactly one background refresh', async () => {

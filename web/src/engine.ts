@@ -1,6 +1,6 @@
 import { useStore } from 'zustand';
 import { createNoPearEngine, SaasClient, type EngineState } from '@nopear/core';
-import { isDesktopApp } from './lib/desktop';
+import { getDesktopBridge, isDesktopApp, type LocalWorkerSnapshot } from './lib/desktop';
 import { desktopDefaultSaasUrl, platform } from './platform';
 
 function uaSummary(): string {
@@ -11,12 +11,31 @@ function uaSummary(): string {
   return [browser, os].filter(Boolean).join(' / ');
 }
 
+const isDotCompanionWindow =
+  typeof location !== 'undefined' && location.pathname.startsWith('/dot');
+
 export const engine = createNoPearEngine({
   platform,
   defaultSaasUrl: desktopDefaultSaasUrl || location.origin,
-  clientLabel: isDesktopApp() ? 'desktop · macOS' : 'web · ' + uaSummary(),
-  clientBrowser: isDesktopApp(),
+  clientLabel: isDesktopApp()
+    ? isDotCompanionWindow
+      ? 'desktop · dot'
+      : 'desktop · macOS'
+    : 'web · ' + uaSummary(),
+  // Only the main Workbench window hosts `<DesktopWorkbench>` / `<BrowserPane>`; `/dot` mini window must never intercept browser relays!
+  clientBrowser: isDesktopApp() && !isDotCompanionWindow,
 });
+
+const desktopBridge = getDesktopBridge();
+if (desktopBridge) {
+  const syncLocalDirect = (snap: LocalWorkerSnapshot | null | undefined) => {
+    engine.setLocalDirectWorker(snap?.directReady && snap.localWorkerId ? snap.localWorkerId : null);
+  };
+  syncLocalDirect(desktopBridge.bootstrapSeed?.localWorker);
+  void desktopBridge.localWorker.getState().then(syncLocalDirect).catch(() => {});
+  desktopBridge.localWorker.onStateChange(syncLocalDirect);
+}
+
 export const ready = engine.init();
 // Persist a pending snapshot-cache update before the tab goes away / to the background.
 addEventListener('pagehide', () => engine.flushCache());
@@ -24,9 +43,11 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') engine.flushCache();
   else engine.resume(); // back from a background tab / laptop sleep: reopen streams that silently stalled
 });
-// Network back / page restored from the back-forward cache: health-check every stream now.
+// Network back / window focused / page restored from bfcache: health-check every stream now
+// (Electron desktop sets `backgroundThrottling: false`, so `visibilitychange` alone does not fire on app focus).
 addEventListener('online', () => engine.resume());
 addEventListener('pageshow', () => engine.resume());
+addEventListener('focus', () => engine.resume());
 
 export function useEngine<T>(selector: (s: EngineState) => T): T {
   return useStore(engine.store, selector);

@@ -11,6 +11,7 @@ import {
 } from '@nopear/protocol';
 import {
   clampThinkingForRuntime,
+  formatDotTitle,
   isLongText,
   mergeTranscribedText,
   pickInheritedSessionDefaults,
@@ -42,6 +43,7 @@ export interface NewSessionDraftEntry {
   model: string;
   thinking: ThinkingLevel;
   approvalMode: ApprovalMode;
+  isDot: boolean;
   text: string;
   attachments: Attachment[];
   userModified: boolean;
@@ -65,6 +67,7 @@ function makeDefaultDraftEntry(
     model: init?.model ?? '',
     thinking: init?.thinking ?? 'high',
     approvalMode: init?.approvalMode ?? 'yolo',
+    isDot: false,
     text: persistedText,
     attachments: [],
     userModified: false,
@@ -169,9 +172,17 @@ export const useNewSessionDrafts = create<NewSessionDraftStore>((set, get) => ({
       if (cur.cwd.trim()) args.cwd = cur.cwd.trim();
       if (cur.projectId) args.projectId = cur.projectId;
       if (cur.model) args.model = cur.model;
+      if (cur.isDot) {
+        args.isDot = true;
+        const projName = cur.projectId ? engine.store.getState().projects[cur.projectId]?.name : undefined;
+        args.title = formatDotTitle(projName ? `${projName} War Room` : 'War Room', true);
+      }
       if (submittedAttachments.length) args.attachments = submittedAttachments;
 
       const created = await engine.createSession(workerId, args);
+      if (cur.isDot) {
+        void engine.updateSession(workerId, created.id, { isDot: true, pinned: true }).catch(() => {});
+      }
       get().clearEntry(key);
       onSuccess(workerId, created.id);
     } catch (e) {
@@ -223,9 +234,17 @@ export const useNewSessionDrafts = create<NewSessionDraftStore>((set, get) => ({
       if (cur.cwd.trim()) args.cwd = cur.cwd.trim();
       if (cur.projectId) args.projectId = cur.projectId;
       if (cur.model) args.model = cur.model;
+      if (cur.isDot) {
+        args.isDot = true;
+        const projName = cur.projectId ? engine.store.getState().projects[cur.projectId]?.name : undefined;
+        args.title = formatDotTitle(projName ? `${projName} War Room` : 'War Room', true);
+      }
       if (submittedAttachments.length) args.attachments = submittedAttachments;
 
       const created = await engine.createSession(cur.workerId, args);
+      if (cur.isDot) {
+        void engine.updateSession(cur.workerId, created.id, { isDot: true, pinned: true }).catch(() => {});
+      }
       get().clearEntry(key);
       onSuccess(cur.workerId, created.id);
     } catch (e) {
@@ -602,10 +621,29 @@ export function NewSessionView({
   useLayoutEffect(() => {
     const el = ta.current;
     if (!el) return;
-    el.style.height = 'auto';
-    const max = Math.max(160, Math.round(window.innerHeight * 0.4));
-    el.style.height = `${Math.min(el.scrollHeight, max)}px`;
-    el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
+    const syncHeight = () => {
+      if (!text) {
+        el.style.height = '';
+        el.style.overflowY = 'hidden';
+        return;
+      }
+      if (el.clientWidth <= 0) return;
+      el.style.height = 'auto';
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const max = Math.max(140, Math.round(vh * 0.38));
+      const next = Math.min(el.scrollHeight, max);
+      el.style.height = `${next}px`;
+      el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
+    };
+    syncHeight();
+    if (!text) return;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHeight) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', syncHeight);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncHeight);
+    };
   }, [text]);
 
   const switchWorker = (nextW: string) => {
@@ -722,7 +760,7 @@ export function NewSessionView({
   };
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full w-full min-w-0 flex-1 flex-col">
       {!embedded && <PageHeader title="新会话" />}
 
       {hasPendingSubmission ? (
@@ -807,6 +845,21 @@ export function NewSessionView({
                 onChange={(pid) => switchProject(pid)}
               />
 
+              <button
+                type="button"
+                aria-pressed={Boolean(entry.isDot)}
+                title="设为常驻 War Room (Dot)：负责全局调度、记待办、读写 Verno 记忆与派生后台子任务"
+                onClick={() => patchEntry(draftKey, { isDot: !entry.isDot })}
+                className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11.5px] font-medium transition-colors ${
+                  entry.isDot
+                    ? 'bg-accent/15 text-accent ring-1 ring-accent/30'
+                    : 'text-subtle hover:bg-hover hover:text-ink'
+                }`}
+              >
+                <Icon name="target" size={12} />
+                <span>War Room</span>
+              </button>
+
               <span className="hidden text-faint sm:inline">·</span>
 
               <div className="flex min-w-0 basis-full items-center gap-1 sm:basis-auto sm:flex-1">
@@ -864,7 +917,7 @@ export function NewSessionView({
                   void submit();
                 }
               }}
-              className="block max-h-[36dvh] md:max-h-[40vh] w-full resize-none bg-transparent px-3.5 pt-3 md:px-4 md:pt-3.5 text-[16px] md:text-[15px] leading-relaxed outline-none placeholder:text-faint disabled:opacity-50"
+              className="block max-h-[36dvh] md:max-h-[40vh] min-h-[48px] w-full resize-none bg-transparent px-3.5 pt-3 md:px-4 md:pt-3.5 text-[16px] md:text-[15px] leading-relaxed outline-none placeholder:text-faint disabled:opacity-50"
             />
 
             {localErr && <p className="px-4 pt-1 text-xs text-red-600">{localErr}</p>}

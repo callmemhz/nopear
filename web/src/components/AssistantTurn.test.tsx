@@ -26,7 +26,7 @@ describe('ToolGroup', () => {
       images: [{ type: 'image', mediaType: 'image/png', blob: 'h1' }] } as GroupEntry];
     await act(async () => { root.render(<ToolGroup entries={entries} workerId="w" live={false} />); });
     const summary = el.querySelector('button[aria-expanded]')!;
-    expect(summary.textContent).toBe('运行了 2 条命令（1 条失败），读取了 1 个文件');
+    expect(summary.textContent).toBe('运行了 2 条命令（1 条失败），查看了 1 张图片');
     expect(summary.getAttribute('aria-expanded')).toBe('false');
     expect(el.textContent).not.toContain('echo a');
     expect(el.querySelector('img[data-hash="h1"]')).not.toBeNull(); // tool images stay visible when collapsed

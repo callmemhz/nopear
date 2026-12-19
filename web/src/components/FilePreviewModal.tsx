@@ -22,6 +22,8 @@ export interface OpenBlobPreviewSpec {
 }
 
 export interface FilePreviewCtx {
+  workerId: string;
+  sessionId: string;
   openFile: (path: string, hash?: string) => void;
   openBlob: (spec: OpenBlobPreviewSpec) => void;
 }
@@ -96,7 +98,10 @@ export function FilePreviewProvider({
     [dispatchTarget, workerId, sessionId],
   );
 
-  const ctx = useMemo(() => ({ openFile, openBlob }), [openFile, openBlob]);
+  const ctx = useMemo(
+    () => ({ workerId, sessionId, openFile, openBlob }),
+    [workerId, sessionId, openFile, openBlob],
+  );
 
   return (
     <Ctx.Provider value={ctx}>

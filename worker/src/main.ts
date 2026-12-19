@@ -17,6 +17,12 @@ import { SessionHost } from './agent/host';
 import { syncCliAccountModels } from './agent/acp/flavors';
 import { createOps } from './ops';
 import { Gateway } from './gateway';
+import {
+  loadCachedAuthz,
+  saveCachedAuthz,
+  startLocalWorkerSocket,
+  type LocalWorkerSocketHandle,
+} from './local-socket';
 import { PlatformKeyMismatchError, RegisterRejectedError, TunnelClient } from './tunnel';
 import { createCollab } from './collab/index';
 import { UPDATE_EXIT_CODE } from '@nopear/protocol';
@@ -73,10 +79,29 @@ async function main(): Promise<void> {
 
   const { ops, watches } = createOps({ config, host, blobs, clientBrowser });
   const gateway = new Gateway({ identity, ops, watches, e2eMode: config.e2e });
+  const cachedAuthz = loadCachedAuthz(config.home);
+  if (cachedAuthz) {
+    gateway.setAuthz(cachedAuthz);
+  }
+  let localSocket: LocalWorkerSocketHandle | null = null;
+  try {
+    localSocket = await startLocalWorkerSocket({
+      home: config.home,
+      workerId: identity.workerId,
+      saasUrl: config.saasUrl,
+      gateway,
+    });
+    if (localSocket) {
+      console.log(`[nopear] local direct socket listening at ${localSocket.socketPath}`);
+    }
+  } catch (err) {
+    console.warn(`[nopear] local direct socket unavailable: ${(err as Error)?.message ?? err}`);
+  }
   const tunnel = new TunnelClient({
     config, identity, gateway, browser,
     // Account auto-compaction rides on every authz push; unclaimed (no settings) falls back to the defaults.
     onAuthz: (f) => {
+      saveCachedAuthz(config.home, f);
       host.setAutoCompact(f.claimed ? f.autoCompact : undefined);
       if (!f.claimed) {
         void host.setAccountProviders([]);
@@ -121,6 +146,7 @@ async function main(): Promise<void> {
       removePid();
       detach();
       browser.close();
+      await localSocket?.close();
       await tunnel.stop();
       await host.shutdown();
     } catch (err) {
@@ -146,6 +172,7 @@ async function main(): Promise<void> {
     console.error(`[nopear] fatal: ${err.message}`);
     closing = true;
     detach();
+    await localSocket?.close().catch(() => {});
     await host.shutdown().catch(() => {});
     process.exit(EXIT_CONFIG);
   }

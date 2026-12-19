@@ -157,6 +157,7 @@ export class SubagentCoordinator {
       bus: EventBus;
       onBackgroundNotice: (text: string) => void;
       clientBrowser?: ClientBrowserRelay;
+      workerId?: string;
     },
   ) {
     this.unsubRpc = opts.bus.on('subagents:rpc:v1:request', (raw) => {
@@ -1124,7 +1125,12 @@ export class SubagentCoordinator {
 
     const tools = [
       ...createCoreCodingTools(cwd),
-      createBrowserTool({ nopearHome: this.opts.nopearHome, clientBrowser: this.opts.clientBrowser }),
+      createBrowserTool({
+        nopearHome: this.opts.nopearHome,
+        clientBrowser: this.opts.clientBrowser,
+        workerId: this.opts.workerId,
+        sessionId: this.opts.sessionId,
+      }),
     ];
     const toolByName = new Map(tools.map((t) => [t.name, t]));
     const llmTools = tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));

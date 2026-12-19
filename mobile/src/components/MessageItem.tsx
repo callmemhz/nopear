@@ -2,7 +2,7 @@
 // User: warm-grey bubble on the right, long text collapsed with 展开/收起; long-press → 撤回 / 分叉.
 import { memo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { isLongText, noticeView, type ViewItem } from '@nopear/core';
+import { isLongText, noticeView, stripDotLiveRadar, type ViewItem } from '@nopear/core';
 import { BlobImage } from './BlobImage';
 import { NoticeCard } from './NoticeCard';
 import { usePalette } from '../theme';
@@ -20,7 +20,7 @@ function UserMessage({ item, workerId, actions }: { item: ViewItem; workerId: st
   const c = usePalette();
   const m = item.message;
   const pending = item.pending;
-  const text = m.blocks.map((b) => (b.type === 'text' ? b.text : '')).join('');
+  const text = stripDotLiveRadar(m.blocks.map((b) => (b.type === 'text' ? b.text : '')).join(''));
   const long = isLongText(text);
   const [expanded, setExpanded] = useState(false);
   const collapsed = long && !expanded;

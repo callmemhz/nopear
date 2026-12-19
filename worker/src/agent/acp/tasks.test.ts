@@ -28,13 +28,14 @@ describe('ACP background task tracker', () => {
     const sub = parseBackgroundTaskFromToolResult(
       'Async agent launched successfully.\nagentId: a9f3c21\noutput_file: /tmp/claude-1000/x/tasks/a9f3c21.output',
       'Agent',
-      { prompt: 'Audit frontend dual-write' },
+      { prompt: 'Audit frontend dual-write', subagent_type: 'Explore' },
     );
     assert.deepEqual(sub, {
       id: 'a9f3c21',
-      agent: 'subagent',
+      agent: 'Explore',
       goal: 'Audit frontend dual-write',
       outputFile: '/tmp/claude-1000/x/tasks/a9f3c21.output',
+      isSubagent: true,
     });
   });
 
@@ -129,5 +130,151 @@ describe('ACP background task tracker', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('tracks Claude Code raw SDK background tasks & subagents while ignoring foreground commands', () => {
+    const snapshots: BackgroundTask[][] = [];
+    const tracker = new AcpTaskTracker((tasks) => snapshots.push(tasks));
+
+    // 1. Foreground Bash command (`is_backgrounded: false`) must NOT enter active background tasks
+    tracker.observeToolCall('tc_fg', 'Bash', { command: 'ls -la' });
+    assert.equal(
+      tracker.observeClaudeSdkMessage({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'fg_1',
+        task_type: 'local_bash',
+        description: 'List workspace files',
+        is_backgrounded: false,
+        tool_use_id: 'tc_fg',
+      }),
+      null,
+    );
+    assert.equal(tracker.activeCount(), 0);
+    assert.equal(
+      tracker.observeClaudeSdkMessage({
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'fg_1',
+        status: 'completed',
+        summary: 'Listed 10 files',
+        tool_use_id: 'tc_fg',
+      }),
+      null,
+    );
+    assert.equal(tracker.current().length, 0);
+
+    // 2. Foreground command later promoted to background via `task_updated` (`is_backgrounded: true`)
+    assert.equal(
+      tracker.observeClaudeSdkMessage({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'bg_promoted',
+        task_type: 'local_bash',
+        description: 'Run full Playwright suite',
+        is_backgrounded: false,
+      }),
+      null,
+    );
+    assert.equal(tracker.activeCount(), 0);
+    assert.equal(
+      tracker.observeClaudeSdkMessage({
+        type: 'system',
+        subtype: 'task_updated',
+        task_id: 'bg_promoted',
+        patch: { is_backgrounded: true },
+      }),
+      null,
+    );
+    assert.equal(tracker.activeCount(), 1);
+    assert.equal(tracker.getTask('bg_promoted')?.goal, 'Run full Playwright suite');
+
+    const promotedDone = tracker.observeClaudeSdkMessage({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 'bg_promoted',
+      status: 'completed',
+      summary: 'Playwright 36/36 passed',
+      output_file: '/tmp/claude-1000/sess/tasks/bg_promoted.output',
+    });
+    assert.deepEqual(promotedDone, {
+      id: 'bg_promoted',
+      agent: 'bash',
+      goal: 'Run full Playwright suite',
+      state: 'complete',
+      summary: 'Playwright 36/36 passed',
+      outputFile: '/tmp/claude-1000/sess/tasks/bg_promoted.output',
+      isSubagent: false,
+    });
+    assert.equal(tracker.activeCount(), 0);
+
+    // 3. Background Subagent (`subagent_type` + `is_backgrounded: true`) sets `hasActiveSubagent()`
+    tracker.observeToolCall('tc_sub', 'Agent', {
+      description: 'Audit payment webhook retries',
+      subagent_type: 'Explore',
+      run_in_background: true,
+    });
+    tracker.observeClaudeSdkMessage({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'sub_42',
+      task_type: 'local_agent',
+      subagent_type: 'Explore',
+      description: 'Audit payment webhook retries',
+      is_backgrounded: true,
+      tool_use_id: 'tc_sub',
+    });
+    assert.equal(tracker.activeCount(), 1);
+    assert.equal(tracker.hasActiveSubagent(), true);
+
+    tracker.observeClaudeSdkMessage({
+      type: 'system',
+      subtype: 'task_progress',
+      task_id: 'sub_42',
+      last_tool_name: 'Grep',
+      summary: 'Inspecting stripe webhook handler',
+    });
+    assert.equal(tracker.getTask('sub_42')?.lastTool, 'Grep');
+    assert.equal(tracker.getTask('sub_42')?.lastOutput, 'Inspecting stripe webhook handler');
+
+    // `task_updated` terminal patch followed by `task_notification` still delivers full summary once
+    tracker.observeClaudeSdkMessage({
+      type: 'system',
+      subtype: 'task_updated',
+      task_id: 'sub_42',
+      patch: { status: 'completed' },
+    });
+    const subDone = tracker.observeClaudeSdkMessage({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 'sub_42',
+      status: 'completed',
+      summary: 'Found 2 idempotency gaps in webhook retry queue',
+    });
+    assert.deepEqual(subDone, {
+      id: 'sub_42',
+      agent: 'Explore',
+      goal: 'Audit payment webhook retries',
+      state: 'complete',
+      summary: 'Found 2 idempotency gaps in webhook retry queue',
+      outputFile: undefined,
+      isSubagent: true,
+    });
+    // Duplicate notification is deduplicated
+    assert.equal(
+      tracker.observeClaudeSdkMessage({
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'sub_42',
+        status: 'completed',
+        summary: 'Found 2 idempotency gaps in webhook retry queue',
+      }),
+      null,
+    );
+    assert.equal(tracker.hasActiveSubagent(), false);
+    assert.equal(tracker.activeCount(), 0);
+    assert.ok(snapshots.length >= 4);
+
+    tracker.dispose();
   });
 });

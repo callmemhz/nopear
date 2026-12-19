@@ -53,6 +53,7 @@ export interface ParsedBackgroundLaunch {
   agent: string;
   goal: string;
   outputFile?: string;
+  isSubagent?: boolean;
 }
 
 export function parseBackgroundTaskFromToolResult(
@@ -73,8 +74,12 @@ export function parseBackgroundTaskFromToolResult(
     const id = agentMatch[1]!;
     const fileMatch = BG_OUTPUT_FILE_RE.exec(text);
     const outputFile = fileMatch ? cleanPath(fileMatch[1]!) : undefined;
+    const subagentType =
+      toolInput && typeof toolInput === 'object' && typeof (toolInput as Record<string, unknown>).subagent_type === 'string'
+        ? ((toolInput as Record<string, unknown>).subagent_type as string).trim()
+        : '';
     const goal = goalFromInput(toolInput) || clip(toolName, 80) || `后台子任务 ${id}`;
-    return { id, agent: 'subagent', goal, outputFile };
+    return { id, agent: subagentType || 'subagent', goal, outputFile, isSubagent: true };
   }
   return null;
 }
@@ -203,10 +208,42 @@ export interface AcpTrackedTask {
   lastTool?: string;
   error?: string;
   live: boolean;
+  isSubagent?: boolean;
+  notifiedTerminal?: boolean;
+}
+
+export interface AcpCompletedBackgroundTask {
+  id: string;
+  agent: string;
+  goal: string;
+  state: 'complete' | 'failed' | 'stopped';
+  summary?: string;
+  outputFile?: string;
+  isSubagent: boolean;
+}
+
+interface PendingForegroundTask {
+  id: string;
+  agent: string;
+  goal: string;
+  startedAt: string;
+  outputFile?: string;
+  lastTool?: string;
+  lastOutput?: string;
+  isSubagent: boolean;
+}
+
+function nonBlank(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
+}
+
+function pickField(obj: Record<string, unknown>, camel: string, snake: string): unknown {
+  return obj[camel] !== undefined ? obj[camel] : obj[snake];
 }
 
 export class AcpTaskTracker {
   private readonly tasks = new Map<string, AcpTrackedTask>();
+  private readonly pendingForeground = new Map<string, PendingForegroundTask>();
   private readonly calls = new Map<string, { name: string; input: unknown }>();
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private lastJson = '[]';
@@ -245,6 +282,21 @@ export class AcpTaskTracker {
     return false;
   }
 
+  activeCount(): number {
+    let n = 0;
+    for (const t of this.tasks.values()) {
+      if (ACTIVE.has(t.state)) n++;
+    }
+    return n;
+  }
+
+  hasActiveSubagent(): boolean {
+    for (const t of this.tasks.values()) {
+      if (t.isSubagent && ACTIVE.has(t.state)) return true;
+    }
+    return false;
+  }
+
   getTask(taskId: string): AcpTrackedTask | undefined {
     return this.tasks.get(taskId);
   }
@@ -262,10 +314,14 @@ export class AcpTaskTracker {
     const call = toolCallId ? this.calls.get(toolCallId) : undefined;
     const launch = parseBackgroundTaskFromToolResult(text, toolName || call?.name, call?.input);
     if (launch) {
+      this.pendingForeground.delete(launch.id);
       const existing = this.tasks.get(launch.id);
       if (existing) {
         if (launch.outputFile && !existing.outputFile) existing.outputFile = launch.outputFile;
-        if (!existing.goal || existing.goal === `后台命令 ${launch.id}`) existing.goal = launch.goal;
+        if (!existing.goal || existing.goal === `后台命令 ${launch.id}` || existing.goal === `后台任务 ${launch.id}`) {
+          existing.goal = launch.goal;
+        }
+        if (launch.isSubagent) existing.isSubagent = true;
       } else {
         this.tasks.set(launch.id, {
           id: launch.id,
@@ -275,6 +331,7 @@ export class AcpTaskTracker {
           startedAt: ts || new Date().toISOString(),
           outputFile: launch.outputFile,
           live: true,
+          ...(launch.isSubagent ? { isSubagent: true } : {}),
         });
       }
       this.refreshTaskOutput(this.tasks.get(launch.id)!);
@@ -288,14 +345,296 @@ export class AcpTaskTracker {
     this.applyCompletions(text, ts);
   }
 
-  /** Handle native ACP `async_task_*` session updates (when emitted by adapters such as claude-agent-acp). */
+  /**
+   * Handle Claude Code raw SDK task lifecycle messages delivered via `_claude/sdkMessage`.
+   * Returns a completed background task descriptor once per background task when it reaches a terminal state.
+   */
+  observeClaudeSdkMessage(message: Record<string, unknown>, ts?: string): AcpCompletedBackgroundTask | null {
+    if (message.type !== 'system') return null;
+    const subtype = nonBlank(message.subtype);
+    if (
+      subtype !== 'task_started' &&
+      subtype !== 'task_progress' &&
+      subtype !== 'task_updated' &&
+      subtype !== 'task_notification'
+    ) {
+      return null;
+    }
+
+    const taskId = nonBlank(pickField(message, 'taskId', 'task_id'));
+    if (!taskId) return null;
+    const now = ts || new Date().toISOString();
+    const toolCallId = nonBlank(pickField(message, 'toolCallId', 'tool_use_id'));
+    const call = toolCallId ? this.calls.get(toolCallId) : undefined;
+    const callInput = call?.input && typeof call.input === 'object' ? (call.input as Record<string, unknown>) : undefined;
+    const inputRunInBg = callInput?.run_in_background === true;
+    const inputExplicitFg = callInput?.run_in_background === false;
+
+    if (subtype === 'task_started') {
+      const rawTaskType = nonBlank(pickField(message, 'taskType', 'task_type'));
+      const subagentType = nonBlank(pickField(message, 'subagentType', 'subagent_type'));
+      const isSubagent = Boolean(subagentType) || rawTaskType === 'local_agent';
+      const isMonitor = call?.name === 'Monitor' || rawTaskType === 'local_monitor' || rawTaskType === 'mcp';
+      const agent = isSubagent
+        ? (subagentType ?? 'subagent')
+        : isMonitor
+          ? 'monitor'
+          : rawTaskType === 'local_bash'
+            ? 'bash'
+            : rawTaskType === 'local_workflow'
+              ? 'workflow'
+              : (rawTaskType ?? 'task');
+      const goal =
+        clip(nonBlank(message.description), 160) ||
+        clip(nonBlank(pickField(message, 'workflowName', 'workflow_name')), 160) ||
+        goalFromInput(call?.input) ||
+        `后台任务 ${taskId}`;
+      const outputFile = nonBlank(pickField(message, 'outputFilePath', 'output_file'));
+      const rawBg = pickField(message, 'isBackgrounded', 'is_backgrounded');
+      const isBackground =
+        rawBg === true ||
+        inputRunInBg ||
+        this.tasks.has(taskId) ||
+        (rawBg !== false && rawTaskType !== undefined && rawTaskType !== 'local_bash' && rawTaskType !== 'local_agent');
+
+      if (!isBackground) {
+        if (this.pendingForeground.size >= MAX_REMEMBERED_CALLS) {
+          const oldest = this.pendingForeground.keys().next().value;
+          if (oldest !== undefined) this.pendingForeground.delete(oldest);
+        }
+        this.pendingForeground.set(taskId, {
+          id: taskId,
+          agent,
+          goal,
+          startedAt: now,
+          outputFile,
+          isSubagent,
+        });
+        return null;
+      }
+
+      this.pendingForeground.delete(taskId);
+      const existing = this.tasks.get(taskId);
+      if (existing) {
+        existing.agent = agent;
+        existing.goal = goal;
+        if (outputFile) existing.outputFile = outputFile;
+        if (isSubagent) existing.isSubagent = true;
+        existing.live = true;
+      } else {
+        this.tasks.set(taskId, {
+          id: taskId,
+          agent,
+          goal,
+          state: 'running',
+          startedAt: now,
+          outputFile,
+          live: true,
+          ...(isSubagent ? { isSubagent: true } : {}),
+        });
+      }
+      this.refreshTaskOutput(this.tasks.get(taskId)!);
+      this.syncPolling();
+      this.emitIfChanged();
+      return null;
+    }
+
+    if (subtype === 'task_progress') {
+      const desc = clip(nonBlank(message.description), 160);
+      const lastTool = clip(nonBlank(pickField(message, 'lastToolName', 'last_tool_name')), 60);
+      const summary = clip(nonBlank(message.summary), 300);
+      const outputFile = nonBlank(pickField(message, 'outputFilePath', 'output_file'));
+
+      const existing = this.tasks.get(taskId);
+      if (existing) {
+        if (desc) existing.goal = desc;
+        if (lastTool) existing.lastTool = lastTool;
+        if (summary) existing.lastOutput = summary;
+        if (outputFile) existing.outputFile = outputFile;
+        this.emitIfChanged();
+        return null;
+      }
+      const fg = this.pendingForeground.get(taskId);
+      if (fg) {
+        if (desc) fg.goal = desc;
+        if (lastTool) fg.lastTool = lastTool;
+        if (summary) fg.lastOutput = summary;
+        if (outputFile) fg.outputFile = outputFile;
+      }
+      return null;
+    }
+
+    if (subtype === 'task_updated') {
+      const patch =
+        message.patch && typeof message.patch === 'object' && !Array.isArray(message.patch)
+          ? (message.patch as Record<string, unknown>)
+          : null;
+      if (!patch) return null;
+
+      const promotedToBg = pickField(patch, 'isBackgrounded', 'is_backgrounded') === true;
+      if (promotedToBg && !this.tasks.has(taskId)) {
+        const fg = this.pendingForeground.get(taskId);
+        this.pendingForeground.delete(taskId);
+        this.tasks.set(taskId, {
+          id: taskId,
+          agent: fg?.agent ?? 'bash',
+          goal: clip(nonBlank(patch.description), 160) || fg?.goal || `后台任务 ${taskId}`,
+          state: 'running',
+          startedAt: fg?.startedAt ?? now,
+          outputFile: nonBlank(pickField(patch, 'outputFilePath', 'output_file')) ?? fg?.outputFile,
+          lastTool: fg?.lastTool,
+          lastOutput: fg?.lastOutput,
+          live: true,
+          ...(fg?.isSubagent ? { isSubagent: true } : {}),
+        });
+      }
+
+      const existing = this.tasks.get(taskId);
+      if (!existing) {
+        const fg = this.pendingForeground.get(taskId);
+        if (fg) {
+          const desc = clip(nonBlank(patch.description), 160);
+          if (desc) fg.goal = desc;
+          const out = nonBlank(pickField(patch, 'outputFilePath', 'output_file'));
+          if (out) fg.outputFile = out;
+        }
+        return null;
+      }
+
+      const desc = clip(nonBlank(patch.description), 160);
+      if (desc) existing.goal = desc;
+      const out = nonBlank(pickField(patch, 'outputFilePath', 'output_file'));
+      if (out) existing.outputFile = out;
+
+      const rawStatus = nonBlank(patch.status);
+      if (rawStatus) {
+        const nextState = mapStatusToTaskState(rawStatus);
+        existing.state = nextState;
+        if (!ACTIVE.has(nextState) && !existing.endedAt) {
+          existing.endedAt = now;
+        }
+        const err = clip(nonBlank(patch.error), 600);
+        if (err && nextState === 'failed') existing.error = err;
+      }
+      this.refreshTaskOutput(existing);
+      this.syncPolling();
+      this.emitIfChanged();
+      return null;
+    }
+
+    // subtype === 'task_notification'
+    if (!this.tasks.has(taskId)) {
+      if (this.pendingForeground.has(taskId) || inputExplicitFg) {
+        this.pendingForeground.delete(taskId);
+        return null;
+      }
+      // Recover background task whose start occurred before resume / attach
+      const outputFile = nonBlank(pickField(message, 'outputFilePath', 'output_file'));
+      const goal = goalFromInput(call?.input) || `后台任务 ${taskId}`;
+      const isSubagent = Boolean(call && /^(?:Agent|Task)$/i.test(call.name));
+      this.tasks.set(taskId, {
+        id: taskId,
+        agent: isSubagent ? 'subagent' : 'bash',
+        goal,
+        state: 'running',
+        startedAt: now,
+        outputFile: outputFile ? cleanPath(outputFile) : undefined,
+        live: true,
+        ...(isSubagent ? { isSubagent: true } : {}),
+      });
+    }
+
+    const existing = this.tasks.get(taskId)!;
+    const nextState = mapStatusToTaskState(nonBlank(message.status) ?? 'completed');
+    if (ACTIVE.has(nextState)) return null;
+
+    existing.state = nextState;
+    if (!existing.endedAt) existing.endedAt = now;
+    const outputFile = nonBlank(pickField(message, 'outputFilePath', 'output_file'));
+    if (outputFile) existing.outputFile = cleanPath(outputFile);
+
+    const summary = clip(nonBlank(message.summary), 500) || clip(nonBlank(message.reason), 500);
+    if (summary) {
+      if (nextState === 'failed') existing.error = summary;
+      else existing.lastOutput = summary;
+    }
+    this.refreshTaskOutput(existing);
+    this.syncPolling();
+    this.emitIfChanged();
+
+    if (existing.notifiedTerminal) return null;
+    existing.notifiedTerminal = true;
+    const terminalState: 'complete' | 'failed' | 'stopped' =
+      nextState === 'failed' ? 'failed' : nextState === 'stopped' ? 'stopped' : 'complete';
+    return {
+      id: existing.id,
+      agent: existing.agent,
+      goal: existing.goal,
+      state: terminalState,
+      summary: summary || existing.lastOutput || existing.error,
+      outputFile: existing.outputFile,
+      isSubagent: Boolean(existing.isSubagent),
+    };
+  }
+
+  /** Handle native ACP `async_task_*` (and `subagent_*`) session updates when emitted by adapters. */
   observeAcpUpdate(update: AcpSessionUpdate): boolean {
     const kind = update.sessionUpdate ?? update.type;
-    if (kind !== 'async_task_spawned' && kind !== 'async_task_progress' && kind !== 'async_task_state_update') {
+    if (
+      kind !== 'async_task_spawned' &&
+      kind !== 'async_task_progress' &&
+      kind !== 'async_task_state_update' &&
+      kind !== 'subagent_spawned' &&
+      kind !== 'subagent_state_update'
+    ) {
       return false;
     }
+
+    if (kind === 'subagent_spawned' || kind === 'subagent_state_update') {
+      const subId =
+        nonBlank(update.subagentId) ??
+        nonBlank(update.sessionId) ??
+        nonBlank(update.toolCallId) ??
+        '';
+      if (!subId) return true;
+      const now = new Date().toISOString();
+      if (kind === 'subagent_spawned') {
+        const agent = nonBlank(update.subagentType) ?? nonBlank(update.agentName) ?? 'subagent';
+        const goal =
+          clip(nonBlank(update.description) ?? nonBlank(update.name) ?? nonBlank(update.prompt), 160) ||
+          `后台子任务 ${subId}`;
+        this.tasks.set(subId, {
+          id: subId,
+          agent,
+          goal,
+          state: 'running',
+          startedAt: now,
+          live: true,
+          isSubagent: true,
+        });
+        this.syncPolling();
+        this.emitIfChanged();
+        return true;
+      }
+      const existingSub = this.tasks.get(subId);
+      if (!existingSub) return true;
+      const nextState = mapStatusToTaskState(nonBlank(update.state) ?? nonBlank(update.status));
+      existingSub.state = nextState;
+      if (!ACTIVE.has(nextState) && !existingSub.endedAt) existingSub.endedAt = now;
+      const subSummary = clip(nonBlank(update.summary) ?? nonBlank(update.error), 500);
+      if (subSummary) {
+        if (nextState === 'failed') existingSub.error = subSummary;
+        else existingSub.lastOutput = subSummary;
+      }
+      this.syncPolling();
+      this.emitIfChanged();
+      return true;
+    }
+
     const id = typeof update.asyncTaskId === 'string' ? update.asyncTaskId : '';
     if (!id) return true;
+    // Ignore synthetic autonomous-turn indicator tasks from AIR AsyncTaskRuntime
+    if (update.taskType === 'turn' || id.startsWith('autonomous-turn-')) return true;
     const now = new Date().toISOString();
 
     if (kind === 'async_task_spawned') {
@@ -380,6 +719,22 @@ export class AcpTaskTracker {
     opts?: { runtime?: string; cwd?: string; acpSessionId?: string; nowMs?: number },
   ): void {
     for (const m of messages) {
+      if (m.role === 'system' && m.notice?.kind === 'subagent') {
+        const sysText = m.blocks
+          .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+          .map((b) => b.text)
+          .join('\n');
+        const idMatch = /\(`([A-Za-z0-9_-]+)`\)|\[task:([A-Za-z0-9_-]+)\]/.exec(sysText);
+        const taskId = idMatch?.[1] ?? idMatch?.[2];
+        if (taskId) {
+          const tracked = this.tasks.get(taskId);
+          if (tracked) {
+            tracked.state = mapStatusToTaskState(m.notice.status);
+            tracked.endedAt = m.ts || tracked.startedAt;
+            tracked.notifiedTerminal = true;
+          }
+        }
+      }
       for (const b of m.blocks) {
         if (b.type === 'tool_call') {
           this.observeToolCall(b.id, b.name, b.input);
@@ -395,6 +750,7 @@ export class AcpTaskTracker {
               startedAt: m.ts || new Date().toISOString(),
               outputFile: launch.outputFile,
               live: false,
+              ...(launch.isSubagent ? { isSubagent: true } : {}),
             });
           }
           this.applyCompletions(b.text, m.ts, true);

@@ -4,8 +4,10 @@ import {
   buildPresetNode,
   collectLeaves,
   computeBodyDropZone,
+  createFileViewerTab,
   createLeaf,
   createSessionTab,
+  findRightCompanionAuxiliaryLeaf,
   insertTabsIntoLeaf,
   splitPaneNode,
   useWorkbench,
@@ -71,26 +73,51 @@ describe('splitTree group tabs & 6-zone drag-and-drop', () => {
     expect(collectLeaves(grid.root)).toHaveLength(4);
   });
 
-  it('opens split-pane built-in browser tabs, reuses existing tab when requested, and updates browser metadata', () => {
+  it('opens session-bound embedded browser tabs without spawning loose external split panes, reuses existing tab, and updates metadata', () => {
     const base = createLeaf({ session: s1 });
-    useWorkbench.setState({ root: base, focusedPaneId: base.id, zoomedPaneId: null });
+    useWorkbench.setState({
+      groups: [
+        {
+          id: 'g_emb_1',
+          name: 'Group 1',
+          root: base,
+          focusedPaneId: base.id,
+          lastChatPaneId: base.id,
+          zoomedPaneId: null,
+        },
+      ],
+      activeGroupId: 'g_emb_1',
+      root: base,
+      focusedPaneId: base.id,
+      lastChatPaneId: base.id,
+      zoomedPaneId: null,
+      sessionBrowsers: {},
+    });
 
     useWorkbench.getState().openBrowser('http://localhost:3000', { split: 'horizontal' });
-    let leaves = collectLeaves(useWorkbench.getState().root);
-    expect(leaves).toHaveLength(2);
-    const browserTab = leaves[1]!.tabs[0]!;
-    expect(browserTab.browser?.url).toBe('http://localhost:3000');
+    // Workbench split tree stays 1 single clean session pane (no loose external browser pane!)
+    expect(collectLeaves(useWorkbench.getState().root)).toHaveLength(1);
+    let dock = useWorkbench.getState().sessionBrowsers['w1/s1']!;
+    expect(dock.tabs).toHaveLength(1);
+    const browserTab = dock.tabs[0]!;
+    expect(browserTab.browser.url).toBe('http://localhost:3000');
+    expect(dock.collapsed).toBe(false);
 
-    // Reuse existing browser tab on localhost preview click / agent navigation
-    useWorkbench.getState().openBrowser('http://localhost:3000/dashboard', { split: 'horizontal', reuseExisting: true });
-    leaves = collectLeaves(useWorkbench.getState().root);
-    expect(leaves).toHaveLength(2);
-    expect(leaves[1]!.tabs).toHaveLength(1);
-    expect(leaves[1]!.tabs[0]!.browser?.url).toBe('http://localhost:3000/dashboard');
+    // Reuse existing embedded browser tab on localhost preview click / navigation
+    useWorkbench.getState().openBrowser('http://localhost:3000/dashboard', { reuseExisting: true });
+    expect(collectLeaves(useWorkbench.getState().root)).toHaveLength(1);
+    dock = useWorkbench.getState().sessionBrowsers['w1/s1']!;
+    expect(dock.tabs).toHaveLength(1);
+    expect(dock.tabs[0]!.browser.url).toBe('http://localhost:3000/dashboard');
 
     useWorkbench.getState().updateBrowserTab(browserTab.id, { title: 'Dashboard' });
-    leaves = collectLeaves(useWorkbench.getState().root);
-    expect(leaves[1]!.tabs[0]!.browser?.title).toBe('Dashboard');
+    expect(useWorkbench.getState().sessionBrowsers['w1/s1']!.tabs[0]!.browser.title).toBe('Dashboard');
+
+    // Toggle collapse (`收起`) keeps tab alive in background, toggle again expands side-by-side
+    useWorkbench.getState().toggleSessionBrowser('w1/s1');
+    expect(useWorkbench.getState().sessionBrowsers['w1/s1']!.collapsed).toBe(true);
+    useWorkbench.getState().toggleSessionBrowser('w1/s1');
+    expect(useWorkbench.getState().sessionBrowsers['w1/s1']!.collapsed).toBe(false);
   });
 
   it('jumps directly to already-open sessions and opens unopened sessions in a new tab without overwriting', () => {
@@ -119,6 +146,7 @@ describe('splitTree group tabs & 6-zone drag-and-drop', () => {
       lastChatPaneId: left.id,
       zoomedPaneId: null,
       flash: null,
+      sessionBrowsers: {},
     });
 
     // 1) Clicking s4 (already open as a tab in Right pane) jumps straight to Right pane & activates s4 without overwriting Left pane!
@@ -129,20 +157,19 @@ describe('splitTree group tabs & 6-zone drag-and-drop', () => {
     expect(leaves[1]!.tabs.map((t) => t.session)).toEqual([s3, s4]);
     expect(leaves[1]!.activeTabId).toBe(right.tabs[1]!.id);
 
-    // 2) Open Built-in Browser split pane (now focusedPaneId = browser pane, lastChatPaneId = right.id)
-    useWorkbench.getState().openBrowser('http://localhost:5173', { split: 'horizontal' });
+    // 2) Open Simulator auxiliary split pane on the right (now focusedPaneId = simulator pane, lastChatPaneId = right.id)
+    useWorkbench.getState().openSimulator('SIM-1', { split: 'horizontal' });
     leaves = collectLeaves(useWorkbench.getState().root);
     expect(leaves).toHaveLength(3);
-    const browserLeafId = leaves[2]!.id;
-    expect(useWorkbench.getState().focusedPaneId).toBe(browserLeafId);
+    expect(useWorkbench.getState().focusedPaneId).toBe(leaves[2]!.id);
 
-    // 3) Clicking brand-new unopened s5 while Browser pane is focused opens s5 in a NEW TAB in `lastChatPaneId` (right.id),
-    //    NEVER overwriting s3/s4 and NEVER overwriting the Browser pane!
+    // 3) Clicking brand-new unopened s5 while Simulator pane is focused opens s5 in a NEW TAB in `lastChatPaneId` (right.id),
+    //    NEVER overwriting s3/s4 and NEVER overwriting the Simulator pane!
     useWorkbench.getState().openSession(s5);
     leaves = collectLeaves(useWorkbench.getState().root);
     expect(useWorkbench.getState().focusedPaneId).toBe(right.id);
     expect(leaves[1]!.tabs.map((t) => t.session)).toEqual([s3, s4, s5]);
-    expect(leaves[2]!.tabs[0]!.browser?.url).toBe('http://localhost:5173');
+    expect(leaves[2]!.tabs[0]!.simulator?.udid).toBe('SIM-1');
   });
 
   it('closes tabs to left, to right, others, and all tabs cleanly', () => {
@@ -320,7 +347,7 @@ describe('splitTree group tabs & 6-zone drag-and-drop', () => {
     expect(leaves[1]!.tabs).toHaveLength(1);
     expect(leaves[1]!.tabs[0]!.file?.target).toMatchObject({ path: '/repo/README.md', hash: '#L10-L25' });
 
-    // 3) Opening a PDF file, an iOS Simulator, and a Browser preview all stack cleanly as tabs inside the SAME right-side panel!
+    // 3) Opening a PDF file and an iOS Simulator dock into the shared right panel, while Browser embeds inside s1's own session pane!
     useWorkbench.getState().openFileViewer({
       kind: 'blob',
       workerId: 'w1',
@@ -330,15 +357,15 @@ describe('splitTree group tabs & 6-zone drag-and-drop', () => {
       size: 4096,
     });
     useWorkbench.getState().openSimulator('SIM-UDID-1');
-    useWorkbench.getState().openBrowser('http://localhost:5173', { split: 'horizontal', reuseExisting: true });
+    useWorkbench.getState().openBrowser('http://localhost:5173', { reuseExisting: true });
 
     leaves = collectLeaves(useWorkbench.getState().root);
     expect(leaves).toHaveLength(2);
-    expect(leaves[1]!.tabs).toHaveLength(4);
+    expect(leaves[1]!.tabs).toHaveLength(3);
     expect(leaves[1]!.tabs[0]!.file?.target.kind).toBe('path');
     expect(leaves[1]!.tabs[1]!.file?.target.kind).toBe('blob');
     expect(leaves[1]!.tabs[2]!.simulator?.udid).toBe('SIM-UDID-1');
-    expect(leaves[1]!.tabs[3]!.browser?.url).toBe('http://localhost:5173');
+    expect(useWorkbench.getState().sessionBrowsers['w1/s1']?.tabs[0]?.browser.url).toBe('http://localhost:5173');
 
     // 4) Even while Simulator tab is focused on the right, opening chat session s2 from Sidebar adds a tab to the LEFT chat pane!
     useWorkbench.getState().selectTab(leaves[1]!.id, leaves[1]!.tabs[2]!.id);
@@ -346,10 +373,10 @@ describe('splitTree group tabs & 6-zone drag-and-drop', () => {
     leaves = collectLeaves(useWorkbench.getState().root);
     expect(leaves).toHaveLength(2);
     expect(leaves[0]!.tabs.map((t) => t.session)).toEqual([s1, s2]);
-    expect(leaves[1]!.tabs).toHaveLength(4);
+    expect(leaves[1]!.tabs).toHaveLength(3);
   });
 
-  it('auto-opens remote worker browser pane without stealing chat focus and avoids reloading on subsequent ifNotOpen calls', () => {
+  it('auto-opens session-bound embedded browser without stealing chat focus and avoids reloading on subsequent ifNotOpen calls', () => {
     const sRemote = { workerId: 'w_remote', sessionId: 's1' };
     const chatLeaf = createLeaf({ session: sRemote });
     useWorkbench.setState({
@@ -369,71 +396,204 @@ describe('splitTree group tabs & 6-zone drag-and-drop', () => {
       lastChatPaneId: chatLeaf.id,
       zoomedPaneId: null,
       flash: null,
+      sessionBrowsers: {},
     });
     const chatLeafId = chatLeaf.id;
-    expect(useWorkbench.getState().focusedPaneId).toBe(chatLeafId);
 
-    // First auto-open splits right pane for w_remote while preserving chat pane focus!
+    // First auto-open embeds browser inside `w_remote/s1` without spawning any extra Workbench pane!
     useWorkbench.getState().openBrowser('https://p-first.nopear.dev/__nopear_auth?t=ticket1', {
-      split: 'horizontal',
       reuseExisting: true,
       workerId: 'w_remote',
       ifNotOpen: true,
       preserveFocus: true,
     });
-    let leaves = collectLeaves(useWorkbench.getState().root);
-    expect(leaves).toHaveLength(2);
+    expect(collectLeaves(useWorkbench.getState().root)).toHaveLength(1);
     expect(useWorkbench.getState().focusedPaneId).toBe(chatLeafId);
-    expect(leaves[1]!.tabs[0]!.browser).toMatchObject({
+    let dock = useWorkbench.getState().sessionBrowsers['w_remote/s1']!;
+    expect(dock.tabs[0]!.browser).toMatchObject({
       url: 'https://p-first.nopear.dev/__nopear_auth?t=ticket1',
       workerId: 'w_remote',
     });
 
     // Simulate webview settling onto `https://p-first.nopear.dev/`
-    const remoteTabId = leaves[1]!.tabs[0]!.id;
+    const remoteTabId = dock.tabs[0]!.id;
     useWorkbench.getState().updateBrowserTab(remoteTabId, { url: 'https://p-first.nopear.dev/' });
 
-    // Subsequent auto-open (`ifNotOpen: true`) for the same worker keeps `https://p-first.nopear.dev/` intact (no reload!)
+    // Subsequent auto-open (`ifNotOpen: true`) keeps `https://p-first.nopear.dev/` intact (no reload!)
     useWorkbench.getState().openBrowser('https://p-first.nopear.dev/__nopear_auth?t=ticket2', {
-      split: 'horizontal',
       reuseExisting: true,
       workerId: 'w_remote',
       ifNotOpen: true,
       preserveFocus: true,
     });
-    leaves = collectLeaves(useWorkbench.getState().root);
-    expect(leaves[1]!.tabs).toHaveLength(1);
-    expect(leaves[1]!.tabs[0]!.browser?.url).toBe('https://p-first.nopear.dev/');
+    dock = useWorkbench.getState().sessionBrowsers['w_remote/s1']!;
+    expect(dock.tabs).toHaveLength(1);
+    expect(dock.tabs[0]!.browser.url).toBe('https://p-first.nopear.dev/');
 
-    // A local `localhost:5173` preview docks as a separate tab in the right auxiliary pane without clobbering w_remote's browser!
+    // A local `localhost:5173` preview adds a 2nd embedded browser tab inside the same session dock!
     useWorkbench.getState().openBrowser('http://localhost:5173', {
-      split: 'horizontal',
       reuseExisting: true,
     });
-    leaves = collectLeaves(useWorkbench.getState().root);
-    expect(leaves).toHaveLength(2);
-    expect(leaves[1]!.tabs).toHaveLength(2);
-    expect(leaves[1]!.tabs[0]!.browser?.workerId).toBe('w_remote');
-    expect(leaves[1]!.tabs[1]!.browser?.url).toBe('http://localhost:5173');
+    dock = useWorkbench.getState().sessionBrowsers['w_remote/s1']!;
+    expect(dock.tabs).toHaveLength(2);
+    expect(dock.tabs[0]!.browser.workerId).toBe('w_remote');
+    expect(dock.tabs[1]!.browser.url).toBe('http://localhost:5173');
 
-    // Agent opening a new browser tab (`dockInAuxiliary: true, reuseExisting: false`) docks Tab 3 into the SAME right pane
-    // without creating a 3rd split column, and `selectBrowserTabByIndex` switches tabs without stealing chat focus!
-    useWorkbench.getState().focusPane(chatLeafId);
+    // Agent opening a 3rd browser tab (`reuseExisting: false`) and switching by index
     useWorkbench.getState().openBrowser('https://discord.com/login', {
-      split: 'horizontal',
       reuseExisting: false,
-      dockInAuxiliary: true,
       preserveFocus: true,
     });
-    leaves = collectLeaves(useWorkbench.getState().root);
-    expect(leaves).toHaveLength(2);
-    expect(leaves[1]!.tabs).toHaveLength(3);
-    expect(leaves[1]!.activeTabId).toBe(leaves[1]!.tabs[2]!.id);
-    expect(useWorkbench.getState().focusedPaneId).toBe(chatLeafId);
+    dock = useWorkbench.getState().sessionBrowsers['w_remote/s1']!;
+    expect(dock.tabs).toHaveLength(3);
+    expect(dock.activeTabId).toBe(dock.tabs[2]!.id);
 
-    useWorkbench.getState().selectBrowserTabByIndex(1);
-    leaves = collectLeaves(useWorkbench.getState().root);
-    expect(leaves[1]!.activeTabId).toBe(leaves[1]!.tabs[1]!.id);
-    expect(useWorkbench.getState().focusedPaneId).toBe(chatLeafId);
+    useWorkbench.getState().selectBrowserTabByIndex(1, sRemote);
+    dock = useWorkbench.getState().sessionBrowsers['w_remote/s1']!;
+    expect(dock.activeTabId).toBe(dock.tabs[1]!.id);
+  });
+
+  it('binds each Agent browser strictly inside its OWN session (zero loose external panes, travels with session across panes & Groups)', () => {
+    const sessA = { workerId: 'w_remote', sessionId: 'sess_A' };
+    const sessB = { workerId: 'w_mac', sessionId: 'sess_B' };
+    const leftLeaf = createLeaf({ session: sessA });
+    const rightLeaf = createLeaf({ session: sessB });
+    const twoChatCols = splitPaneNode(leftLeaf, leftLeaf.id, 'horizontal', rightLeaf);
+
+    useWorkbench.setState({
+      groups: [
+        {
+          id: 'g_spatial',
+          name: 'Group 1',
+          root: twoChatCols,
+          focusedPaneId: rightLeaf.id,
+          lastChatPaneId: rightLeaf.id,
+          zoomedPaneId: null,
+        },
+      ],
+      activeGroupId: 'g_spatial',
+      root: twoChatCols,
+      focusedPaneId: rightLeaf.id,
+      lastChatPaneId: rightLeaf.id,
+      zoomedPaneId: null,
+      flash: null,
+      sessionBrowsers: {},
+    });
+
+    // 1) Session A opens browser -> embeds directly in `sessionBrowsers['w_remote/sess_A']`, keeping 2 clean chat panes!
+    const firstA = useWorkbench.getState().ensureBrowserForCaller({
+      url: 'https://business.x.com',
+      caller: sessA,
+    });
+    expect(collectLeaves(useWorkbench.getState().root)).toHaveLength(2);
+    expect(useWorkbench.getState().focusedPaneId).toBe(rightLeaf.id);
+    expect(useWorkbench.getState().sessionBrowsers['w_remote/sess_A']?.tabs[0]?.id).toBe(firstA.tabId);
+    expect(useWorkbench.getState().sessionBrowsers['w_remote/sess_A']?.tabs[0]?.browser.url).toBe(
+      'https://business.x.com',
+    );
+
+    // Simulate Browser A's `<webview>` mounting with wcId=101
+    useWorkbench.getState().updateBrowserTab(firstA.tabId, { wcId: 101 });
+
+    // 2) Session A navigates again -> reuses Browser A (`existingWcId: 101`)
+    const secondA = useWorkbench.getState().ensureBrowserForCaller({
+      url: 'https://business.x.com/campaigns',
+      caller: sessA,
+    });
+    expect(secondA).toEqual({ tabId: firstA.tabId, existingWcId: 101 });
+
+    // 3) Session B opens its OWN browser -> embeds in `sessionBrowsers['w_mac/sess_B']`, never colliding with Session A!
+    const firstB = useWorkbench.getState().ensureBrowserForCaller({
+      url: 'https://discord.com/login',
+      caller: sessB,
+    });
+    expect(collectLeaves(useWorkbench.getState().root)).toHaveLength(2);
+    expect(useWorkbench.getState().sessionBrowsers['w_mac/sess_B']?.tabs[0]?.id).toBe(firstB.tabId);
+    expect(useWorkbench.getState().sessionBrowsers['w_mac/sess_B']?.tabs[0]?.browser.url).toBe(
+      'https://discord.com/login',
+    );
+
+    // 4) Moving Session A to a brand-new Workspace Group (`Group 2`) carries its embedded browser with it (never pruned/lost!)
+    const g2Id = useWorkbench.getState().openSessionInNewGroup(sessA, { moveFromCurrent: true });
+    expect(useWorkbench.getState().activeGroupId).toBe(g2Id);
+    expect(useWorkbench.getState().sessionBrowsers['w_remote/sess_A']?.tabs[0]).toMatchObject({
+      id: firstA.tabId,
+      browser: { wcId: 101 },
+    });
+
+    // 5) Explicitly closing Session B's tab from Group 1 prunes Session B's browser dock cleanly!
+    useWorkbench.getState().selectGroup('g_spatial');
+    useWorkbench.getState().closeTab();
+    expect(useWorkbench.getState().sessionBrowsers['w_mac/sess_B']).toBeUndefined();
+    expect(useWorkbench.getState().sessionBrowsers['w_remote/sess_A']).toBeDefined();
+  });
+
+  it('keeps collapsed & background-Group browsers alive for Agent automation without hijacking activeGroupId or forcing drawer open', () => {
+    const sessG1 = { workerId: 'w1', sessionId: 's_g1' };
+    const sessG2 = { workerId: 'w1', sessionId: 's_g2' };
+    const leafG1 = createLeaf({ session: sessG1 });
+    const leafG2 = createLeaf({ session: sessG2 });
+
+    useWorkbench.setState({
+      groups: [
+        {
+          id: 'g1',
+          name: 'Group 1',
+          root: leafG1,
+          focusedPaneId: leafG1.id,
+          lastChatPaneId: leafG1.id,
+          zoomedPaneId: null,
+        },
+        {
+          id: 'g2',
+          name: 'Group 2',
+          root: leafG2,
+          focusedPaneId: leafG2.id,
+          lastChatPaneId: leafG2.id,
+          zoomedPaneId: null,
+        },
+      ],
+      activeGroupId: 'g1',
+      root: leafG1,
+      focusedPaneId: leafG1.id,
+      lastChatPaneId: leafG1.id,
+      zoomedPaneId: null,
+      flash: null,
+      sessionBrowsers: {},
+    });
+
+    // 1) Agent in Group 1 opens its embedded browser and mounts wcId 701
+    const opened = useWorkbench.getState().ensureBrowserForCaller({
+      url: 'https://github.com',
+      caller: sessG1,
+    });
+    useWorkbench.getState().updateBrowserTab(opened.tabId, { wcId: 701, title: 'GitHub' });
+
+    // User clicks "收起" to fold Group 1's embedded browser (`collapsed: true`) and switches to Group 2 (`⌘2`)
+    useWorkbench.getState().setSessionBrowserCollapsed('w1/s_g1', true);
+    useWorkbench.getState().selectGroup('g2');
+    expect(useWorkbench.getState().activeGroupId).toBe('g2');
+
+    // 2) While user works in Group 2, Agent in Group 1 continues driving its browser in the background:
+    //    - Reuses `existingWcId: 701`
+    //    - Does NOT yank user away from Group 2
+    //    - Respects `collapsed: true` while background-operating an already-mounted webview!
+    const reused = useWorkbench.getState().ensureBrowserForCaller({
+      url: 'https://github.com/pulls',
+      caller: sessG1,
+    });
+    expect(reused).toEqual({ tabId: opened.tabId, existingWcId: 701 });
+    expect(useWorkbench.getState().activeGroupId).toBe('g2');
+    expect(useWorkbench.getState().sessionBrowsers['w1/s_g1']?.collapsed).toBe(true);
+
+    useWorkbench.getState().updateBrowserTab(opened.tabId, {
+      url: 'https://github.com/pulls',
+      title: 'Pull Requests',
+    });
+    expect(useWorkbench.getState().sessionBrowsers['w1/s_g1']?.tabs[0]?.browser).toMatchObject({
+      wcId: 701,
+      url: 'https://github.com/pulls',
+      title: 'Pull Requests',
+    });
   });
 });

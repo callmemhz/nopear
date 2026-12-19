@@ -3,7 +3,7 @@
   "version": "3.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./crypto": "./src/crypto.ts", "./asr": "./src/asr.ts" },
+  "exports": { ".": "./src/index.ts", "./crypto": "./src/crypto.ts", "./asr": "./src/asr.ts", "./dot": "./src/dot.ts" },
   "scripts": {
     "typecheck": "tsc -p .",
     "test": "vitest run --passWithNoTests"

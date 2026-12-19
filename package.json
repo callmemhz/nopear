@@ -9,7 +9,7 @@
     "e2e": "tsx scripts/e2e.ts",
     "mac:test": "npm test -w @nopear/macos && npm test -w @nopear/web",
     "mac:build": "npm run build:app -w @nopear/macos",
-    "mac:install": "npm run build:app -w @nopear/macos && rm -rf /Applications/NoPear.app && ditto macos/build/NoPear.app /Applications/NoPear.app",
+    "mac:install": "npm run build:app -w @nopear/macos && sh -c 'RUNNING=0; pgrep -f \"/Applications/NoPear.app/Contents/MacOS/\" >/dev/null 2>&1 && RUNNING=1 && pkill -f \"/Applications/NoPear.app/Contents/MacOS/\" && sleep 0.8; rm -rf /Applications/NoPear.app && ditto macos/build/NoPear.app /Applications/NoPear.app && [ \"$RUNNING\" = 1 ] && open -a /Applications/NoPear.app || true'",
     "ios": "npm run ios -w @nopear/mobile",
     "ios:test": "npm test -w @nopear/mobile"
   },

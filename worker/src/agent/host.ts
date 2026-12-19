@@ -268,11 +268,13 @@ export class SessionHost {
       onTagged: deps.onTagged ? (pid) => this.tagged(pid) : undefined,
       systemPromptAppend: deps.systemPromptAppend,
       callTool: deps.callTool,
-      extraTools: [
+      sessionTools: (sessionId) => [
         createBrowserTool({
           nopearHome: deps.config.home,
           ensureSharedCdpPort: deps.ensureSharedCdpPort,
           clientBrowser: deps.clientBrowser,
+          workerId: deps.workerId,
+          sessionId,
         }),
       ],
     });
@@ -475,6 +477,7 @@ export class SessionHost {
     if (projectId) meta.projectId = projectId;
     if (args.parentSessionId) meta.parentSessionId = args.parentSessionId;
     if (args.parentWorkerId) meta.parentWorkerId = args.parentWorkerId;
+    if (args.isDot) meta.isDot = true;
     await this.deps.meta.put(meta);
     await this.ensureLive(meta.id);
     this.notify(meta.id);
@@ -543,7 +546,7 @@ export class SessionHost {
       if (!resolvedModel) throw new OpError('bad_request', `unknown model ${args.model}`);
       patch.model = args.model;
     }
-    for (const k of ['title', 'pinned', 'starred', 'archived', 'thinking'] as const) {
+    for (const k of ['title', 'pinned', 'starred', 'archived', 'isDot', 'thinking'] as const) {
       if (args[k] !== undefined) (patch as Record<string, unknown>)[k] = args[k];
     }
     if (args.title !== undefined) patch.titleSource = 'user';
@@ -1632,6 +1635,7 @@ export class SessionHost {
     if (m.projectId) s.projectId = m.projectId;
     if (m.parentSessionId) s.parentSessionId = m.parentSessionId;
     if (m.parentWorkerId) s.parentWorkerId = m.parentWorkerId;
+    if (m.isDot) s.isDot = true;
     return s;
   }
 
@@ -1802,6 +1806,7 @@ export class SessionHost {
       runsDir: this.runsDir(),
       bus,
       clientBrowser: this.deps.clientBrowser,
+      workerId: this.deps.workerId,
       onBackgroundNotice: (text) => {
         if (live.disposed) return;
         void (async () => {
@@ -1833,6 +1838,8 @@ export class SessionHost {
         nopearHome: this.cfg.home,
         ensureSharedCdpPort: this.deps.ensureSharedCdpPort,
         clientBrowser: this.deps.clientBrowser,
+        workerId: this.deps.workerId,
+        sessionId: meta.id,
       }),
       subagents.createTool(),
       askTool,

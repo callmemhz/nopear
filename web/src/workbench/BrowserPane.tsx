@@ -72,11 +72,13 @@ export function BrowserPane({
   tabId,
   url,
   workerId,
+  ownerSession,
   onFocusPane,
 }: {
   tabId: string;
   url: string;
   workerId?: string;
+  ownerSession?: SessionRef | null;
   onFocusPane?: () => void;
 }) {
   const desktop = isDesktopApp();
@@ -117,7 +119,19 @@ export function BrowserPane({
     const wv = webviewRef.current;
     if (!wv) return;
 
+    const syncWcId = () => {
+      try {
+        const wcId = wv.getWebContentsId();
+        if (typeof wcId === 'number' && wcId > 0) {
+          updateBrowserTab(tabId, { wcId });
+        }
+      } catch {
+        // Guest not yet attached
+      }
+    };
+
     const syncNav = () => {
+      syncWcId();
       try {
         const curUrl = wv.getURL();
         const curTitle = wv.getTitle();
@@ -133,7 +147,10 @@ export function BrowserPane({
       }
     };
 
-    const onStart = () => setLoading(true);
+    const onStart = () => {
+      syncWcId();
+      setLoading(true);
+    };
     const onStop = () => {
       setLoading(false);
       syncNav();
@@ -158,6 +175,8 @@ export function BrowserPane({
     };
 
     const onWebviewFocus = () => onFocusPane?.();
+    const attachTimer = setTimeout(syncWcId, 40);
+    wv.addEventListener('dom-ready', syncWcId);
     wv.addEventListener('focus', onWebviewFocus);
     wv.addEventListener('did-start-loading', onStart);
     wv.addEventListener('did-stop-loading', onStop);
@@ -167,6 +186,8 @@ export function BrowserPane({
     wv.addEventListener('console-message', onConsole);
 
     return () => {
+      clearTimeout(attachTimer);
+      wv.removeEventListener('dom-ready', syncWcId);
       wv.removeEventListener('focus', onWebviewFocus);
       wv.removeEventListener('did-start-loading', onStart);
       wv.removeEventListener('did-stop-loading', onStop);
@@ -196,9 +217,9 @@ export function BrowserPane({
 
   const sendScreenshotToChat = async () => {
     const bridge = getDesktopBridge();
-    const companion = findCompanionSession();
+    const companion = ownerSession ?? findCompanionSession();
     if (!companion) {
-      reportError(new Error('请先在相邻分屏打开一个会话，截图将自动发送过去'));
+      reportError(new Error('请先在当前面板发送消息创建会话，截图将自动发回所属对话'));
       return;
     }
     const wv = webviewRef.current;
@@ -233,9 +254,9 @@ export function BrowserPane({
   };
 
   const sendErrorsToDraft = () => {
-    const companion = findCompanionSession();
+    const companion = ownerSession ?? findCompanionSession();
     if (!companion) {
-      reportError(new Error('请先在相邻分屏打开一个会话'));
+      reportError(new Error('请先在当前面板发送消息创建会话'));
       return;
     }
     const errs = logs.filter((l) => l.level === 'error' || l.level === 'warn').slice(-15);

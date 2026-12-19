@@ -1,4 +1,5 @@
 // pi SessionEntry → protocol Message.
+import { stripDotLiveRadar } from '@nopear/core/dot';
 import { PREVIEW_MAX_CHARS, VISION_MEDIA_TYPES, type Block, type FileBlock, type Message, type MessageNotice } from '@nopear/protocol';
 import type { BlobStore } from './blobs';
 
@@ -127,5 +128,5 @@ export async function entryToMessage(sessionId: string, entry: unknown, blobs: B
 
 export function previewOf(m: Message): string {
   const text = m.blocks.filter((b): b is Extract<Block, { type: 'text' }> => b.type === 'text').map((b) => b.text).join(' ');
-  return text.replace(/\s+/g, ' ').trim().slice(0, PREVIEW_MAX_CHARS);
+  return stripDotLiveRadar(text).replace(/\s+/g, ' ').trim().slice(0, PREVIEW_MAX_CHARS);
 }

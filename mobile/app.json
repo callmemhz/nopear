@@ -48,7 +48,8 @@
       ],
       "expo-web-browser",
       "expo-sharing",
-      "expo-video"
+      "expo-video",
+      "./plugins/withAndroidBuildFixes"
     ],
     "extra": {
       "saasUrl": "https://nopear.dev"

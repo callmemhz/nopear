@@ -79,4 +79,14 @@ describe('Composer', () => {
     expect(send).toHaveBeenLastCalledWith('w1', 's1', 'x', {});
     expect(btn('插队发送')).toBeNull();
   });
+  it('never inflates empty textarea height from wrapped placeholder during transient zero-width or display switches', async () => {
+    await act(async () => { root.render(<Composer workerId="w1" sessionId="s1" running={false} />); });
+    const ta = el.querySelector('textarea')!;
+    Object.defineProperty(ta, 'scrollHeight', { configurable: true, get: () => 920 });
+    Object.defineProperty(ta, 'clientWidth', { configurable: true, get: () => 480 });
+    await act(async () => { engine.setDraft('w1', 's1', 'multi-line\ntext'); });
+    expect(Number.parseInt(ta.style.height, 10)).toBeGreaterThan(100);
+    await act(async () => { engine.setDraft('w1', 's1', ''); });
+    expect(ta.style.height).toBe('');
+  });
 });

@@ -36,16 +36,21 @@ export type Turn =
   | { kind: 'message'; key: string; item: ViewItem }
   | { kind: 'assistant'; key: string; segments: Segment[] };
 
-export type ToolCategory = 'command' | 'read' | 'edit' | 'search' | 'subagent' | 'other';
+export type ToolCategory = 'command' | 'read' | 'image' | 'edit' | 'search' | 'subagent' | 'other';
 
 export function toolCategory(name: string): ToolCategory {
-  switch (name) {
+  const trimmed = name.trim();
+  switch (trimmed) {
     case 'bash': case 'powershell': return 'command';
     case 'read': return 'read';
+    case 'view_image': return 'image';
     case 'write': case 'edit': return 'edit';
     case 'grep': case 'find': case 'ls': return 'search';
     case 'subagent': return 'subagent';
-    default: return 'other';
+    default:
+      if (/^view[_ -]?image\b/i.test(trimmed)) return 'image';
+      if (/^(?:file|read file)\s+.*\.(?:png|jpe?g|gif|webp)$/i.test(trimmed)) return 'image';
+      return 'other';
   }
 }
 
@@ -59,6 +64,7 @@ export function entryState(e: ToolEntry, live = false): EntryState {
 const PHRASE: Record<ToolCategory, { verb: string; unit: string; noun: string }> = {
   command: { verb: '运行了', unit: '条', noun: '命令' },
   read: { verb: '读取了', unit: '个', noun: '文件' },
+  image: { verb: '查看了', unit: '张', noun: '图片' },
   edit: { verb: '修改了', unit: '个', noun: '文件' },
   search: { verb: '搜索了', unit: '次', noun: '' },
   subagent: { verb: '启动了', unit: '个', noun: '子任务' },
@@ -67,7 +73,7 @@ const PHRASE: Record<ToolCategory, { verb: string; unit: string; noun: string }>
 
 export interface ToolSummary { text: string; running: boolean; failed: number; count: number }
 
-/** 「运行了 4 条命令（1 条失败），读取了 1 个文件」 — categories in order of first appearance; thinking entries ignored. */
+/** 「运行了 4 条命令（1 条失败），查看了 1 张图片」 — categories in order of first appearance; thinking entries ignored. */
 export function summarizeTools(entries: GroupEntry[], live = false): ToolSummary {
   const order: ToolCategory[] = [];
   const counts = new Map<ToolCategory, { n: number; failed: number }>();
@@ -76,7 +82,10 @@ export function summarizeTools(entries: GroupEntry[], live = false): ToolSummary
   let count = 0;
   for (const e of entries) {
     if (e.kind !== 'tool') continue;
-    const c = toolCategory(e.name);
+    let c = toolCategory(e.name);
+    if ((c === 'read' || c === 'other') && e.images && e.images.length > 0) {
+      c = 'image';
+    }
     let k = counts.get(c);
     if (!k) { k = { n: 0, failed: 0 }; counts.set(c, k); order.push(c); }
     k.n++; count++;

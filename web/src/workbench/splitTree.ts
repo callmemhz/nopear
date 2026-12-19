@@ -28,6 +28,42 @@ export interface BrowserTabState {
   title?: string;
   /** When set, this tab hosts a remote machine's shared Chromium viewer (`openRemoteBrowser`). */
   workerId?: string;
+  /** Session (`workerId/sessionId`) whose Agent opened / bound this browser tab. */
+  callerKey?: string;
+  /** Ephemeral runtime Electron `<webview>` `webContentsId` (stripped on load from localStorage). */
+  wcId?: number;
+}
+
+export interface EmbeddedBrowserTab {
+  id: string;
+  browser: BrowserTabState;
+}
+
+export interface SessionBrowserDock {
+  tabs: EmbeddedBrowserTab[];
+  activeTabId: string;
+  /** When true, the embedded right-hand browser drawer is folded away (chat takes 100% width) while `<webview>` stays alive in background! */
+  collapsed: boolean;
+  /** Width share of the embedded right-hand browser drawer inside the session pane (0.25 .. 0.75, default 0.5). */
+  ratio: number;
+}
+
+export function draftBrowserKey(tabId: string): string {
+  return `draft:${tabId}`;
+}
+
+export function browserOwnerKeyForTab(tab: Pick<PaneTab, 'id' | 'session' | 'browser' | 'file' | 'simulator'> | undefined): string | null {
+  if (!tab) return null;
+  if (tab.session) return refKey(tab.session);
+  if (tab.browser || tab.file || tab.simulator) return null;
+  return draftBrowserKey(tab.id);
+}
+
+export function parseSessionRefFromOwnerKey(ownerKey: string): SessionRef | null {
+  if (!ownerKey || ownerKey.startsWith('draft:')) return null;
+  const idx = ownerKey.indexOf('/');
+  if (idx <= 0 || idx >= ownerKey.length - 1) return null;
+  return { workerId: ownerKey.slice(0, idx), sessionId: ownerKey.slice(idx + 1) };
 }
 
 export interface FileViewerTabState {
@@ -110,8 +146,16 @@ export function createSessionTab(session: SessionRef): PaneTab {
   return { id: makeId('tab'), session };
 }
 
-export function createBrowserTab(url = 'http://localhost:5173', workerId?: string): PaneTab {
-  return { id: makeId('tab'), session: null, browser: { url, ...(workerId ? { workerId } : {}) } };
+export function createBrowserTab(url = 'http://localhost:5173', workerId?: string, callerKey?: string): PaneTab {
+  return {
+    id: makeId('tab'),
+    session: null,
+    browser: {
+      url,
+      ...(workerId ? { workerId } : {}),
+      ...(callerKey ? { callerKey } : {}),
+    },
+  };
 }
 
 export function createFileViewerTab(target: FileViewerTarget): PaneTab {
@@ -175,6 +219,37 @@ export function findAuxiliaryLeaf(node: SplitNode): PaneLeaf | undefined {
     if (isAuxiliaryTab(getActiveTab(leaf))) return leaf;
   }
   return undefined;
+}
+
+function topLeftLeafOf(node: SplitNode): PaneLeaf {
+  return node.kind === 'leaf' ? node : topLeftLeafOf(node.first);
+}
+
+function isPureAuxiliaryLeaf(leaf: PaneLeaf): boolean {
+  return leaf.tabs.length > 0 && leaf.tabs.every((t) => isAuxiliaryTab(t));
+}
+
+/**
+ * Find an auxiliary viewer pane located IMMEDIATELY to the right of `sourcePaneId`:
+ * Matches ONLY when `sourcePaneId`'s direct horizontal split parent has `branch.first.id === sourcePaneId`
+ * and the top-left leaf of `branch.second` is a dedicated auxiliary viewer pane (never another chat pane!).
+ * This guarantees each chat pane's Agent opens/reuses a BrowserPane directly on its OWN right side.
+ */
+export function findRightCompanionAuxiliaryLeaf(
+  node: SplitNode,
+  sourcePaneId: string,
+): PaneLeaf | undefined {
+  if (node.kind === 'leaf') return undefined;
+  if (node.direction === 'horizontal' && node.first.id === sourcePaneId) {
+    const rightCandidate = topLeftLeafOf(node.second);
+    if (rightCandidate.id !== sourcePaneId && isPureAuxiliaryLeaf(rightCandidate)) {
+      return rightCandidate;
+    }
+  }
+  return (
+    findRightCompanionAuxiliaryLeaf(node.first, sourcePaneId) ??
+    findRightCompanionAuxiliaryLeaf(node.second, sourcePaneId)
+  );
 }
 
 export function topLeftLeafId(node: SplitNode): string {
@@ -588,6 +663,144 @@ interface SavedWorkbenchV2 {
     lastDefaults?: GroupSessionSeed;
   }>;
   activeGroupId: string;
+  sessionBrowsers?: Record<string, SessionBrowserDock>;
+}
+
+function stripEphemeralSessionBrowsers(
+  raw: Record<string, SessionBrowserDock> | undefined,
+): Record<string, SessionBrowserDock> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, SessionBrowserDock> = {};
+  for (const [k, dock] of Object.entries(raw)) {
+    if (!dock || !Array.isArray(dock.tabs) || dock.tabs.length === 0) continue;
+    const tabs = dock.tabs
+      .filter((t) => t && typeof t.id === 'string' && t.browser && typeof t.browser.url === 'string')
+      .map((t) => ({
+        id: t.id,
+        browser: { ...t.browser, wcId: undefined },
+      }));
+    if (tabs.length === 0) continue;
+    const activeTabId = tabs.some((t) => t.id === dock.activeTabId) ? dock.activeTabId : tabs[0]!.id;
+    const ratio = typeof dock.ratio === 'number' && Number.isFinite(dock.ratio)
+      ? Math.max(0.25, Math.min(0.75, dock.ratio))
+      : 0.5;
+    out[k] = {
+      tabs,
+      activeTabId,
+      collapsed: Boolean(dock.collapsed),
+      ratio,
+    };
+  }
+  return out;
+}
+
+/**
+ * Migrates any legacy detached `PaneTab.browser` tabs out of `group.root` into their adjacent / owning session's
+ * embedded `sessionBrowsers[ownerKey]`, collapsing away pure-browser loose split panes so the workspace stays clean!
+ */
+function absorbLegacyDetachedBrowserTabs(
+  groups: WorkbenchGroup[],
+  baseBrowsers: Record<string, SessionBrowserDock>,
+): { groups: WorkbenchGroup[]; sessionBrowsers: Record<string, SessionBrowserDock> } {
+  const sessionBrowsers: Record<string, SessionBrowserDock> = { ...baseBrowsers };
+
+  const appendToOwner = (ownerKey: string, bt: EmbeddedBrowserTab, makeActive: boolean) => {
+    const cur = sessionBrowsers[ownerKey];
+    if (!cur) {
+      sessionBrowsers[ownerKey] = {
+        tabs: [bt],
+        activeTabId: bt.id,
+        collapsed: false,
+        ratio: 0.5,
+      };
+      return;
+    }
+    if (cur.tabs.some((x) => x.id === bt.id)) return;
+    sessionBrowsers[ownerKey] = {
+      ...cur,
+      tabs: [...cur.tabs, bt],
+      ...(makeActive ? { activeTabId: bt.id } : {}),
+    };
+  };
+
+  const cleanedGroups = groups.map((g) => {
+    const leaves = collectLeaves(g.root);
+    const hasLegacyBrowserTab = leaves.some((l) => l.tabs.some((t) => Boolean(t.browser)));
+    if (!hasLegacyBrowserTab) return g;
+
+    const fallbackChatLeaf =
+      leaves.find((l) => l.tabs.some((t) => Boolean(t.session))) ??
+      leaves.find((l) => l.tabs.some((t) => !isAuxiliaryTab(t)));
+    const fallbackOwnerKey = fallbackChatLeaf ? browserOwnerKeyForTab(getActiveTab(fallbackChatLeaf)) : null;
+
+    let nextRoot = g.root;
+    for (let i = 0; i < leaves.length; i++) {
+      const leaf = leaves[i]!;
+      const browserTabs = leaf.tabs.filter((t) => Boolean(t.browser));
+      if (browserTabs.length === 0) continue;
+
+      // Determine which session in this pane or the pane immediately to its left owned these browser tabs
+      const samePaneSessionTab = leaf.tabs.find((t) => Boolean(t.session)) ?? leaf.tabs.find((t) => !isAuxiliaryTab(t));
+      const leftNeighborLeaf = i > 0 ? leaves[i - 1] : undefined;
+      const leftNeighborTab = leftNeighborLeaf ? getActiveTab(leftNeighborLeaf) : undefined;
+
+      for (const bt of browserTabs) {
+        const ownerKey =
+          bt.browser?.callerKey ||
+          browserOwnerKeyForTab(samePaneSessionTab) ||
+          browserOwnerKeyForTab(leftNeighborTab) ||
+          fallbackOwnerKey;
+        if (ownerKey) {
+          appendToOwner(
+            ownerKey,
+            { id: bt.id, browser: { ...bt.browser!, wcId: undefined } },
+            leaf.activeTabId === bt.id,
+          );
+        }
+      }
+
+      const remainingTabs = leaf.tabs.filter((t) => !t.browser);
+      if (remainingTabs.length > 0) {
+        const nextActive = remainingTabs.some((t) => t.id === leaf.activeTabId)
+          ? leaf.activeTabId
+          : remainingTabs[0]!.id;
+        nextRoot = modifyLeaf(nextRoot, leaf.id, (l) => ({ ...l, tabs: remainingTabs, activeTabId: nextActive }));
+      } else if (collectLeaves(nextRoot).length > 1) {
+        nextRoot = closePaneNode(nextRoot, leaf.id).root;
+      } else {
+        const fresh = createDraftTab();
+        nextRoot = modifyLeaf(nextRoot, leaf.id, (l) => ({ ...l, tabs: [fresh], activeTabId: fresh.id }));
+      }
+    }
+
+    return makeWorkbenchGroup({
+      id: g.id,
+      name: g.name,
+      root: nextRoot,
+      focusedPaneId: g.focusedPaneId,
+      lastDefaults: g.lastDefaults,
+    });
+  });
+
+  return { groups: cleanedGroups, sessionBrowsers };
+}
+
+function stripEphemeralWebviewIds(node: SplitNode): SplitNode {
+  if (node.kind === 'leaf') {
+    return {
+      ...node,
+      tabs: node.tabs.map((t) =>
+        t.browser && t.browser.wcId !== undefined
+          ? { ...t, browser: { ...t.browser, wcId: undefined } }
+          : t,
+      ),
+    };
+  }
+  return {
+    ...node,
+    first: stripEphemeralWebviewIds(node.first),
+    second: stripEphemeralWebviewIds(node.second),
+  };
 }
 
 function makeWorkbenchGroup(opts?: {
@@ -597,7 +810,7 @@ function makeWorkbenchGroup(opts?: {
   focusedPaneId?: string;
   lastDefaults?: GroupSessionSeed;
 }): WorkbenchGroup {
-  const root = opts?.root ?? createLeaf();
+  const root = opts?.root ? stripEphemeralWebviewIds(opts.root) : createLeaf();
   const leaves = collectLeaves(root);
   const safeRoot = leaves.length > 0 ? root : createLeaf();
   const safeLeaves = collectLeaves(safeRoot);
@@ -645,14 +858,18 @@ function removeSessionFromRoot(root: SplitNode, ref: SessionRef): { root: SplitN
   return { root: cur, focusedPaneId: leaves[0]!.id };
 }
 
-function loadSavedWorkbench(): { groups: WorkbenchGroup[]; activeGroupId: string } {
+function loadSavedWorkbench(): {
+  groups: WorkbenchGroup[];
+  activeGroupId: string;
+  sessionBrowsers: Record<string, SessionBrowserDock>;
+} {
   try {
     if (typeof localStorage !== 'undefined') {
       const rawV2 = localStorage.getItem(STORAGE_KEY_V2);
       if (rawV2) {
         const parsed = JSON.parse(rawV2) as SavedWorkbenchV2;
         if (Array.isArray(parsed.groups) && parsed.groups.length > 0) {
-          const groups = parsed.groups
+          const rawGroups = parsed.groups
             .filter((g) => g && g.root && collectLeaves(g.root).length > 0)
             .map((g, i) =>
               makeWorkbenchGroup({
@@ -663,11 +880,15 @@ function loadSavedWorkbench(): { groups: WorkbenchGroup[]; activeGroupId: string
                 lastDefaults: g.lastDefaults,
               }),
             );
-          if (groups.length > 0) {
-            const activeGroupId = groups.some((g) => g.id === parsed.activeGroupId)
+          if (rawGroups.length > 0) {
+            const migrated = absorbLegacyDetachedBrowserTabs(
+              rawGroups,
+              stripEphemeralSessionBrowsers(parsed.sessionBrowsers),
+            );
+            const activeGroupId = migrated.groups.some((g) => g.id === parsed.activeGroupId)
               ? parsed.activeGroupId
-              : groups[0]!.id;
-            return { groups, activeGroupId };
+              : migrated.groups[0]!.id;
+            return { groups: migrated.groups, activeGroupId, sessionBrowsers: migrated.sessionBrowsers };
           }
         }
       }
@@ -678,7 +899,12 @@ function loadSavedWorkbench(): { groups: WorkbenchGroup[]; activeGroupId: string
         const v1 = JSON.parse(rawV1) as { root: SplitNode; focusedPaneId: string };
         if (v1 && v1.root && collectLeaves(v1.root).length > 0) {
           const g1 = makeWorkbenchGroup({ name: 'Group 1', root: v1.root, focusedPaneId: v1.focusedPaneId });
-          return { groups: [g1], activeGroupId: g1.id };
+          const migrated = absorbLegacyDetachedBrowserTabs([g1], {});
+          return {
+            groups: migrated.groups,
+            activeGroupId: migrated.groups[0]!.id,
+            sessionBrowsers: migrated.sessionBrowsers,
+          };
         }
       }
     }
@@ -686,7 +912,7 @@ function loadSavedWorkbench(): { groups: WorkbenchGroup[]; activeGroupId: string
     // Fallback
   }
   const g1 = makeWorkbenchGroup({ name: 'Group 1' });
-  return { groups: [g1], activeGroupId: g1.id };
+  return { groups: [g1], activeGroupId: g1.id, sessionBrowsers: {} };
 }
 
 function loadSidebarOpen(): boolean {
@@ -702,7 +928,11 @@ function loadSidebarOpen(): boolean {
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
-function scheduleSaveWorkbench(groups: WorkbenchGroup[], activeGroupId: string): void {
+function scheduleSaveWorkbench(
+  groups: WorkbenchGroup[],
+  activeGroupId: string,
+  sessionBrowsers: Record<string, SessionBrowserDock>,
+): void {
   if (typeof localStorage === 'undefined') return;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
@@ -717,6 +947,7 @@ function scheduleSaveWorkbench(groups: WorkbenchGroup[], activeGroupId: string):
           ...(g.lastDefaults ? { lastDefaults: g.lastDefaults } : {}),
         })),
         activeGroupId,
+        sessionBrowsers: stripEphemeralSessionBrowsers(sessionBrowsers),
       };
       localStorage.setItem(STORAGE_KEY_V2, JSON.stringify(payload));
     } catch {
@@ -729,6 +960,12 @@ export interface WorkbenchState {
   /** Top-level Workspace Groups — each Group owns its own batch of sessions arranged freely as split panels & tabs. */
   groups: WorkbenchGroup[];
   activeGroupId: string;
+  /**
+   * Session-bound embedded browser docks keyed by `refKey(session)` (`"${workerId}/${sessionId}"`)
+   * or `draftBrowserKey(tabId)` (`"draft:${tabId}"`).
+   * Each session's browser lives directly inside that session's own pane (resizable & collapsible) and moves with it everywhere!
+   */
+  sessionBrowsers: Record<string, SessionBrowserDock>;
 
   /** Active Group's live mirrors (all panel/tab operations act within the active Group). */
   root: SplitNode;
@@ -785,10 +1022,29 @@ export interface WorkbenchState {
       workerId?: string;
       preserveFocus?: boolean;
       ifNotOpen?: boolean;
+      caller?: SessionRef;
     },
   ): void;
-  selectBrowserTabByIndex(zeroBasedIndex: number): void;
+  /**
+   * Ensure a `BrowserPane` tab exists IMMEDIATELY to the right of `caller`'s own split pane!
+   * Returns `{ tabId, existingWcId }` so Electron's `DesktopBrowserBridge` can reuse an already-mounted
+   * right-hand `<webview>` or await the newly split right-hand `<webview>`.
+   */
+  ensureBrowserForCaller(opts: {
+    url?: string;
+    newTab?: boolean;
+    caller?: SessionRef;
+    selectTabId?: number;
+  }): { tabId: string; existingWcId?: number };
+  selectBrowserTabByIndex(zeroBasedIndex: number, caller?: SessionRef): void;
   updateBrowserTab(tabId: string, patch: Partial<BrowserTabState>): void;
+  toggleSessionBrowser(ownerKey: string, url?: string): void;
+  setSessionBrowserCollapsed(ownerKey: string, collapsed: boolean): void;
+  selectSessionBrowserTab(ownerKey: string, tabId: string): void;
+  addSessionBrowserTab(ownerKey: string, url?: string, workerId?: string): string;
+  closeSessionBrowserTab(ownerKey: string, tabId: string): void;
+  closeAllSessionBrowserTabs(ownerKey: string): void;
+  setSessionBrowserRatio(ownerKey: string, ratio: number): void;
   openFileViewer(target: FileViewerTarget, opts?: { split?: SplitDirection; targetPaneId?: string }): void;
   openSimulator(udid?: string, opts?: { split?: SplitDirection; targetPaneId?: string; reuseExisting?: boolean }): void;
   updateSimulatorTab(tabId: string, patch: Partial<SimulatorTabState>): void;
@@ -825,6 +1081,40 @@ function computeLastChatPaneId(root: SplitNode, focusedPaneId: string, prev: str
   return collectLeaves(root).find((l) => !isAuxiliaryTab(getActiveTab(l)))?.id ?? null;
 }
 
+function collectOpenOwnerKeys(groups: WorkbenchGroup[]): Set<string> {
+  const keys = new Set<string>();
+  for (const g of groups) {
+    for (const l of collectLeaves(g.root)) {
+      for (const t of l.tabs) {
+        const k = browserOwnerKeyForTab(t);
+        if (k) keys.add(k);
+      }
+    }
+  }
+  return keys;
+}
+
+function pruneClosedBrowsers(
+  prevGroups: WorkbenchGroup[],
+  nextGroups: WorkbenchGroup[],
+  browsers: Record<string, SessionBrowserDock>,
+): Record<string, SessionBrowserDock> {
+  const prevOpen = collectOpenOwnerKeys(prevGroups);
+  const nextOpen = collectOpenOwnerKeys(nextGroups);
+  let changed = false;
+  const next: Record<string, SessionBrowserDock> = {};
+  for (const [k, dock] of Object.entries(browsers)) {
+    // Only prune an ownerKey that WAS open in `prevGroups` and was explicitly closed out of ALL `nextGroups`
+    // (preserves background sessions not yet opened in a tab while cleaning up closed tabs/groups).
+    if (prevOpen.has(k) && !nextOpen.has(k)) {
+      changed = true;
+      continue;
+    }
+    next[k] = dock;
+  }
+  return changed ? next : browsers;
+}
+
 export const useWorkbench = create<WorkbenchState>((set, get) => {
   const commit = (root: SplitNode, focusedPaneId: string, extra?: Partial<WorkbenchState>) => {
     const st = get();
@@ -845,13 +1135,18 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
       );
     }
 
-    scheduleSaveWorkbench(groups, activeGroupId);
-    set({ groups, activeGroupId, root, focusedPaneId, lastChatPaneId, zoomedPaneId, ...extra });
+    const baseBrowsers = extra?.sessionBrowsers ?? st.sessionBrowsers;
+    const sessionBrowsers = pruneClosedBrowsers(st.groups, groups, baseBrowsers);
+    scheduleSaveWorkbench(groups, activeGroupId, sessionBrowsers);
+    set({ groups, activeGroupId, root, focusedPaneId, lastChatPaneId, zoomedPaneId, ...extra, sessionBrowsers });
   };
 
   const commitGroups = (groups: WorkbenchGroup[], activeGroupId: string, extra?: Partial<WorkbenchState>) => {
+    const st = get();
     const active = groups.find((g) => g.id === activeGroupId) ?? groups[0]!;
-    scheduleSaveWorkbench(groups, active.id);
+    const baseBrowsers = extra?.sessionBrowsers ?? st.sessionBrowsers;
+    const sessionBrowsers = pruneClosedBrowsers(st.groups, groups, baseBrowsers);
+    scheduleSaveWorkbench(groups, active.id, sessionBrowsers);
     set({
       groups,
       activeGroupId: active.id,
@@ -860,12 +1155,20 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
       lastChatPaneId: active.lastChatPaneId,
       zoomedPaneId: active.zoomedPaneId,
       ...extra,
+      sessionBrowsers,
     });
+  };
+
+  const commitBrowsers = (sessionBrowsers: Record<string, SessionBrowserDock>) => {
+    const st = get();
+    scheduleSaveWorkbench(st.groups, st.activeGroupId, sessionBrowsers);
+    set({ sessionBrowsers });
   };
 
   return {
     groups: initialWb.groups,
     activeGroupId: initialActiveGroup.id,
+    sessionBrowsers: initialWb.sessionBrowsers,
     root: initialActiveGroup.root,
     focusedPaneId: initialActiveGroup.focusedPaneId,
     lastChatPaneId: initialActiveGroup.lastChatPaneId,
@@ -1296,103 +1599,210 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
       const cleanUrl = url.trim() || 'about:blank';
       const targetWorkerId = opts?.workerId;
 
-      if (opts?.reuseExisting) {
-        for (const leaf of collectLeaves(st.root)) {
-          const hit = leaf.tabs.find((t) => {
-            if (!t.browser) return false;
-            if (!t.browser.url || t.browser.url === 'about:blank') return true;
-            if (targetWorkerId) return t.browser.workerId === targetWorkerId;
-            return !t.browser.workerId;
-          });
-          if (hit) {
-            const alreadyLoaded = Boolean(hit.browser?.url && hit.browser.url !== 'about:blank');
-            if (opts?.ifNotOpen && alreadyLoaded && (!targetWorkerId || hit.browser?.workerId === targetWorkerId)) {
-              if (leaf.activeTabId === hit.id && opts?.preserveFocus) return;
-              const next =
-                leaf.activeTabId === hit.id
-                  ? st.root
-                  : modifyLeaf(st.root, leaf.id, (l) => ({ ...l, activeTabId: hit.id }));
-              commit(next, opts?.preserveFocus ? st.focusedPaneId : leaf.id);
-              return;
-            }
-            const next = modifyLeaf(st.root, leaf.id, (l) => ({
-              ...l,
-              tabs: l.tabs.map((t) =>
+      // Resolve the exact session / draft owning this browser so it ALWAYS embeds inside its own pane (zero loose external panes!)
+      let ownerKey: string | null = opts?.caller ? refKey(opts.caller) : null;
+      if (!ownerKey) {
+        const ownerLeaf =
+          opts?.targetPaneId && findLeaf(st.root, opts.targetPaneId)
+            ? findLeaf(st.root, opts.targetPaneId)!
+            : resolveChatTargetLeaf(st.root, st.focusedPaneId, st.lastChatPaneId);
+        const activeInLeaf = getActiveTab(ownerLeaf);
+        ownerKey =
+          browserOwnerKeyForTab(activeInLeaf) ??
+          browserOwnerKeyForTab(
+            collectLeaves(st.root)
+              .flatMap((l) => l.tabs)
+              .find((t) => Boolean(t.session) || !isAuxiliaryTab(t)),
+          ) ??
+          draftBrowserKey(activeInLeaf.id);
+      }
+
+      const curDock = st.sessionBrowsers[ownerKey];
+      const callerKey = !ownerKey.startsWith('draft:') ? ownerKey : undefined;
+
+      if (curDock && curDock.tabs.length > 0 && opts?.reuseExisting) {
+        const hit = curDock.tabs.find((t) => {
+          if (!t.browser.url || t.browser.url === 'about:blank') return true;
+          if (targetWorkerId) return t.browser.workerId === targetWorkerId;
+          return !t.browser.workerId;
+        });
+        if (hit) {
+          const alreadyLoaded = Boolean(hit.browser.url && hit.browser.url !== 'about:blank');
+          if (opts?.ifNotOpen && alreadyLoaded && (!targetWorkerId || hit.browser.workerId === targetWorkerId)) {
+            if (curDock.activeTabId === hit.id && !curDock.collapsed) return;
+            commitBrowsers({
+              ...st.sessionBrowsers,
+              [ownerKey]: {
+                ...curDock,
+                activeTabId: hit.id,
+                collapsed: false,
+              },
+            });
+            return;
+          }
+          commitBrowsers({
+            ...st.sessionBrowsers,
+            [ownerKey]: {
+              ...curDock,
+              collapsed: false,
+              activeTabId: hit.id,
+              tabs: curDock.tabs.map((t) =>
                 t.id === hit.id
                   ? {
                       ...t,
                       browser: {
-                        ...t.browser!,
+                        ...t.browser,
                         url: cleanUrl,
+                        ...(callerKey ? { callerKey } : {}),
                         ...(targetWorkerId ? { workerId: targetWorkerId } : { workerId: undefined }),
                       },
                     }
                   : t,
               ),
-              activeTabId: hit.id,
-            }));
-            commit(next, opts?.preserveFocus ? st.focusedPaneId : leaf.id);
-            return;
+            },
+          });
+          return;
+        }
+      }
+
+      const newTab: EmbeddedBrowserTab = {
+        id: makeId('btab'),
+        browser: {
+          url: cleanUrl,
+          ...(targetWorkerId ? { workerId: targetWorkerId } : {}),
+          ...(callerKey ? { callerKey } : {}),
+        },
+      };
+      const nextDock: SessionBrowserDock = curDock
+        ? {
+            ...curDock,
+            tabs: [...curDock.tabs, newTab],
+            activeTabId: newTab.id,
+            collapsed: false,
           }
-        }
-        // If another right-side viewer pane (e.g. Markdown/PDF/Simulator or another machine's browser) is already open, dock right into it!
-        const auxLeaf = findAuxiliaryLeaf(st.root);
-        if (auxLeaf) {
-          const tab = createBrowserTab(cleanUrl, targetWorkerId);
-          const next = modifyLeaf(st.root, auxLeaf.id, (l) => ({
-            ...l,
-            tabs: [...l.tabs, tab],
-            activeTabId: tab.id,
-          }));
-          commit(next, opts?.preserveFocus ? st.focusedPaneId : auxLeaf.id, { zoomedPaneId: null });
-          return;
-        }
-      }
-
-      if (opts?.dockInAuxiliary) {
-        const auxLeaf = findAuxiliaryLeaf(st.root);
-        if (auxLeaf) {
-          const tab = createBrowserTab(cleanUrl, targetWorkerId);
-          const next = modifyLeaf(st.root, auxLeaf.id, (l) => ({
-            ...l,
-            tabs: [...l.tabs, tab],
-            activeTabId: tab.id,
-          }));
-          commit(next, opts?.preserveFocus ? st.focusedPaneId : auxLeaf.id, { zoomedPaneId: null });
-          return;
-        }
-      }
-
-      if (opts?.split) {
-        const baseId = opts.targetPaneId ?? st.focusedPaneId;
-        const tab = createBrowserTab(cleanUrl, targetWorkerId);
-        const newLeaf = createLeaf({ tabs: [tab], activeTabId: tab.id });
-        const next = splitPaneNode(st.root, baseId, opts.split, newLeaf);
-        commit(next, opts?.preserveFocus ? st.focusedPaneId : newLeaf.id, { zoomedPaneId: null });
-        return;
-      }
-
-      const targetId =
-        opts?.targetPaneId && findLeaf(st.root, opts.targetPaneId) ? opts.targetPaneId : st.focusedPaneId;
-      const tab = createBrowserTab(cleanUrl, targetWorkerId);
-      const next = modifyLeaf(st.root, targetId, (l) => ({
-        ...l,
-        tabs: [...l.tabs, tab],
-        activeTabId: tab.id,
-      }));
-      commit(next, opts?.preserveFocus ? st.focusedPaneId : targetId);
+        : {
+            tabs: [newTab],
+            activeTabId: newTab.id,
+            collapsed: false,
+            ratio: 0.5,
+          };
+      commitBrowsers({
+        ...st.sessionBrowsers,
+        [ownerKey]: nextDock,
+      });
     },
 
-    selectBrowserTabByIndex(zeroBasedIndex) {
+    ensureBrowserForCaller(opts) {
       const st = get();
+      const cleanUrl = (opts.url ?? '').trim() || 'about:blank';
+      let ownerKey: string | null = opts.caller ? refKey(opts.caller) : null;
+      if (!ownerKey) {
+        const targetChat = resolveChatTargetLeaf(st.root, st.focusedPaneId, st.lastChatPaneId);
+        ownerKey = browserOwnerKeyForTab(getActiveTab(targetChat)) ?? draftBrowserKey(getActiveTab(targetChat).id);
+      }
+      const callerKey = !ownerKey.startsWith('draft:') ? ownerKey : undefined;
+      const curDock = st.sessionBrowsers[ownerKey];
+
+      if (curDock && curDock.tabs.length > 0 && !opts.newTab) {
+        let hit: EmbeddedBrowserTab | undefined;
+        if (typeof opts.selectTabId === 'number') {
+          hit =
+            curDock.tabs.find((t) => t.browser.wcId === opts.selectTabId) ??
+            (opts.selectTabId >= 1 && opts.selectTabId <= curDock.tabs.length
+              ? curDock.tabs[opts.selectTabId - 1]
+              : undefined);
+        } else {
+          hit = curDock.tabs.find((t) => t.id === curDock.activeTabId) ?? curDock.tabs[0];
+        }
+
+        if (hit) {
+          const existingWcId = hit.browser.wcId;
+          // If the user explicitly collapsed this session's browser drawer while `existingWcId` is already mounted,
+          // let background Agent operations continue without forcing the drawer open (unless `selectTabId` was requested or first mount).
+          const nextCollapsed =
+            typeof opts.selectTabId === 'number' || !existingWcId ? false : curDock.collapsed;
+          commitBrowsers({
+            ...st.sessionBrowsers,
+            [ownerKey]: {
+              ...curDock,
+              collapsed: nextCollapsed,
+              activeTabId: hit.id,
+              tabs: curDock.tabs.map((t) =>
+                t.id === hit!.id
+                  ? {
+                      ...t,
+                      browser: {
+                        ...t.browser,
+                        ...(callerKey ? { callerKey } : {}),
+                        ...(!existingWcId && cleanUrl !== 'about:blank' ? { url: cleanUrl } : {}),
+                      },
+                    }
+                  : t,
+              ),
+            },
+          });
+          return {
+            tabId: hit.id,
+            ...(typeof existingWcId === 'number' ? { existingWcId } : {}),
+          };
+        }
+      }
+
+      const newTab: EmbeddedBrowserTab = {
+        id: makeId('btab'),
+        browser: {
+          url: cleanUrl,
+          ...(callerKey ? { callerKey } : {}),
+        },
+      };
+      const nextDock: SessionBrowserDock = curDock
+        ? {
+            ...curDock,
+            tabs: [...curDock.tabs, newTab],
+            activeTabId: newTab.id,
+            collapsed: false,
+          }
+        : {
+            tabs: [newTab],
+            activeTabId: newTab.id,
+            collapsed: false,
+            ratio: 0.5,
+          };
+      commitBrowsers({
+        ...st.sessionBrowsers,
+        [ownerKey]: nextDock,
+      });
+      return { tabId: newTab.id };
+    },
+
+    selectBrowserTabByIndex(zeroBasedIndex, caller) {
+      const st = get();
+      const targetOwnerKey = caller
+        ? refKey(caller)
+        : browserOwnerKeyForTab(
+            getActiveTab(resolveChatTargetLeaf(st.root, st.focusedPaneId, st.lastChatPaneId)),
+          );
+      if (targetOwnerKey && st.sessionBrowsers[targetOwnerKey]) {
+        const dock = st.sessionBrowsers[targetOwnerKey]!;
+        const target = dock.tabs[zeroBasedIndex];
+        if (target && dock.activeTabId !== target.id) {
+          commitBrowsers({
+            ...st.sessionBrowsers,
+            [targetOwnerKey]: { ...dock, activeTabId: target.id },
+          });
+        }
+        return;
+      }
       let seen = 0;
-      for (const leaf of collectLeaves(st.root)) {
-        for (const tab of leaf.tabs) {
-          if (!tab.browser) continue;
+      for (const [ownerKey, dock] of Object.entries(st.sessionBrowsers)) {
+        for (const tab of dock.tabs) {
           if (seen === zeroBasedIndex) {
-            if (leaf.activeTabId === tab.id) return;
-            const next = modifyLeaf(st.root, leaf.id, (l) => ({ ...l, activeTabId: tab.id }));
-            commit(next, st.focusedPaneId);
+            if (dock.activeTabId !== tab.id) {
+              commitBrowsers({
+                ...st.sessionBrowsers,
+                [ownerKey]: { ...dock, activeTabId: tab.id },
+              });
+            }
             return;
           }
           seen += 1;
@@ -1402,11 +1812,32 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
 
     updateBrowserTab(tabId, patch) {
       const st = get();
-      let changed = false;
+      let dockChanged = false;
+      const nextBrowsers: Record<string, SessionBrowserDock> = {};
+      for (const [ownerKey, dock] of Object.entries(st.sessionBrowsers)) {
+        if (!dock.tabs.some((t) => t.id === tabId)) {
+          nextBrowsers[ownerKey] = dock;
+          continue;
+        }
+        dockChanged = true;
+        nextBrowsers[ownerKey] = {
+          ...dock,
+          tabs: dock.tabs.map((t) =>
+            t.id === tabId ? { ...t, browser: { ...t.browser, ...patch } } : t,
+          ),
+        };
+      }
+      if (dockChanged) {
+        commitBrowsers(nextBrowsers);
+        return;
+      }
+
+      // Fallback for any legacy PaneTab.browser
+      let anyChanged = false;
       const updateNode = (node: SplitNode): SplitNode => {
         if (node.kind === 'leaf') {
           if (!node.tabs.some((t) => t.id === tabId && t.browser)) return node;
-          changed = true;
+          anyChanged = true;
           return {
             ...node,
             tabs: node.tabs.map((t) =>
@@ -1418,8 +1849,123 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
         const second = updateNode(node.second);
         return first === node.first && second === node.second ? node : { ...node, first, second };
       };
-      const next = updateNode(st.root);
-      if (changed) commit(next, st.focusedPaneId);
+      const nextGroups = st.groups.map((g) => {
+        const prevFlag = anyChanged;
+        anyChanged = false;
+        const nextRoot = updateNode(g.root);
+        const thisChanged = anyChanged;
+        anyChanged = prevFlag || thisChanged;
+        return thisChanged ? { ...g, root: nextRoot } : g;
+      });
+      if (anyChanged) {
+        commitGroups(nextGroups, st.activeGroupId);
+      }
+    },
+
+    toggleSessionBrowser(ownerKey, url = 'about:blank') {
+      const st = get();
+      const cur = st.sessionBrowsers[ownerKey];
+      if (!cur || cur.tabs.length === 0) {
+        const callerKey = !ownerKey.startsWith('draft:') ? ownerKey : undefined;
+        const tab: EmbeddedBrowserTab = {
+          id: makeId('btab'),
+          browser: { url, ...(callerKey ? { callerKey } : {}) },
+        };
+        commitBrowsers({
+          ...st.sessionBrowsers,
+          [ownerKey]: {
+            tabs: [tab],
+            activeTabId: tab.id,
+            collapsed: false,
+            ratio: 0.5,
+          },
+        });
+        return;
+      }
+      commitBrowsers({
+        ...st.sessionBrowsers,
+        [ownerKey]: { ...cur, collapsed: !cur.collapsed },
+      });
+    },
+
+    setSessionBrowserCollapsed(ownerKey, collapsed) {
+      const st = get();
+      const cur = st.sessionBrowsers[ownerKey];
+      if (!cur || cur.collapsed === collapsed) return;
+      commitBrowsers({
+        ...st.sessionBrowsers,
+        [ownerKey]: { ...cur, collapsed },
+      });
+    },
+
+    selectSessionBrowserTab(ownerKey, tabId) {
+      const st = get();
+      const cur = st.sessionBrowsers[ownerKey];
+      if (!cur || !cur.tabs.some((t) => t.id === tabId)) return;
+      if (cur.activeTabId === tabId && !cur.collapsed) return;
+      commitBrowsers({
+        ...st.sessionBrowsers,
+        [ownerKey]: { ...cur, activeTabId: tabId, collapsed: false },
+      });
+    },
+
+    addSessionBrowserTab(ownerKey, url = 'about:blank', workerId) {
+      const st = get();
+      const cur = st.sessionBrowsers[ownerKey];
+      const callerKey = !ownerKey.startsWith('draft:') ? ownerKey : undefined;
+      const tab: EmbeddedBrowserTab = {
+        id: makeId('btab'),
+        browser: {
+          url,
+          ...(workerId ? { workerId } : {}),
+          ...(callerKey ? { callerKey } : {}),
+        },
+      };
+      commitBrowsers({
+        ...st.sessionBrowsers,
+        [ownerKey]: cur
+          ? { ...cur, tabs: [...cur.tabs, tab], activeTabId: tab.id, collapsed: false }
+          : { tabs: [tab], activeTabId: tab.id, collapsed: false, ratio: 0.5 },
+      });
+      return tab.id;
+    },
+
+    closeSessionBrowserTab(ownerKey, tabId) {
+      const st = get();
+      const cur = st.sessionBrowsers[ownerKey];
+      if (!cur) return;
+      const idx = cur.tabs.findIndex((t) => t.id === tabId);
+      if (idx < 0) return;
+      const rem = cur.tabs.filter((t) => t.id !== tabId);
+      const next = { ...st.sessionBrowsers };
+      if (rem.length === 0) {
+        delete next[ownerKey];
+      } else {
+        const nextActive =
+          cur.activeTabId === tabId ? rem[Math.min(idx, rem.length - 1)]!.id : cur.activeTabId;
+        next[ownerKey] = { ...cur, tabs: rem, activeTabId: nextActive };
+      }
+      commitBrowsers(next);
+    },
+
+    closeAllSessionBrowserTabs(ownerKey) {
+      const st = get();
+      if (!st.sessionBrowsers[ownerKey]) return;
+      const next = { ...st.sessionBrowsers };
+      delete next[ownerKey];
+      commitBrowsers(next);
+    },
+
+    setSessionBrowserRatio(ownerKey, ratio) {
+      const st = get();
+      const cur = st.sessionBrowsers[ownerKey];
+      if (!cur) return;
+      const clamped = Math.max(0.25, Math.min(0.75, ratio));
+      if (Math.abs(cur.ratio - clamped) < 0.001) return;
+      commitBrowsers({
+        ...st.sessionBrowsers,
+        [ownerKey]: { ...cur, ratio: clamped },
+      });
     },
 
     openFileViewer(target, opts) {
@@ -1546,6 +2092,32 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
 
     replaceTabWithSession(paneId, tabId, ref) {
       const st = get();
+      const draftKey = draftBrowserKey(tabId);
+      const newOwnerKey = refKey(ref);
+      let migratedBrowsers: Record<string, SessionBrowserDock> | undefined;
+      if (st.sessionBrowsers[draftKey]) {
+        const draftDock = st.sessionBrowsers[draftKey]!;
+        const existingSessionDock = st.sessionBrowsers[newOwnerKey];
+        const nextBrowsers = { ...st.sessionBrowsers };
+        delete nextBrowsers[draftKey];
+        const reboundTabs = draftDock.tabs.map((t) => ({
+          ...t,
+          browser: { ...t.browser, callerKey: newOwnerKey },
+        }));
+        nextBrowsers[newOwnerKey] = existingSessionDock
+          ? {
+              ...existingSessionDock,
+              tabs: [...existingSessionDock.tabs, ...reboundTabs],
+              activeTabId: draftDock.activeTabId,
+              collapsed: draftDock.collapsed,
+            }
+          : {
+              ...draftDock,
+              tabs: reboundTabs,
+            };
+        migratedBrowsers = nextBrowsers;
+      }
+
       const applyToRoot = (root: SplitNode): { next: SplitNode; hitPaneId: string | null } => {
         let hitPaneId: string | null = null;
         for (const leaf of collectLeaves(root)) {
@@ -1577,7 +2149,11 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
 
       const activeRes = applyToRoot(st.root);
       if (activeRes.hitPaneId) {
-        commit(activeRes.next, st.focusedPaneId);
+        commit(
+          activeRes.next,
+          st.focusedPaneId,
+          migratedBrowsers ? { sessionBrowsers: migratedBrowsers } : undefined,
+        );
         return;
       }
 
@@ -1595,7 +2171,11 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
         };
       });
       if (updatedAny) {
-        commitGroups(nextGroups, st.activeGroupId);
+        commitGroups(
+          nextGroups,
+          st.activeGroupId,
+          migratedBrowsers ? { sessionBrowsers: migratedBrowsers } : undefined,
+        );
       }
     },
 

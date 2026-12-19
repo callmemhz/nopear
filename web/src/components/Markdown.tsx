@@ -153,11 +153,14 @@ export const Markdown = memo(function Markdown({
                 <a
                   {...p}
                   href="#nopear-browser"
-                  title="在右侧面板打开当前机器的内置共享浏览器"
+                  title="在此会话内展开内置浏览器"
                   onClick={(e) => {
                     onClick?.(e);
                     e.preventDefault();
-                    void openRemoteBrowser(workerId);
+                    const caller = filePreview?.sessionId
+                      ? { workerId, sessionId: filePreview.sessionId }
+                      : undefined;
+                    void openRemoteBrowser(workerId, caller ? { caller } : undefined);
                   }}
                   className="inline-flex items-center gap-1 rounded-md border border-accent/35 bg-accent/10 px-2 py-0.5 font-medium text-accent no-underline hover:bg-accent/20"
                 >

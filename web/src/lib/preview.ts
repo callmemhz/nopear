@@ -1,6 +1,6 @@
 import { saasClient } from '../engine';
 import { getDesktopBridge } from './desktop';
-import { useWorkbench } from '../workbench/splitTree';
+import { useWorkbench, type SessionRef } from '../workbench/splitTree';
 
 export interface InlinePreviewTarget {
   workerId: string;
@@ -56,7 +56,7 @@ export async function openRemotePreview(
   workerId: string,
   port: number,
   path = '/',
-  opts?: { newTab?: boolean },
+  opts?: { newTab?: boolean; caller?: SessionRef },
 ): Promise<void> {
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   const bridge = !opts?.newTab ? getDesktopBridge() : null;
@@ -65,16 +65,16 @@ export async function openRemotePreview(
       const lw = await bridge.localWorker.getState();
       if (lw.localWorkerId && lw.localWorkerId === workerId) {
         useWorkbench.getState().openBrowser(`http://localhost:${port}${cleanPath}`, {
-          split: 'horizontal',
           reuseExisting: true,
+          ...(opts?.caller ? { caller: opts.caller } : {}),
         });
         return;
       }
       const res = await saasClient().createPreview(workerId, port, cleanPath);
       notifyChanged(workerId);
       useWorkbench.getState().openBrowser(res.url, {
-        split: 'horizontal',
         reuseExisting: true,
+        ...(opts?.caller ? { caller: opts.caller } : {}),
       });
       return;
     } catch (err) {
@@ -129,7 +129,14 @@ export async function openRemotePreview(
  */
 export async function openRemoteBrowser(
   workerId: string,
-  opts?: { cdpPort?: number; targetId?: string; url?: string; newTab?: boolean; auto?: boolean },
+  opts?: {
+    cdpPort?: number;
+    targetId?: string;
+    url?: string;
+    newTab?: boolean;
+    auto?: boolean;
+    caller?: SessionRef;
+  },
 ): Promise<void> {
   const isAuto = Boolean(opts?.auto);
   if (isAuto) {
@@ -146,13 +153,12 @@ export async function openRemoteBrowser(
 
     const bridge = !opts?.newTab ? getDesktopBridge() : null;
     if (bridge?.isDesktop) {
-      // On macOS Desktop, the `browser` tool always drives this client's local right-side BrowserPane directly!
-      // Clicking `#nopear-browser` or `🌐` focuses/opens the local BrowserPane (never launching a remote headless Chromium).
+      // On macOS Desktop, the `browser` tool always drives each session's own embedded BrowserPane directly!
       if (isAuto) return;
       useWorkbench.getState().openBrowser(opts?.url ?? 'about:blank', {
-        split: 'horizontal',
         reuseExisting: true,
         ifNotOpen: !opts?.url,
+        ...(opts?.caller ? { caller: opts.caller } : {}),
       });
       return;
     }

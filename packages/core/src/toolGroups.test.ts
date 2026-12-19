@@ -20,6 +20,8 @@ describe('toolCategory', () => {
     expect(toolCategory('bash')).toBe('command');
     expect(toolCategory('powershell')).toBe('command');
     expect(toolCategory('read')).toBe('read');
+    expect(toolCategory('view_image')).toBe('image');
+    expect(toolCategory('View Image /tmp/shot.png')).toBe('image');
     expect(toolCategory('write')).toBe('edit');
     expect(toolCategory('edit')).toBe('edit');
     expect(toolCategory('grep')).toBe('search');
@@ -37,7 +39,15 @@ describe('summarizeTools', () => {
     expect(s.failed).toBe(1);
     expect(s.running).toBe(false);
   });
-  it('reads files', () => expect(summarizeTools([tool('read'), tool('read'), tool('read')]).text).toBe('读取了 3 个文件'));
+  it('reads files and summarizes image viewing explicitly', () => {
+    expect(summarizeTools([tool('read'), tool('read'), tool('read')]).text).toBe('读取了 3 个文件');
+    expect(summarizeTools([tool('bash'), tool('view_image')]).text).toBe('运行了 1 条命令，查看了 1 张图片');
+    expect(
+      summarizeTools([
+        tool('read', { images: [{ type: 'image', mediaType: 'image/png', blob: 'h1' }] }),
+      ]).text,
+    ).toBe('查看了 1 张图片');
+  });
   it('mixed categories in order of first appearance', () => {
     expect(summarizeTools([tool('bash'), tool('read'), tool('bash')]).text).toBe('运行了 2 条命令，读取了 1 个文件');
     expect(summarizeTools([tool('edit'), tool('grep'), tool('ls'), tool('subagent'), tool('memory_get'), tool('card_list')]).text)

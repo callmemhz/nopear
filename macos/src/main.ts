@@ -1,24 +1,34 @@
 import {
   app,
   BrowserWindow,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
   net,
   Notification,
+  powerMonitor,
   powerSaveBlocker,
   protocol,
+  screen,
   session,
   shell,
   systemPreferences,
   Tray,
   type MenuItemConstructorOptions,
 } from 'electron';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, normalize, resolve } from 'node:path';
+import dns from 'node:dns';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { SenseVoiceService } from '../../worker/src/asr/sensevoice';
-import { DesktopBrowserBridge, type BrowserBridgeAction } from './browser-bridge';
+import {
+  DesktopBrowserBridge,
+  type BrowserBridgeAction,
+  type EnsureBrowserPaneRequest,
+  type EnsureBrowserPaneResponse,
+} from './browser-bridge';
 import { parseNoPearDeepLink, readBootstrapSeed } from './deeplink';
+import { tryProxyLocalWorkerRequest } from './local-direct';
 import { LocalWorkerSupervisor } from './local-worker';
 import { DesktopSimulatorBridge } from './simulator';
 import type { DesktopMenuCommand, TrayStatusPayload } from './preload';
@@ -27,6 +37,13 @@ declare const __NOPEAR_DEV_REPO_ROOT__: string;
 
 const APP_SCHEME = 'nopear-app';
 const APP_ORIGIN = `${APP_SCHEME}://app`;
+
+// Prefer IPv4 when dual-stack ISP/dock routes have flaky IPv6 paths to Cloudflare HTTP/2
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {
+  // Ignore on older runtimes
+}
 
 // Register privileged custom protocol BEFORE app.whenReady() so localStorage, IndexedDB,
 // WebCrypto (secure context), and streaming ReadableStream SSE fetches work natively!
@@ -60,6 +77,7 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 
 let mainWindow: BrowserWindow | null = null;
+let dotWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 let sleepBlockerId: number | null = null;
@@ -109,16 +127,69 @@ const localWorker = new LocalWorkerSupervisor({
   onPreventSleepChange: setSleepBlocker,
 });
 
+let ensurePaneSeq = 0;
+const pendingEnsurePane = new Map<
+  string,
+  { resolve: (res: EnsureBrowserPaneResponse | null) => void; timer: ReturnType<typeof setTimeout> }
+>();
+
+ipcMain.on(
+  'nopear:browser:ensure-pane:res',
+  (_ev, payload: { reqId?: string; tabId?: string; existingWcId?: number } | undefined) => {
+    const reqId = payload?.reqId;
+    if (!reqId) return;
+    const waiter = pendingEnsurePane.get(reqId);
+    if (!waiter) return;
+    pendingEnsurePane.delete(reqId);
+    clearTimeout(waiter.timer);
+    waiter.resolve({
+      ...(typeof payload.tabId === 'string' ? { tabId: payload.tabId } : {}),
+      ...(typeof payload.existingWcId === 'number' ? { existingWcId: payload.existingWcId } : {}),
+    });
+  },
+);
+
+function requestEnsureBrowserPaneInRenderer(
+  req: EnsureBrowserPaneRequest,
+): Promise<EnsureBrowserPaneResponse | null> {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+  }
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || win.webContents.isLoadingMainFrame()) {
+    sendRendererCommand({
+      type: 'open-browser',
+      url: req.url,
+      split: 'horizontal',
+      newTab: Boolean(req.newTab),
+      preserveFocus: true,
+      caller: req.caller,
+    });
+    return Promise.resolve(null);
+  }
+  const reqId = `ep_${++ensurePaneSeq}`;
+  return new Promise<EnsureBrowserPaneResponse | null>((resolve) => {
+    const timer = setTimeout(() => {
+      pendingEnsurePane.delete(reqId);
+      resolve(null);
+    }, 3000);
+    pendingEnsurePane.set(reqId, { resolve, timer });
+    win.webContents.send('nopear:browser:ensure-pane', { reqId, ...req });
+  });
+}
+
 const browserBridge = new DesktopBrowserBridge({
-  requestOpenBrowserPane: (url, newTab) => {
+  requestOpenBrowserPane: (url, newTab, caller) => {
     sendRendererCommand({
       type: 'open-browser',
       url,
       split: 'horizontal',
       newTab: Boolean(newTab),
       preserveFocus: true,
+      caller,
     });
   },
+  ensureBrowserPane: (req) => requestEnsureBrowserPaneInRenderer(req),
   requestSelectBrowserTabIndex: (index) => {
     sendRendererCommand({ type: 'select-browser-tab-index', index });
   },
@@ -194,6 +265,21 @@ function rebuildTrayAndDock(): void {
 
   const items: MenuItemConstructorOptions[] = [
     { label: '打开 NoPear 工作台', click: () => showMainWindow() },
+    {
+      label: '显示桌面 Dot 悬浮窗',
+      type: 'checkbox',
+      checked: dotPrefs.enabled,
+      click: () => setDotCompanionEnabled(!dotPrefs.enabled),
+    },
+    {
+      label: '展开迷你 War Room',
+      accelerator: 'CmdOrCtrl+Shift+.',
+      click: () => triggerDotCompanion('toggle-drawer'),
+    },
+    {
+      label: 'Dot 一键闪念录音',
+      click: () => triggerDotCompanion('toggle-voice'),
+    },
     { label: '新建会话标签页', accelerator: 'CmdOrCtrl+T', click: () => sendCommand({ type: 'new-tab' }) },
     { label: '向右分屏', accelerator: 'CmdOrCtrl+D', click: () => sendCommand({ type: 'split', direction: 'horizontal' }) },
     { type: 'separator' },
@@ -205,11 +291,18 @@ function rebuildTrayAndDock(): void {
       { label: '重启本机 Worker', click: () => void localWorker.restart(activeSaasUrl) },
       { label: '停止本机 Worker', click: () => localWorker.stop() },
     );
-  } else if (lw.status === 'externalRunning' && lw.launchdLabel) {
-    items.push({
-      label: '停用 launchd 并改由客户端托管',
-      click: () => void localWorker.takeoverFromLaunchd(activeSaasUrl),
-    });
+  } else if (lw.status === 'externalRunning') {
+    if (lw.launchdLabel) {
+      items.push({
+        label: '停用 launchd 并改由独立后台进程托管',
+        click: () => void localWorker.takeoverFromLaunchd(activeSaasUrl),
+      });
+    } else {
+      items.push(
+        { label: '重启本机 Worker', click: () => void localWorker.restart(activeSaasUrl) },
+        { label: '停止本机 Worker', click: () => localWorker.stop() },
+      );
+    }
   } else if (lw.status === 'stopped' || lw.status === 'error') {
     items.push({
       label: '启动本机 Worker',
@@ -441,6 +534,16 @@ function installAppMenu(): void {
     {
       label: '窗口',
       submenu: [
+        {
+          label: '打开/收起迷你 War Room (Dot)',
+          accelerator: 'CmdOrCtrl+Shift+.',
+          click: () => triggerDotCompanion('toggle-drawer'),
+        },
+        {
+          label: '显示/隐藏桌面 Dot 悬浮窗',
+          click: () => setDotCompanionEnabled(!dotPrefs.enabled),
+        },
+        { type: 'separator' },
         { role: 'minimize', label: '最小化' },
         { role: 'zoom', label: '缩放' },
       ],
@@ -477,12 +580,43 @@ function registerCustomProtocol(): void {
       });
 
       const hasBody = req.method !== 'GET' && req.method !== 'HEAD' && req.body !== null;
-      return net.fetch(targetUrl, {
+      // Buffer bounded RPC/watch request frames into an ArrayBuffer instead of passing a one-shot
+      // ReadableStream (`req.body`). Chromium's HTTP/2 stack cannot retry a ReadableStream across
+      // Cloudflare GOAWAY / stale socket resets, whereas an ArrayBuffer can be replayed cleanly.
+      const bodyBuffer = hasBody ? await req.arrayBuffer() : undefined;
+
+      // Fast-path shortcut: when hitting the local machine's data plane (`/api/w/<localWorkerId>/{rpc,watch}`),
+      // talk directly to `~/.nopear/worker.sock` (`< 1ms`, immune to proxy/VPN/Wi-Fi jitter) and fall back to
+      // SaaS transparently if the local socket is unavailable or not yet synced.
+      const localRes = await tryProxyLocalWorkerRequest({
+        nopearHomeDir: localWorker.getHomeDir(),
+        targetOrigin,
+        targetPathWithQuery: `${targetPath}${u.search}`,
         method: req.method,
         headers: fwdHeaders,
-        ...(hasBody ? { body: req.body, duplex: 'half' } : {}),
+        body: bodyBuffer,
         signal: req.signal,
-      } as RequestInit);
+      });
+      if (localRes) {
+        return localRes;
+      }
+
+      const doFetch = () =>
+        net.fetch(targetUrl, {
+          method: req.method,
+          headers: fwdHeaders,
+          ...(bodyBuffer && bodyBuffer.byteLength > 0 ? { body: bodyBuffer } : {}),
+          signal: req.signal,
+        });
+
+      try {
+        return await doFetch();
+      } catch (err) {
+        if (req.signal.aborted) throw err;
+        // Evict any half-open / zombie HTTP/2 connections (e.g. after monitor/dock/Wi-Fi switch) and retry once
+        await session.defaultSession.closeAllConnections().catch(() => {});
+        return await doFetch();
+      }
     }
 
     // 2) Local static files from `web/dist` (with SPA `index.html` fallback)
@@ -504,10 +638,45 @@ function registerCustomProtocol(): void {
   });
 }
 
+function reconcileWindowsWithDisplays(): void {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFullScreen() && !mainWindow.isMinimized()) {
+    const b = mainWindow.getBounds();
+    const display = screen.getDisplayMatching(b);
+    const wa = display.workArea;
+    const minW = Math.min(880, wa.width);
+    const minH = Math.min(560, wa.height);
+    const width = Math.max(minW, Math.min(b.width, wa.width));
+    const height = Math.max(minH, Math.min(b.height, wa.height));
+    const x = Math.max(wa.x, Math.min(b.x, wa.x + wa.width - width));
+    const y = Math.max(wa.y, Math.min(b.y, wa.y + wa.height - height));
+    if (x !== b.x || y !== b.y || width !== b.width || height !== b.height) {
+      mainWindow.setBounds({ x, y, width, height });
+    }
+  }
+
+  if (dotWindow && !dotWindow.isDestroyed()) {
+    const db = dotWindow.getBounds();
+    const next = computeDotBounds(db.width, db.height);
+    if (next.x !== db.x || next.y !== db.y || next.width !== db.width || next.height !== db.height) {
+      resizingDotProgrammatically = true;
+      try {
+        dotWindow.setBounds(next);
+      } finally {
+        setTimeout(() => {
+          resizingDotProgrammatically = false;
+        }, 60);
+      }
+    }
+  }
+}
+
 function createMainWindow(): void {
+  const primaryWa = screen.getPrimaryDisplay().workArea;
+  const initWidth = Math.min(1360, primaryWa.width);
+  const initHeight = Math.min(860, primaryWa.height);
   const win = new BrowserWindow({
-    width: 1360,
-    height: 860,
+    width: initWidth,
+    height: initHeight,
     minWidth: 880,
     minHeight: 560,
     title: 'NoPear',
@@ -522,15 +691,20 @@ function createMainWindow(): void {
       sandbox: false,
       spellcheck: false,
       webviewTag: true,
+      backgroundThrottling: false,
     },
   });
 
-  // Security: strip any preload / Node access from embedded `<webview>` guest pages!
+  // Security: strip any preload / Node access from embedded `<webview>` guest pages.
+  // Keep Chromium's default `backgroundThrottling = true` on guest webviews so hidden 3D WebGL/Three.js
+  // tabs throttle 60fps `requestAnimationFrame` loops when collapsed or in background Groups (`DesktopBrowserBridge`
+  // temporarily unthrottles a guest webview during active Agent `browser` tool operations).
   win.webContents.on('will-attach-webview', (_event, webPreferences) => {
     delete webPreferences.preload;
     webPreferences.nodeIntegration = false;
     webPreferences.contextIsolation = true;
     webPreferences.sandbox = true;
+    webPreferences.backgroundThrottling = true;
   });
 
   mainWindow = win;
@@ -562,6 +736,154 @@ function createMainWindow(): void {
   void win.loadURL(`${APP_ORIGIN}/`);
 }
 
+interface DotWindowPrefs {
+  enabled: boolean;
+  anchorRight?: number;
+  anchorBottom?: number;
+}
+
+let dotPrefs: DotWindowPrefs = { enabled: true };
+let resizingDotProgrammatically = false;
+
+function dotPrefsPath(): string {
+  return join(app.getPath('userData'), 'dot-companion.json');
+}
+
+function loadDotPrefs(): void {
+  try {
+    const p = dotPrefsPath();
+    if (!existsSync(p)) return;
+    const raw = JSON.parse(readFileSync(p, 'utf8')) as Partial<DotWindowPrefs>;
+    dotPrefs = {
+      enabled: raw.enabled !== false,
+      ...(typeof raw.anchorRight === 'number' ? { anchorRight: raw.anchorRight } : {}),
+      ...(typeof raw.anchorBottom === 'number' ? { anchorBottom: raw.anchorBottom } : {}),
+    };
+  } catch {
+    dotPrefs = { enabled: true };
+  }
+}
+
+function saveDotPrefs(): void {
+  try {
+    const p = dotPrefsPath();
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, JSON.stringify(dotPrefs, null, 2), 'utf8');
+  } catch {
+    // Non-fatal
+  }
+}
+
+function computeDotBounds(width: number, height: number): { x: number; y: number; width: number; height: number } {
+  const w = Math.max(96, Math.round(width));
+  const h = Math.max(36, Math.round(height));
+  const refPoint =
+    dotPrefs.anchorRight !== undefined && dotPrefs.anchorBottom !== undefined
+      ? { x: dotPrefs.anchorRight - 24, y: dotPrefs.anchorBottom - 24 }
+      : undefined;
+  const display = refPoint ? screen.getDisplayNearestPoint(refPoint) : screen.getPrimaryDisplay();
+  const wa = display.workArea;
+  const right = dotPrefs.anchorRight ?? wa.x + wa.width - 14;
+  const bottom = dotPrefs.anchorBottom ?? wa.y + wa.height - 14;
+  const x = Math.max(wa.x + 6, Math.min(wa.x + wa.width - w - 6, Math.round(right - w)));
+  const y = Math.max(wa.y + 6, Math.min(wa.y + wa.height - h - 6, Math.round(bottom - h)));
+  return { x, y, width: w, height: h };
+}
+
+function createDotWindow(): void {
+  if (dotWindow && !dotWindow.isDestroyed()) return;
+  const initial = computeDotBounds(124, 40);
+  const win = new BrowserWindow({
+    ...initial,
+    title: 'NoPear Dot',
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    hasShadow: false,
+    skipTaskbar: true,
+    focusable: false,
+    alwaysOnTop: true,
+    ...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
+    show: false,
+    webPreferences: {
+      preload: join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false,
+    },
+  });
+
+  win.setAlwaysOnTop(true, 'floating');
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
+  dotWindow = win;
+
+  win.once('ready-to-show', () => {
+    if (dotPrefs.enabled && !win.isDestroyed()) {
+      win.showInactive();
+    }
+  });
+
+  win.on('moved', () => {
+    if (resizingDotProgrammatically || win.isDestroyed()) return;
+    const b = win.getBounds();
+    dotPrefs.anchorRight = b.x + b.width;
+    dotPrefs.anchorBottom = b.y + b.height;
+    saveDotPrefs();
+  });
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  win.on('close', (e) => {
+    if (!isQuitting) {
+      e.preventDefault();
+      win.hide();
+    }
+  });
+
+  void win.loadURL(`${APP_ORIGIN}/dot`);
+}
+
+function setDotCompanionEnabled(enabled: boolean): void {
+  dotPrefs.enabled = enabled;
+  saveDotPrefs();
+  if (enabled) {
+    if (!dotWindow || dotWindow.isDestroyed()) createDotWindow();
+    else dotWindow.showInactive();
+  } else if (dotWindow && !dotWindow.isDestroyed()) {
+    dotWindow.hide();
+  }
+  rebuildTrayAndDock();
+}
+
+function triggerDotCompanion(action: 'toggle-drawer' | 'toggle-voice' | 'whats-next'): void {
+  if (!dotPrefs.enabled) {
+    setDotCompanionEnabled(true);
+  } else if (!dotWindow || dotWindow.isDestroyed()) {
+    createDotWindow();
+  } else if (!dotWindow.isVisible()) {
+    dotWindow.showInactive();
+  }
+  if (dotWindow && !dotWindow.isDestroyed()) {
+    if (action === 'toggle-drawer') {
+      dotWindow.setFocusable(true);
+      dotWindow.focus();
+    }
+    dotWindow.webContents.send('nopear:dot:trigger', action);
+  }
+}
+
 // ---------------- IPC Handlers ----------------
 
 ipcMain.on('nopear:bootstrap-seed', (event) => {
@@ -591,6 +913,11 @@ ipcMain.on('nopear:tray-snapshot', (_ev, snap: TrayStatusPayload) => {
 ipcMain.on(
   'nopear:notify',
   (_ev, payload: { title: string; body: string; workerId?: string; sessionId?: string }) => {
+    // When the floating Desktop Pet is active and visible, its non-focus-stealing bubble queue
+    // handles notifications directly without spamming duplicate OS banners.
+    if (dotPrefs.enabled && dotWindow && !dotWindow.isDestroyed() && dotWindow.isVisible()) {
+      return;
+    }
     if (!Notification.isSupported()) return;
     const n = new Notification({
       title: payload.title,
@@ -684,12 +1011,65 @@ localAsr.onStatusChange((status) => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('nopear:asr:changed', status);
   }
+  if (dotWindow && !dotWindow.isDestroyed()) {
+    dotWindow.webContents.send('nopear:asr:changed', status);
+  }
+});
+
+ipcMain.on(
+  'nopear:dot:resize',
+  (_ev, opts: { width: number; height: number; focus?: boolean; focusable?: boolean }) => {
+    if (!dotWindow || dotWindow.isDestroyed()) return;
+    const wantFocusable = Boolean(opts?.focusable || opts?.focus);
+    const next = computeDotBounds(opts?.width ?? 124, opts?.height ?? 40);
+    resizingDotProgrammatically = true;
+    try {
+      dotWindow.setFocusable(wantFocusable);
+      dotWindow.setBounds(next, false);
+      if (opts?.focus) {
+        dotWindow.focus();
+      }
+    } finally {
+      setTimeout(() => {
+        resizingDotProgrammatically = false;
+      }, 80);
+    }
+  },
+);
+
+ipcMain.on('nopear:dot:open-in-workbench', (_ev, payload: { workerId: string; sessionId: string }) => {
+  if (!payload?.workerId || !payload?.sessionId) return;
+  sendCommand({
+    type: 'open-session',
+    workerId: payload.workerId,
+    sessionId: payload.sessionId,
+  });
+});
+
+ipcMain.on('nopear:dot:toggle-drawer', () => {
+  triggerDotCompanion('toggle-drawer');
+});
+
+ipcMain.handle('nopear:dot:state', () => ({
+  enabled: dotPrefs.enabled,
+  visible: Boolean(dotWindow && !dotWindow.isDestroyed() && dotWindow.isVisible()),
+}));
+
+ipcMain.handle('nopear:dot:set-enabled', (_ev, enabled: boolean) => {
+  setDotCompanionEnabled(Boolean(enabled));
+  return {
+    enabled: dotPrefs.enabled,
+    visible: Boolean(dotWindow && !dotWindow.isDestroyed() && dotWindow.isVisible()),
+  };
 });
 
 localWorker.onChange((state) => {
   rebuildTrayAndDock();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('nopear:worker:changed', state);
+  }
+  if (dotWindow && !dotWindow.isDestroyed()) {
+    dotWindow.webContents.send('nopear:worker:changed', state);
   }
 });
 
@@ -764,6 +1144,7 @@ if (!gotLock) {
       callback(false);
     });
 
+    loadDotPrefs();
     installAppMenu();
     void browserBridge.start();
 
@@ -772,6 +1153,27 @@ if (!gotLock) {
     rebuildTrayAndDock();
 
     createMainWindow();
+    if (dotPrefs.enabled) {
+      createDotWindow();
+    }
+
+    const onDisplayChange = () => {
+      reconcileWindowsWithDisplays();
+    };
+    screen.on('display-added', onDisplayChange);
+    screen.on('display-removed', onDisplayChange);
+    screen.on('display-metrics-changed', onDisplayChange);
+
+    // Flush stale multiplexed HTTP/2 sockets after sleep or dock/network transitions
+    powerMonitor.on('resume', () => {
+      void session.defaultSession.closeAllConnections().catch(() => {});
+    });
+
+    try {
+      globalShortcut.register('CommandOrControl+Shift+.', () => triggerDotCompanion('toggle-drawer'));
+    } catch {
+      // Ignore if taken
+    }
 
     app.on('activate', () => {
       showMainWindow();
@@ -781,6 +1183,11 @@ if (!gotLock) {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    // Ignore
+  }
   setSleepBlocker(false);
   browserBridge.stop();
   localWorker.shutdownOnAppQuit();
