@@ -158,7 +158,9 @@ const DOM_SNAPSHOT_JS = `(() => {
 function normalizeUrl(raw: string): string {
   const t = raw.trim();
   if (!t) return 'about:blank';
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(t)) return t;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(t) || /^(about|data|blob|javascript|mailto|tel|file):/i.test(t)) {
+    return t;
+  }
   if (/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/i.test(t)) return `http://${t}`;
   return `https://${t}`;
 }

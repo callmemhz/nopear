@@ -11,6 +11,16 @@ import { startWebNotifications, useUnreadMap } from '../lib/notifications';
 import { DesktopWorkbench } from '../workbench/DesktopWorkbench';
 import { useWorkbench } from '../workbench/splitTree';
 import { ackDotSession, ensureDotInboxSyncStarted } from '../lib/dotStore';
+import {
+  consumePendingExtensionClips,
+  extensionBrowserAct,
+  getExtensionRelayEnabled,
+  isChromeExtension,
+  onExtensionEvent,
+  showExtensionNotification,
+  updateExtensionBadge,
+} from '../lib/extension';
+import { deliverExtensionClipToWorkspace, ExtensionTabBar } from '../components/ExtensionTabBar';
 import { WebFloatingDotWidget } from './dot-companion';
 
 export function RootLayout() {
@@ -245,8 +255,141 @@ function DesktopRuntimeSync() {
   return null;
 }
 
+function clientMatchesWorkerOs(workerPlatform: string | undefined): boolean {
+  if (!workerPlatform || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent;
+  if (workerPlatform === 'darwin') return /Mac OS X|Macintosh/i.test(ua);
+  if (workerPlatform === 'win32') return /Windows/i.test(ua);
+  if (workerPlatform === 'linux') return /Linux/i.test(ua) && !/Android/i.test(ua);
+  return false;
+}
+
+function ExtensionRuntimeSync() {
+  const navigate = useNavigate();
+  const locationObj = useLocation();
+  const sessions = useEngine((s) => s.sessions);
+  const unreadMap = useUnreadMap();
+  const pathnameRef = useRef(locationObj.pathname);
+  pathnameRef.current = locationObj.pathname;
+
+  // 1) Sync unread / running / prompt counts to Chrome Extension action badge
+  useEffect(() => {
+    const all = Object.values(sessions)
+      .flatMap((byId) => Object.values(byId))
+      .filter((s) => !s.archived);
+    const runningCount = all.filter((s) => s.status === 'running').length;
+    const promptCount = all.reduce((sum, s) => sum + (s.promptCount || 0), 0);
+    const unreadCount = Object.keys(unreadMap).length;
+    updateExtensionBadge({ unreadCount, runningCount, promptCount });
+  }, [sessions, unreadMap]);
+
+  // 2) Push native Chrome notifications for background session completions / prompts / errors
+  useEffect(() => {
+    return engine.onNotice((n) => {
+      if (!n.sessionId) return;
+      const heading =
+        n.kind === 'prompt' ? '需要你的确认' : n.kind === 'session.error' ? '会话任务出错' : '会话任务已完成';
+      showExtensionNotification({
+        title: heading,
+        body: n.title || '未命名会话',
+        workerId: n.workerId,
+        sessionId: n.sessionId,
+      });
+    });
+  }, []);
+
+  // 3) Consume queued right-click / hotkey clips & handle live extension events
+  useEffect(() => {
+    let alive = true;
+    void consumePendingExtensionClips().then(async (clips) => {
+      if (!alive || clips.length === 0) return;
+      for (const clip of clips) {
+        await deliverExtensionClipToWorkspace({
+          clip,
+          pathname: pathnameRef.current,
+          navigate,
+          reportError,
+        });
+      }
+    });
+    const off = onExtensionEvent((ev) => {
+      if (ev.kind === 'clip') {
+        void deliverExtensionClipToWorkspace({
+          clip: ev,
+          pathname: pathnameRef.current,
+          navigate,
+          reportError,
+        });
+      } else if (ev.kind === 'open-session') {
+        void navigate({
+          to: '/s/$workerId/$sessionId',
+          params: { workerId: ev.workerId, sessionId: ev.sessionId },
+        });
+      }
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [navigate]);
+
+  // 4) E2EE Worker → Real Chrome Tab Automation Relay (zero `chrome.debugger` yellow warning bar!)
+  useEffect(() => {
+    return engine.onBrowserRequest(({ workerId, reqId, action }) => {
+      void (async () => {
+        if (!getExtensionRelayEnabled()) {
+          await engine
+            .rpc(workerId, 'browser.clientResult', {
+              reqId,
+              result: { ok: false, error: 'Chrome 插件中的真实标签页接管已暂停，请开启顶栏「接管」后重试' },
+            })
+            .catch(() => {});
+          return;
+        }
+        let finalAction: Record<string, unknown> = action;
+        try {
+          if (action.action === 'navigate' && typeof action.url === 'string') {
+            const loopback = parseLoopbackUrl(action.url);
+            if (loopback) {
+              const wInfo = engine.store.getState().workerInfo[workerId];
+              let useDirectLocal = false;
+              if (clientMatchesWorkerOs((wInfo as { platform?: string } | undefined)?.platform)) {
+                try {
+                  const ctl = new AbortController();
+                  const timer = setTimeout(() => ctl.abort(), 600);
+                  await fetch(action.url, { method: 'HEAD', mode: 'no-cors', signal: ctl.signal });
+                  clearTimeout(timer);
+                  useDirectLocal = true;
+                } catch {
+                  useDirectLocal = false;
+                }
+              }
+              if (!useDirectLocal) {
+                const preview = await saasClient().createPreview(workerId, loopback.port, loopback.path);
+                finalAction = { ...action, url: preview.url };
+              }
+            }
+          }
+          const result = await extensionBrowserAct(finalAction);
+          await engine.rpc(workerId, 'browser.clientResult', { reqId, result });
+        } catch (err) {
+          await engine
+            .rpc(workerId, 'browser.clientResult', {
+              reqId,
+              result: { ok: false, error: err instanceof Error ? err.message : String(err) },
+            })
+            .catch(() => {});
+        }
+      })();
+    });
+  }, []);
+
+  return null;
+}
+
 function AppShell() {
   const desktop = isDesktopApp();
+  const extension = isChromeExtension();
   const isMobile = useIsMobile();
   const sidebarOpen = useWorkbench((s) => s.sidebarOpen);
   const { open, close } = useMobileNav();
@@ -296,6 +439,7 @@ function AppShell() {
   return (
     <div className="flex h-full overflow-hidden">
       {desktop && <DesktopRuntimeSync />}
+      {extension && <ExtensionRuntimeSync />}
       {!isMobile && (!desktop || sidebarOpen) && <Sidebar />}
       {isMobile && (
         <Drawer open={open} onClose={close} side="left" label="导航菜单">
@@ -303,6 +447,7 @@ function AppShell() {
         </Drawer>
       )}
       <main className="relative flex min-w-0 flex-1 flex-col bg-app">
+        {extension && <ExtensionTabBar onError={reportError} />}
         <OfflineBanner />
         {desktop ? (
           <>

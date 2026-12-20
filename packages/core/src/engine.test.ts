@@ -1357,4 +1357,19 @@ describe('NoPearEngine stream liveness (watchdog + resume)', () => {
     const pendingEntries = Object.values(e.store.getState().timelines[`${WID}/dot1`]?.pending ?? {});
     expect(pendingEntries[0]?.text).toBe('帮我查下自建 Git 管理员权限');
   });
+
+  it('setClientBrowserEnabled toggles clientBrowser flag on active machine.watch streams cleanly', async () => {
+    const fk = fakeSaas();
+    const { e, mw } = await bootLive(fk, {});
+    expect(mw.h.args).toEqual({});
+
+    e.setClientBrowserEnabled(true);
+    await until(() => mw.aborted && ofOp(fk, 'machine.watch').length === 2);
+    const mwEnabled = ofOp(fk, 'machine.watch')[1]!;
+    expect(mwEnabled.h.args).toEqual({ clientBrowser: true });
+
+    e.setClientBrowserEnabled(false);
+    await until(() => mwEnabled.aborted && ofOp(fk, 'machine.watch').length === 3);
+    expect(ofOp(fk, 'machine.watch')[2]!.h.args).toEqual({});
+  });
 });

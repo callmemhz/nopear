@@ -167,7 +167,7 @@ export function startWebNotifications(onNavigate: (workerId: string, sessionId: 
       const notif = new Notification(NOTICE_TITLE[n.kind], {
         body: n.title || '未命名会话',
         tag: `nopear:${key}`,
-        icon: '/favicon-32.png',
+        icon: `${import.meta.env.BASE_URL}favicon-32.png`,
       });
       notif.onclick = () => {
         try { window.focus(); } catch { /* ignore */ }

@@ -33,7 +33,7 @@ import { formatBytes } from '../lib/format';
 import { usePasteAttachments } from '../lib/usePasteAttachments';
 
 const NEW_DRAFT_WORKER_SCOPE = '__new__';
-const WEB_DEFAULT_DRAFT_KEY = '__web_new__';
+export const WEB_DEFAULT_DRAFT_KEY = '__web_new__';
 
 export interface NewSessionDraftEntry {
   workerId: string;
@@ -97,6 +97,24 @@ interface NewSessionDraftStore {
     onSuccess: (workerId: string, sessionId: string) => void,
   ): Promise<void>;
   reeditDraft(key: string): void;
+}
+
+export function appendClipToWebNewDraft(opts: {
+  text?: string;
+  attachments?: Attachment[];
+}): void {
+  const store = useNewSessionDrafts.getState();
+  const cur = store.ensureEntry(WEB_DEFAULT_DRAFT_KEY);
+  if (opts.text?.trim()) {
+    const merged = cur.text.trim() ? `${cur.text.trimEnd()}\n\n${opts.text.trim()}` : opts.text.trim();
+    store.setText(WEB_DEFAULT_DRAFT_KEY, merged);
+  }
+  if (opts.attachments?.length) {
+    const latest = useNewSessionDrafts.getState().entries[WEB_DEFAULT_DRAFT_KEY] ?? cur;
+    store.patchEntry(WEB_DEFAULT_DRAFT_KEY, {
+      attachments: [...latest.attachments, ...opts.attachments],
+    });
+  }
 }
 
 export const useNewSessionDrafts = create<NewSessionDraftStore>((set, get) => ({

@@ -5,6 +5,7 @@ import tailwindcss from '@tailwindcss/vite';
 const target = process.env.SAAS_PROXY ?? 'http://localhost:8790';
 
 export default defineConfig({
+  base: process.env.NOPEAR_BUILD_TARGET === 'extension' ? './' : '/',
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {

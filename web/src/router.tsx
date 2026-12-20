@@ -1,5 +1,6 @@
-import { createRootRoute, createRoute, createRouter, redirect } from '@tanstack/react-router';
+import { createHashHistory, createRootRoute, createRoute, createRouter, redirect } from '@tanstack/react-router';
 import { engine, ready } from './engine';
+import { isChromeExtension } from './lib/extension';
 import { RootLayout, AppLayout } from './routes/root';
 import { LoginPage } from './routes/login';
 import { AuthCallbackPage } from './routes/auth-callback';
@@ -76,7 +77,11 @@ const routeTree = rootRoute.addChildren([
   ]),
 ]);
 
-export const router = createRouter({ routeTree, defaultPreload: false });
+export const router = createRouter({
+  routeTree,
+  defaultPreload: false,
+  ...(isChromeExtension() ? { history: createHashHistory() } : {}),
+});
 export { claimRoute, loginRoute, sessionRoute, memoryRoute };
 
 declare module '@tanstack/react-router' {

@@ -130,6 +130,8 @@ export interface NoPearEngine {
   onBrowserRequest(
     listener: (req: { workerId: string; reqId: string; action: Record<string, unknown> }) => void,
   ): () => void;
+  /** Toggle whether this client advertises `clientBrowser: true` on `machine.watch` (reconnecting active machine watches when changed). */
+  setClientBrowserEnabled(enabled: boolean): void;
   /** Desktop host hint: `workerId` has a live local Unix socket shortcut on this machine, so its data plane
    *  (`machine.watch`, `session.watch`, `rpc`) stays immediately reachable even before `/api/events` connects or
    *  during transient SaaS/proxy disconnects. Pass `null` when the local shortcut stops. */
@@ -218,6 +220,7 @@ export function createNoPearEngine(opts: {
   let clientKey: KeyPair | null = null;
   let life = new AbortController();               // aborted on logout/dispose
   let localDirectWorkerId: string | null = null;
+  let clientBrowserEnabled = Boolean(opts.clientBrowser);
   const saasOnline = new Map<string, boolean>();
   const channels = new Map<string, WorkerChannel>();
   const machineWatch = new Map<string, AbortController>();
@@ -429,7 +432,7 @@ export function createNoPearEngine(opts: {
       while (!abort.signal.aborted) {
         try {
           const attempt = ctl.begin();
-          const watchArgs: WatchArgs<'machine.watch'> = opts.clientBrowser ? { clientBrowser: true } : {};
+          const watchArgs: WatchArgs<'machine.watch'> = clientBrowserEnabled ? { clientBrowser: true } : {};
           const r = await withAuthRetry(() => watchChecked(() => channel(workerId).watch('machine.watch', watchArgs, (e) => {
             delay = BACKOFF_MIN;
             if (get().machineConn[workerId] !== 'online') setConn(workerId, 'online');
@@ -1378,6 +1381,15 @@ export function createNoPearEngine(opts: {
     },
     onNotice(l) { listeners.add(l); return () => { listeners.delete(l); }; },
     onBrowserRequest(l) { browserRequestListeners.add(l); return () => { browserRequestListeners.delete(l); }; },
+    setClientBrowserEnabled(enabled) {
+      const next = Boolean(enabled);
+      if (next === clientBrowserEnabled) return;
+      clientBrowserEnabled = next;
+      for (const workerId of [...machineWatch.keys()]) {
+        stopMachineWatch(workerId);
+        startMachineWatch(workerId);
+      }
+    },
     setLocalDirectWorker(workerId) {
       const next = workerId && workerId.trim() ? workerId.trim() : null;
       if (next === localDirectWorkerId) return;

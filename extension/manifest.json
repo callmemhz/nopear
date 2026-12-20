@@ -1,0 +1,60 @@
+{
+  "manifest_version": 3,
+  "name": "NoPear — AI 工作台与真实标签页联动",
+  "short_name": "NoPear",
+  "version": "0.1.0",
+  "description": "在 Chrome 侧边栏直接使用 NoPear 会话与总控 War Room，一键引用/截图当前网页，并让本地或远程 Agent 直接驱动真实 Chrome 标签页（免重复登录、零调试黄条）。",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "打开 NoPear 侧边栏",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "web/index.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "sidePanel",
+    "tabs",
+    "tabGroups",
+    "activeTab",
+    "scripting",
+    "storage",
+    "contextMenus",
+    "notifications"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+P",
+        "mac": "Alt+Shift+P"
+      },
+      "description": "打开或切换 NoPear 侧边栏"
+    },
+    "clip-current-tab": {
+      "suggested_key": {
+        "default": "Alt+Shift+K",
+        "mac": "Alt+Shift+K"
+      },
+      "description": "将当前标签页（及选中文字）引用到 NoPear"
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  }
+}

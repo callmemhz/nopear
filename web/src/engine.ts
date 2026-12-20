@@ -1,6 +1,7 @@
 import { useStore } from 'zustand';
 import { createNoPearEngine, SaasClient, type EngineState } from '@nopear/core';
 import { getDesktopBridge, isDesktopApp, type LocalWorkerSnapshot } from './lib/desktop';
+import { getExtensionRelayEnabled, isChromeExtension } from './lib/extension';
 import { desktopDefaultSaasUrl, platform } from './platform';
 
 function uaSummary(): string {
@@ -12,18 +13,21 @@ function uaSummary(): string {
 }
 
 const isDotCompanionWindow =
-  typeof location !== 'undefined' && location.pathname.startsWith('/dot');
+  typeof location !== 'undefined' && (location.pathname.startsWith('/dot') || location.hash.startsWith('#/dot'));
+const isExtensionClient = isChromeExtension();
 
 export const engine = createNoPearEngine({
   platform,
-  defaultSaasUrl: desktopDefaultSaasUrl || location.origin,
+  defaultSaasUrl: desktopDefaultSaasUrl || (isExtensionClient ? 'https://nopear.dev' : location.origin),
   clientLabel: isDesktopApp()
     ? isDotCompanionWindow
       ? 'desktop · dot'
       : 'desktop · macOS'
-    : 'web · ' + uaSummary(),
-  // Only the main Workbench window hosts `<DesktopWorkbench>` / `<BrowserPane>`; `/dot` mini window must never intercept browser relays!
-  clientBrowser: isDesktopApp() && !isDotCompanionWindow,
+    : isExtensionClient
+      ? 'extension · Chrome'
+      : 'web · ' + uaSummary(),
+  // Main Workbench window hosts `<BrowserPane>`, and Chrome Extension drives real Chrome tabs when relay toggle is ON.
+  clientBrowser: (isDesktopApp() && !isDotCompanionWindow) || (isExtensionClient && getExtensionRelayEnabled()),
 });
 
 const desktopBridge = getDesktopBridge();

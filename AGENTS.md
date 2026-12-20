@@ -14,6 +14,7 @@ NoPear 包含 **1 套协议 + 1 套共享核心 + 3 个客户端**（以及 `saa
 | **共享核心** | `packages/core/` | 同步引擎 (`createNoPearEngine`)、E2EE 加密、SSE 续传、时间线回合聚合 (`buildTurns` / `summarizeTools`)、会话分组、看板分列 |
 | **网页端** | `web/` | React 19 + Vite + Tailwind v4（同时承载浏览器单会话视图与桌面端多标签分屏工作台 `workbench/`） |
 | **macOS 客户端** | `macos/` | Electron 桌面宿主 + 直接复用 `@nopear/web` 界面（支持无标题栏紧凑窗口、递归 **Split-Pane 多分屏 + Group 标签页**、菜单栏常驻 `Tray`、Dock 角标、内置本机 Worker 托管 `LocalWorkerSupervisor`） |
+| **Chrome 插件** | `extension/` | Manifest V3 浏览器插件宿主 + 直接复用 `@nopear/web` 界面（承载 Chrome 右侧 `sidePanel` 快捷会话、一键引用/截图当前网页与右键联动总控，并通过 `ChromeBrowserActor` 无调试黄条驱动真实 Chrome 标签页） |
 | **移动端** | `mobile/` | Expo / React Native（iOS & Android，Hermes 运行 `@nopear/core`） |
 
 ### 核心铁律：逻辑必须下沉到 `@nopear/core`
@@ -43,6 +44,7 @@ NoPear 包含 **1 套协议 + 1 套共享核心 + 3 个客户端**（以及 `saa
    - 随后依次为：**NoPear API 模型密钥（跟随账号）**（`ApiProvidersSection`）、桌面通知、跨机器派生会话、端到端加密（E2E）、上下文自动压缩、白名单成员、个人 API Token（MCP 配置一键复制）。
 5. **允许的平台专属增强（不反向污染其他端）**
    - **macOS (`macos/`)**：无顶部系统标题栏留白（红绿灯与 33pt 紧凑标签栏平齐）、递归左右/上下 Split-Pane 多分屏 + 每分屏 Group 多标签页（`⌘T` 新建标签、`⌘W` 关标签、拖拽标签排序/跨组合并/拆出分屏、拖拽分屏组换位与重新停靠）、**内置分屏浏览器（`BrowserPane` + `DesktopBrowserBridge`，支持 `http://localhost:<port>` 自动右侧预览、Console 报错与网页截图一键回灌会话、跨 `NoPear API` 与 `Claude Code / Codex / Antigravity / Grok` 全 Agent 实时驱动，无桌面时自动回退无头 Chromium CDP）**、菜单栏常驻 (`NSStatusItem`)、Dock 角标、内置本机 Worker 自动上线与防休眠 (`LocalWorkerSupervisor`)。
+   - **Chrome 插件 (`extension/`)**：在 `isChromeExtension()` 下于顶部展示紧凑的当前活跃标签页联动条（`ExtensionTabBar`：`+ 引用`、`截图`、`接管` 开关、展开完整工作台），支持网页右键菜单与无调试黄条的真实 Chrome 标签页自动化（`npm run ext:build` 构建到 `extension/dist/`）。
    - **Mobile (`mobile/`)**：侧滑抽屉手势、扫码认领机器、移动端安全区与触控交互。
 
 ---

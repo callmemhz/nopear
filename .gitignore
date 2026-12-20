@@ -24,6 +24,7 @@ mobile/android/
 .gstack/
 macos/.build/
 macos/build/
+extension/build/
 
 # --- local worktrees ---
 .worktrees/

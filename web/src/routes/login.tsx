@@ -4,6 +4,7 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { SaasError } from '@nopear/core';
 import { engine, saasClient, useEngine } from '../engine';
 import { getDesktopBridge, isDesktopApp } from '../lib/desktop';
+import { isChromeExtension, onExtensionEvent, syncExtensionAuthFromWebTab } from '../lib/extension';
 import { issueLoginNonce } from '../lib/loginNonce';
 
 const RETURN_KEY = 'nopear.loginReturn';
@@ -23,10 +24,12 @@ export function LoginPage() {
   const saasUrl = useEngine((s) => s.saasUrl);
   const config = useQuery({ queryKey: ['saas-config', saasUrl], queryFn: () => saasClient().config() });
   const desktop = isDesktopApp();
+  const extension = isChromeExtension();
   const [urlDraft, setUrlDraft] = useState(saasUrl);
   const [email, setEmail] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [extHint, setExtHint] = useState<string | null>(null);
 
   useEffect(() => {
     setUrlDraft(saasUrl);
@@ -56,6 +59,39 @@ export function LoginPage() {
     });
   }, []);
 
+  useEffect(() => {
+    if (!extension) return;
+    let cancelled = false;
+    const finishToken = (token: string) => {
+      if (cancelled || !token) return;
+      setBusy(true);
+      setErr(null);
+      setExtHint(null);
+      engine
+        .completeLogin(token)
+        .then(() => {
+          if (!cancelled) after();
+        }, (e) => {
+          if (!cancelled) setErr(loginError(e));
+        })
+        .finally(() => {
+          if (!cancelled) setBusy(false);
+        });
+    };
+    void syncExtensionAuthFromWebTab(saasUrl, false).then((res) => {
+      if (res.token) finishToken(res.token);
+    });
+    const off = onExtensionEvent((ev) => {
+      if (ev.kind === 'auth-token' && ev.token) {
+        finishToken(ev.token);
+      }
+    });
+    return () => {
+      cancelled = true;
+      off();
+    };
+  }, [extension, saasUrl]);
+
   const applyCustomSaasUrl = async () => {
     const cleaned = urlDraft.trim().replace(/\/+$/, '');
     if (!cleaned || cleaned === saasUrl) return;
@@ -66,6 +102,25 @@ export function LoginPage() {
     if (desktop) {
       const target = saasClient().googleStartUrl('nopear://auth');
       void getDesktopBridge()?.openExternal(target);
+      return;
+    }
+    if (extension) {
+      setErr(null);
+      setExtHint('正在检查已登录的网页会话…');
+      void syncExtensionAuthFromWebTab(saasUrl, true).then((res) => {
+        if (res.token) {
+          setBusy(true);
+          setExtHint(null);
+          engine
+            .completeLogin(res.token)
+            .then(() => after(), (e) => setErr(loginError(e)))
+            .finally(() => setBusy(false));
+        } else if (res.openedTab) {
+          setExtHint('已在新标签页打开登录页，完成登录后侧栏会自动同步上线。');
+        } else {
+          setExtHint(null);
+        }
+      });
       return;
     }
     const back = safeReturnPath(search.redirect);
@@ -83,7 +138,7 @@ export function LoginPage() {
       {desktop && <div className="app-drag fixed inset-x-0 top-0 h-[33px]" />}
       <div className="w-full max-w-sm">
         <div className="mb-8 flex items-center gap-2.5">
-          <img src="/favicon.svg" alt="" className="h-9 w-9 shrink-0" />
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" className="h-9 w-9 shrink-0" />
           <div>
             <div className="text-[15px] font-semibold">NoPear</div>
             <div className="muted text-xs">远程派活给你的每一台机器</div>
@@ -91,7 +146,7 @@ export function LoginPage() {
         </div>
         <div className="card space-y-4 p-6 shadow-sm">
           <h1 className="text-base font-semibold">登录</h1>
-          {desktop && (
+          {(desktop || extension) && (
             <div className="space-y-1.5">
               <label className="muted block text-xs">SaaS 服务地址</label>
               <div className="flex gap-1.5">
@@ -118,6 +173,7 @@ export function LoginPage() {
             </form>
           )}
           {config.data && !config.data.googleEnabled && !config.data.devLogin && <p className="muted text-sm">SaaS 未启用任何登录方式。</p>}
+          {extHint && <p className="text-xs text-emerald-600 dark:text-emerald-400">{extHint}</p>}
           {err && <p className="text-sm text-red-600">{err}</p>}
         </div>
         <p className="muted mt-4 text-center text-xs">SaaS：{saasUrl}</p>

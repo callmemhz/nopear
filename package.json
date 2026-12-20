@@ -2,7 +2,7 @@
   "name": "nopear",
   "private": true,
   "type": "module",
-  "workspaces": ["packages/*", "saas", "worker", "web", "mobile", "macos"],
+  "workspaces": ["packages/*", "saas", "worker", "web", "mobile", "macos", "extension"],
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present && tsc -p scripts",
     "test": "npm test --workspaces --if-present",
@@ -11,7 +11,9 @@
     "mac:build": "npm run build:app -w @nopear/macos",
     "mac:install": "npm run build:app -w @nopear/macos && sh -c 'RUNNING=0; pgrep -f \"/Applications/NoPear.app/Contents/MacOS/\" >/dev/null 2>&1 && RUNNING=1 && pkill -f \"/Applications/NoPear.app/Contents/MacOS/\" && sleep 0.8; rm -rf /Applications/NoPear.app && ditto macos/build/NoPear.app /Applications/NoPear.app && [ \"$RUNNING\" = 1 ] && open -a /Applications/NoPear.app || true'",
     "ios": "npm run ios -w @nopear/mobile",
-    "ios:test": "npm test -w @nopear/mobile"
+    "ios:test": "npm test -w @nopear/mobile",
+    "ext:build": "npm run build -w @nopear/extension",
+    "ext:test": "npm test -w @nopear/extension"
   },
   "engines": { "node": ">=22.13" },
   "devDependencies": { "typescript": "5.9.3", "tsx": "^4.20.0", "@types/node": "^24.0.0", "jsdom": "^29.0.0" }

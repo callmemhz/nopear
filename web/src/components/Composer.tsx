@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { parseBtw, sessionKey, type Attachment } from '@nopear/protocol';
 import { mergeTranscribedText } from '@nopear/core';
 import { engine, useEngine } from '../engine';
@@ -66,6 +66,22 @@ export function AttachmentChips({ items, onRemove }: { items: Attachment[]; onRe
   );
 }
 
+const pendingComposerAttachments = new Map<string, Attachment[]>();
+const composerAttachmentListeners = new Map<string, (items: Attachment[]) => void>();
+
+/** Push external attachments (e.g. Chrome Extension active-tab screenshot) directly into a session's Composer. */
+export function enqueueComposerAttachments(workerId: string, sessionId: string, items: Attachment[]): void {
+  if (items.length === 0) return;
+  const key = sessionKey(workerId, sessionId);
+  const live = composerAttachmentListeners.get(key);
+  if (live) {
+    live(items);
+    return;
+  }
+  const prev = pendingComposerAttachments.get(key) ?? [];
+  pendingComposerAttachments.set(key, [...prev, ...items]);
+}
+
 /** Bottom input card: queued messages (QueueList), auto-growing textarea, attachments (📎 / paste / drop), `toolbar`
  *  (model pickers), send / stop. While running: Enter / ➤ = 发送（排队）, ⌘/Ctrl+Enter / 「插队发送」 = steer. */
 export function Composer({ workerId, sessionId, running, disabled, dimmed, textareaRef, header, toolbar }: {
@@ -90,6 +106,20 @@ export function Composer({ workerId, sessionId, running, disabled, dimmed, texta
     onAdd: (a) => setAttachments((prev) => [...prev, ...a]),
     onError: (m) => reportError(new Error(m)),
   });
+  useEffect(() => {
+    const queued = pendingComposerAttachments.get(key);
+    if (queued?.length) {
+      pendingComposerAttachments.delete(key);
+      setAttachments((prev) => [...prev, ...queued]);
+    }
+    const onPush = (items: Attachment[]) => setAttachments((prev) => [...prev, ...items]);
+    composerAttachmentListeners.set(key, onPush);
+    return () => {
+      if (composerAttachmentListeners.get(key) === onPush) {
+        composerAttachmentListeners.delete(key);
+      }
+    };
+  }, [key]);
   // auto-grow up to ~40% of the viewport, then scroll.
   // Never measure `scrollHeight` when `draft` is empty (Chromium includes wrapped placeholder height,
   // which balloons to 40vh if measured during a transient narrow/zero-width flex pass or monitor switch),

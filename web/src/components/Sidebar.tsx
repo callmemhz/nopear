@@ -231,7 +231,7 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
           className={`app-no-drag flex min-w-0 items-center gap-2 rounded-md ${desktop ? '' : 'flex-1'}`}
           title="NoPear"
         >
-          <img src="/favicon.svg" alt="" className={desktop ? 'h-4.5 w-4.5 shrink-0' : 'h-6 w-6 shrink-0'} />
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" className={desktop ? 'h-4.5 w-4.5 shrink-0' : 'h-6 w-6 shrink-0'} />
           <span className={`truncate font-semibold ${desktop ? 'text-[13px]' : 'text-[14px]'}`}>NoPear</span>
         </Link>
         {desktop && <div className="h-full flex-1" />}
