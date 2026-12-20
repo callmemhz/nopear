@@ -212,6 +212,13 @@ const desktopBridge = {
         ipcRenderer.removeListener('nopear:dot:trigger', handler);
       };
     },
+    onStateChange(cb: (state: { enabled: boolean; visible: boolean }) => void): () => void {
+      const handler = (_ev: unknown, state: { enabled: boolean; visible: boolean }) => cb(state);
+      ipcRenderer.on('nopear:dot:changed', handler);
+      return () => {
+        ipcRenderer.removeListener('nopear:dot:changed', handler);
+      };
+    },
   },
 
   onCommand(cb: (cmd: DesktopMenuCommand) => void): () => void {

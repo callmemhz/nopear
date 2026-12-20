@@ -6,7 +6,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { DEFAULT_AUTO_COMPACT, type AllowlistEntry } from '@nopear/protocol';
 import { engine } from '../engine';
 import { ApiProvidersSection } from '../components/ApiProvidersSection';
-import { Members } from './settings';
+import { dotStore } from '../lib/dotStore';
+import { DotFloatingToggle, Members } from './settings';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -140,5 +141,71 @@ describe('Settings → NoPear API 模型密钥（跟随账号）', () => {
         baseUrl: 'https://openrouter.ai/api/v1',
       }),
     ]);
+  });
+});
+
+describe('Settings → 桌面 Dot 悬浮窗开关', () => {
+  it('toggles macOS desktop floating Dot window via window.nopearDesktop.dot.setEnabled', async () => {
+    const prevDesktop = window.nopearDesktop;
+    let enabled = true;
+    const setEnabled = vi.fn(async (next: boolean) => {
+      enabled = next;
+      return { enabled, visible: enabled };
+    });
+    window.nopearDesktop = {
+      isDesktop: true,
+      platform: 'darwin',
+      dot: {
+        resize: () => {},
+        openInWorkbench: () => {},
+        getState: async () => ({ enabled, visible: enabled }),
+        setEnabled,
+        toggleDrawer: () => {},
+        onTrigger: () => () => {},
+        onStateChange: () => () => {},
+      },
+    } as unknown as typeof window.nopearDesktop;
+
+    try {
+      el = document.createElement('div');
+      document.body.appendChild(el);
+      root = createRoot(el);
+      await act(async () => {
+        root.render(<DotFloatingToggle />);
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+      expect(el.textContent).toContain('桌面 Dot 悬浮窗');
+      const checkbox = el.querySelector('[data-testid="settings-dot-floating-toggle"]') as HTMLInputElement;
+      expect(checkbox.checked).toBe(true);
+
+      await act(async () => {
+        checkbox.click();
+      });
+      expect(setEnabled).toHaveBeenCalledWith(false);
+      expect(checkbox.checked).toBe(false);
+      expect(el.textContent).toContain('已关闭');
+    } finally {
+      window.nopearDesktop = prevDesktop;
+    }
+  });
+
+  it('toggles Web floating Dot widget via dotStore when not in desktop app', async () => {
+    dotStore.setState({ webFloatingEnabled: true });
+    el = document.createElement('div');
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => {
+      root.render(<DotFloatingToggle />);
+    });
+
+    const checkbox = el.querySelector('[data-testid="settings-dot-floating-toggle"]') as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    await act(async () => {
+      checkbox.click();
+    });
+    expect(dotStore.getState().webFloatingEnabled).toBe(false);
   });
 });

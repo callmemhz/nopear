@@ -140,6 +140,7 @@ export interface NoPearDesktopBridge {
     setEnabled(enabled: boolean): Promise<{ enabled: boolean; visible: boolean }>;
     toggleDrawer(): void;
     onTrigger(cb: (action: 'toggle-drawer' | 'toggle-voice' | 'whats-next') => void): () => void;
+    onStateChange?(cb: (state: { enabled: boolean; visible: boolean }) => void): () => void;
   };
   onCommand(cb: (cmd: DesktopMenuCommand) => void): () => void;
 }

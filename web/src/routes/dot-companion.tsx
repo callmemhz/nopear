@@ -35,6 +35,7 @@ import {
   snoozeBubbleById,
   useActiveDotRef,
   useDotInbox,
+  useWebFloatingDotEnabled,
   type SessionRefKey,
 } from '../lib/dotStore';
 import { relativeTime } from '../lib/format';
@@ -1540,8 +1541,9 @@ export function DotCompanionPage() {
 /** Embedded bottom-right Desktop Pet overlay for pure Web browser tabs (disabled in Electron mainWindow where standalone floating window runs). */
 export function WebFloatingDotWidget() {
   const desktop = isDesktopApp();
+  const enabled = useWebFloatingDotEnabled();
   const navigate = useNavigate();
   void navigate;
-  if (desktop) return null;
+  if (desktop || !enabled) return null;
   return <DotCompanionCore standalone={false} />;
 }

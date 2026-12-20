@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AllowlistRole } from '@nopear/protocol';
@@ -9,6 +9,8 @@ import { LocalAsrSection } from '../components/LocalAsrSection';
 import { PageContainer, PageHeader } from '../components/PageHeader';
 import { QuickAdd } from '../components/QuickAdd';
 import { UsagePanel } from '../components/UsagePanel';
+import { getDesktopBridge, isDesktopApp } from '../lib/desktop';
+import { setWebFloatingDotEnabled, useWebFloatingDotEnabled } from '../lib/dotStore';
 import { relativeTime } from '../lib/format';
 import { requestNotificationPermission, setBrowserNotifyEnabled, useNotificationSettings } from '../lib/notifications';
 import { useAdminOverview } from './admin';
@@ -218,6 +220,82 @@ function MembersOpenMode() {
   );
 }
 
+export function DotFloatingToggle() {
+  const desktop = isDesktopApp();
+  const webEnabled = useWebFloatingDotEnabled();
+  const [desktopEnabled, setDesktopEnabled] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!desktop) return;
+    const dot = getDesktopBridge()?.dot;
+    if (!dot) {
+      setDesktopEnabled(false);
+      return;
+    }
+    let alive = true;
+    void dot.getState().then(
+      (st) => {
+        if (alive) setDesktopEnabled(st.enabled);
+      },
+      () => {
+        if (alive) setDesktopEnabled(false);
+      },
+    );
+    const off = dot.onStateChange?.((st) => {
+      if (alive) setDesktopEnabled(st.enabled);
+    });
+    return () => {
+      alive = false;
+      off?.();
+    };
+  }, [desktop]);
+
+  const checked = desktop ? Boolean(desktopEnabled) : webEnabled;
+  const loading = desktop && desktopEnabled === null;
+
+  const toggle = async () => {
+    if (desktop) {
+      const dot = getDesktopBridge()?.dot;
+      if (!dot || desktopEnabled === null) return;
+      setBusy(true);
+      try {
+        const next = await dot.setEnabled(!desktopEnabled);
+        setDesktopEnabled(next.enabled);
+      } catch (e) {
+        reportError(e);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    setWebFloatingDotEnabled(!webEnabled);
+  };
+
+  return (
+    <section className="card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-4">
+      <div className="flex-1">
+        <div className="text-sm font-medium">{desktop ? '桌面 Dot 悬浮窗' : '右下角总控悬浮球（Dot）'}</div>
+        <p className="muted mt-1 text-xs">
+          {desktop
+            ? '在屏幕角落常驻迷你总控浮窗与任务完成气泡（快捷键 ⌘⇧. 展开，也可在顶部菜单栏切换）。关闭后将彻底隐藏桌面浮窗，后台任务提醒自动走 macOS 系统通知。'
+            : '在页面右下角显示迷你总控入口与任务气泡提醒。关闭后隐藏悬浮球，仍可从左侧边栏置顶会话进入总控 War Room。'}
+        </p>
+      </div>
+      <label className="flex shrink-0 items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          data-testid="settings-dot-floating-toggle"
+          checked={checked}
+          disabled={loading || busy}
+          onChange={() => void toggle()}
+        />
+        {loading ? '加载中…' : checked ? '已开启' : '已关闭'}
+      </label>
+    </section>
+  );
+}
+
 function BrowserNotifications() {
   const { notifyEnabled, permission } = useNotificationSettings();
   const [busy, setBusy] = useState(false);
@@ -338,6 +416,7 @@ export function SettingsPage() {
         <WorkspaceSection />
         <ApiProvidersSection />
         <LocalAsrSection />
+        <DotFloatingToggle />
         <BrowserNotifications />
         <CrossMachineSpawnToggle />
         <E2eToggle />

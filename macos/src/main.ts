@@ -855,6 +855,20 @@ function createDotWindow(): void {
   void win.loadURL(`${APP_ORIGIN}/dot`);
 }
 
+function syncDotGlobalShortcut(): void {
+  try {
+    if (dotPrefs.enabled) {
+      if (!globalShortcut.isRegistered('CommandOrControl+Shift+.')) {
+        globalShortcut.register('CommandOrControl+Shift+.', () => triggerDotCompanion('toggle-drawer'));
+      }
+    } else {
+      globalShortcut.unregister('CommandOrControl+Shift+.');
+    }
+  } catch {
+    // Ignore if shortcut unavailable before app ready or already taken
+  }
+}
+
 function setDotCompanionEnabled(enabled: boolean): void {
   dotPrefs.enabled = enabled;
   saveDotPrefs();
@@ -862,9 +876,20 @@ function setDotCompanionEnabled(enabled: boolean): void {
     if (!dotWindow || dotWindow.isDestroyed()) createDotWindow();
     else dotWindow.showInactive();
   } else if (dotWindow && !dotWindow.isDestroyed()) {
-    dotWindow.hide();
+    const w = dotWindow;
+    dotWindow = null;
+    w.destroy();
+  }
+  if (app.isReady()) {
+    syncDotGlobalShortcut();
   }
   rebuildTrayAndDock();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('nopear:dot:changed', {
+      enabled: dotPrefs.enabled,
+      visible: Boolean(dotWindow && !dotWindow.isDestroyed() && dotWindow.isVisible()),
+    });
+  }
 }
 
 function triggerDotCompanion(action: 'toggle-drawer' | 'toggle-voice' | 'whats-next'): void {
@@ -1169,11 +1194,7 @@ if (!gotLock) {
       void session.defaultSession.closeAllConnections().catch(() => {});
     });
 
-    try {
-      globalShortcut.register('CommandOrControl+Shift+.', () => triggerDotCompanion('toggle-drawer'));
-    } catch {
-      // Ignore if taken
-    }
+    syncDotGlobalShortcut();
 
     app.on('activate', () => {
       showMainWindow();
