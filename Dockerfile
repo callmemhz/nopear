@@ -10,6 +10,7 @@ COPY worker/package.json worker/
 COPY web/package.json web/
 COPY mobile/package.json mobile/
 COPY macos/package.json macos/
+COPY extension/package.json extension/
 RUN npm ci --workspace=@nopear/saas --workspace=@nopear/web --include-workspace-root --no-audit --no-fund
 COPY . .
 RUN npm run build -w @nopear/web
