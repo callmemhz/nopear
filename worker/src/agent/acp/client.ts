@@ -108,6 +108,27 @@ interface PendingRpc {
 
 const DEFAULT_RPC_TIMEOUT_MS = 60_000;
 const STDERR_RING_LIMIT = 40;
+const LOOPBACK_NO_PROXY_HOSTS = ['127.0.0.1', 'localhost', '::1', '[::1]'] as const;
+
+/**
+ * Ensures loopback hosts (`127.0.0.1`, `localhost`, `::1`, `[::1]`) are always present in
+ * `NO_PROXY` / `no_proxy` so ACP CLI runtimes connect directly to `LocalMcpBridge` even when
+ * `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` is set in the host environment.
+ */
+export function mergeLoopbackNoProxy(existing: string | undefined): string {
+  const parts = (existing ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const seen = new Set(parts.map((p) => p.toLowerCase()));
+  for (const host of LOOPBACK_NO_PROXY_HOSTS) {
+    if (!seen.has(host)) {
+      parts.push(host);
+      seen.add(host);
+    }
+  }
+  return parts.join(',');
+}
 
 export class AcpClient {
   private child: ChildProcess;
@@ -127,6 +148,9 @@ export class AcpClient {
         else env[k] = v;
       }
     }
+    const mergedNoProxy = mergeLoopbackNoProxy(env.NO_PROXY || env.no_proxy);
+    env.NO_PROXY = mergedNoProxy;
+    env.no_proxy = mergedNoProxy;
 
     this.child = spawn(opts.command, opts.args, {
       cwd: opts.cwd,

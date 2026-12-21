@@ -17,8 +17,27 @@ export interface RemoteMcpProxyConfig {
   excludeTools?: string[];
 }
 
-const MAX_BODY_BYTES = 1024 * 1024;
-const MAX_PROXY_BODY_BYTES = 16 * 1024 * 1024;
+const MAX_BODY_BYTES = 64 * 1024 * 1024;
+const MAX_PROXY_BODY_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Extracts the URL pathname from both origin-form (`/mcp/cli_1`) and RFC 9112
+ * absolute-form (`http://127.0.0.1:61520/mcp/cli_1`) HTTP request targets
+ * (sent when a CLI runtime routes loopback requests through `HTTP_PROXY`/`HTTPS_PROXY`).
+ */
+export function extractRequestPathname(rawUrl: string | undefined): string {
+  const trimmed = (rawUrl ?? '').trim();
+  if (!trimmed) return '/';
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      return new URL(trimmed).pathname || '/';
+    } catch {
+      // Fall back to manual strip below
+    }
+  }
+  const pathOnly = trimmed.split(/[?#]/, 1)[0] ?? '/';
+  return pathOnly.startsWith('/') ? pathOnly : `/${pathOnly}`;
+}
 
 function globToRegExp(pattern: string): RegExp {
   const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
@@ -245,14 +264,23 @@ export class LocalMcpBridge {
       }
     }
 
+    const ac = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) ac.abort();
+    };
+    res.on('close', onClose);
+
     let upRes: Response;
     try {
       upRes = await fetch(upstream.url, {
         method,
         headers: fwdHeaders,
         body: method === 'POST' && rawBody ? new Uint8Array(rawBody) : undefined,
+        signal: ac.signal,
       });
     } catch (err) {
+      res.off('close', onClose);
+      if (ac.signal.aborted || res.destroyed) return;
       sendJson(res, 502, {
         jsonrpc: '2.0',
         id: null,
@@ -267,26 +295,51 @@ export class LocalMcpBridge {
     const sid = upRes.headers.get('mcp-session-id');
     if (sid) respHeaders['mcp-session-id'] = sid;
 
-    if (upRes.status === 202 || upRes.status === 204) {
-      res.writeHead(upRes.status, respHeaders);
-      res.end();
-      return;
-    }
+    try {
+      if (upRes.status === 202 || upRes.status === 204) {
+        res.writeHead(upRes.status, respHeaders);
+        res.end();
+        return;
+      }
 
-    if (isToolsList && upRes.ok) {
-      const text = await upRes.text();
-      const filtered = filterToolsListPayload(text, ct ?? '', upstream);
-      const buf = Buffer.from(filtered, 'utf8');
+      if (isToolsList && upRes.ok) {
+        const text = await upRes.text();
+        const filtered = filterToolsListPayload(text, ct ?? '', upstream);
+        const buf = Buffer.from(filtered, 'utf8');
+        respHeaders['content-length'] = String(buf.length);
+        res.writeHead(upRes.status, respHeaders);
+        res.end(buf);
+        return;
+      }
+
+      // Stream SSE responses chunk-by-chunk so long-lived GET notification streams never hang waiting for EOF
+      if ((ct ?? '').toLowerCase().includes('text/event-stream') && upRes.body) {
+        res.writeHead(upRes.status, respHeaders);
+        const reader = upRes.body.getReader();
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done || res.destroyed) break;
+            if (value && value.byteLength > 0) {
+              res.write(Buffer.from(value));
+            }
+          }
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+        if (!res.destroyed && !res.writableEnded) res.end();
+        return;
+      }
+
+      const buf = Buffer.from(await upRes.arrayBuffer());
       respHeaders['content-length'] = String(buf.length);
       res.writeHead(upRes.status, respHeaders);
       res.end(buf);
-      return;
+    } catch {
+      if (!res.destroyed && !res.writableEnded) res.destroy();
+    } finally {
+      res.off('close', onClose);
     }
-
-    const buf = Buffer.from(await upRes.arrayBuffer());
-    respHeaders['content-length'] = String(buf.length);
-    res.writeHead(upRes.status, respHeaders);
-    res.end(buf);
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -294,13 +347,13 @@ export class LocalMcpBridge {
       sendJson(res, 401, { error: 'unauthorized' });
       return;
     }
-    const url = req.url ?? '';
-    const proxyMatch = /^\/proxy\/([^/?#]+)\/?$/.exec(url);
+    const pathname = extractRequestPathname(req.url);
+    const proxyMatch = /^\/proxy\/([^/?#]+)\/?$/.exec(pathname);
     if (proxyMatch) {
       await this.handleProxyRequest(req, res, decodeURIComponent(proxyMatch[1]!));
       return;
     }
-    const match = /^\/mcp(?:\/([^/?#]+))?\/?$/.exec(url);
+    const match = /^\/mcp(?:\/([^/?#]+))?\/?$/.exec(pathname);
     if (!match || (!this.callTool && this.extraTools.length === 0 && !this.sessionTools)) {
       sendJson(res, 404, { error: 'not found' });
       return;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -8,10 +8,11 @@ import type { Message, SessionEvent } from '@nopear/protocol';
 import type { WorkerConfig } from '../../config';
 import { BlobStore } from '../blobs';
 import { MetaStore } from '../meta-store';
+import { AcpClient, mergeLoopbackNoProxy } from './client';
 import { buildAcpLaunchSpec, formatHandoffContext } from './flavors';
 import { AcpSessionHost } from './host';
 import { createAcpToolTracker, handleAcpUpdate, mapPermissionToPrompt, shouldAutoApprovePermission } from './mapping';
-import { LocalMcpBridge, matchesToolFilter } from './mcp-bridge';
+import { extractRequestPathname, LocalMcpBridge, matchesToolFilter } from './mcp-bridge';
 
 function makeFakeAcpScript(dir: string, name: string, tag: string): string {
   const path = join(dir, name);
@@ -1131,6 +1132,168 @@ describe('LocalMcpBridge', () => {
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('LocalMcpBridge handles HTTP proxy absolute-form request-targets and streams GET SSE proxy responses; AcpClient sets loopback NO_PROXY', async () => {
+    assert.equal(extractRequestPathname('/mcp/cli_abc?x=1'), '/mcp/cli_abc');
+    assert.equal(extractRequestPathname('http://127.0.0.1:61520/mcp/cli_abc?x=1'), '/mcp/cli_abc');
+    assert.equal(extractRequestPathname('http://127.0.0.1:61520/proxy/listy'), '/proxy/listy');
+    assert.equal(
+      mergeLoopbackNoProxy('*.corp.local, localhost'),
+      '*.corp.local,localhost,127.0.0.1,::1,[::1]',
+    );
+
+    let sseAbortObserved = false;
+    const upstream = createServer((req, res) => {
+      if (req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write(': connected\n\n');
+        req.on('close', () => {
+          sseAbortObserved = true;
+        });
+        return; // intentionally keep SSE stream open
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }));
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', () => resolve()));
+    const upAddr = upstream.address() as { port: number };
+
+    const bridge = new LocalMcpBridge(async (name, _args, sessionId) => ({
+      ok: true,
+      result: { tool: name, sessionId },
+    }));
+    await bridge.start();
+    try {
+      const mcpSpec = bridge.specForSession('cli_proxy_test');
+      const proxySpec = bridge.registerProxy({
+        name: 'listy',
+        url: `http://127.0.0.1:${upAddr.port}/api/mcp`,
+        headers: { Authorization: 'Bearer up' },
+      });
+      const parsedUrl = new URL(mcpSpec.url!);
+      const authHeader = mcpSpec.headers?.[0]?.value ?? '';
+
+      const sendAbsoluteFormPost = (fullUrl: string, payload: unknown): Promise<{ status: number; body: string }> =>
+        new Promise((resolve, reject) => {
+          const raw = JSON.stringify(payload);
+          const req = httpRequest(
+            {
+              host: '127.0.0.1',
+              port: Number(parsedUrl.port),
+              method: 'POST',
+              // Simulate an HTTP proxy forwarding RFC 9112 absolute-form request-target!
+              path: fullUrl,
+              headers: {
+                Host: `127.0.0.1:${parsedUrl.port}`,
+                Authorization: authHeader,
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(raw),
+              },
+            },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on('data', (c: Buffer) => chunks.push(c));
+              res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+            },
+          );
+          req.on('error', reject);
+          req.end(raw);
+        });
+
+      const initMcp = await sendAbsoluteFormPost(mcpSpec.url!, {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {},
+      });
+      assert.equal(initMcp.status, 200);
+      assert.match(initMcp.body, /"name":"nopear"/);
+
+      const initProxy = await sendAbsoluteFormPost(proxySpec.url!, {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {},
+      });
+      assert.equal(initProxy.status, 200);
+      assert.match(initProxy.body, /"ok":true/);
+
+      // Verify long-lived GET SSE proxy stream delivers initial chunk immediately without hanging on arrayBuffer()
+      const firstChunk = await new Promise<string>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: '127.0.0.1',
+            port: Number(parsedUrl.port),
+            method: 'GET',
+            path: proxySpec.url!,
+            headers: {
+              Host: `127.0.0.1:${parsedUrl.port}`,
+              Authorization: authHeader,
+              Accept: 'text/event-stream',
+            },
+          },
+          (res) => {
+            assert.equal(res.statusCode, 200);
+            res.once('data', (chunk: Buffer) => {
+              const text = chunk.toString('utf8');
+              req.destroy();
+              resolve(text);
+            });
+          },
+        );
+        req.on('error', (err) => {
+          if ((err as NodeJS.ErrnoException).code === 'ECONNRESET') return;
+          reject(err);
+        });
+        req.end();
+      });
+      assert.match(firstChunk, /: connected/);
+      const t0 = Date.now();
+      while (!sseAbortObserved && Date.now() - t0 < 1000) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(sseAbortObserved, true);
+
+      // Verify AcpClient injects loopback NO_PROXY / no_proxy into spawned child environment
+      const dir = mkdtempSync(join(tmpdir(), 'nopear-acp-noproxy-'));
+      try {
+        const dumpScript = join(dir, 'dump-env.cjs');
+        writeFileSync(
+          dumpScript,
+          [
+            '#!/usr/bin/env node',
+            `const readline = require('node:readline');`,
+            `const rl = readline.createInterface({ input: process.stdin });`,
+            `rl.on('line', (l) => {`,
+            `  const m = JSON.parse(l);`,
+            `  if (m.method === 'initialize') {`,
+            `    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, _meta: { noProxy: process.env.NO_PROXY, noProxyLower: process.env.no_proxy } } }) + '\\n');`,
+            `  }`,
+            `});`,
+          ].join('\n'),
+          { mode: 0o755 },
+        );
+        const client = new AcpClient({
+          command: dumpScript,
+          args: [],
+          env: { NO_PROXY: 'corp.internal' },
+        });
+        try {
+          const init = await client.initialize();
+          const meta = init._meta as { noProxy?: string; noProxyLower?: string };
+          assert.equal(meta.noProxy, 'corp.internal,127.0.0.1,localhost,::1,[::1]');
+          assert.equal(meta.noProxyLower, 'corp.internal,127.0.0.1,localhost,::1,[::1]');
+        } finally {
+          await client.close();
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    } finally {
+      await bridge.close();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
   });
 });
