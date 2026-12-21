@@ -32,7 +32,14 @@ Browser ──► https://<app>-<space>.nopear.dev
   - **原因**：完美兼容 Cloudflare Universal SSL 的单层泛域名证书（`*.nopear.dev`，避免两层 `*.*.nopear.dev` 触发 TLS 证书报错），同时保证每个应用拥有独立浏览器 Origin（`Cookie`、`localStorage`、`IndexedDB` 天然隔离，互不污染）。
 - **个人空间标识 (`<space>`)**：
   - 每个 NoPear 账号拥有唯一短标识 `spaceSlug`（默认取邮箱前缀清洗后的短名，支持在设置中自定义一次，全局唯一，格式 `[a-z0-9]{2,20}`）。
-  - 应用标识 `<app>` 在个人空间内唯一（格式 `[a-z0-9][a-z0-9-]{0,30}`），组合后确保不与保留前缀 `p-<id>.nopear.dev`（本地端口临时预览）冲突。
+  - 应用标识 `<app>` 在个人空间内唯一（格式 `[a-z0-9][a-z0-9-]{0,30}`），组合后确保不与保留前缀 `p-<id>.nopear.dev`（本地端口临时预览）及不含连字符的官方一级子域名（如 `git.nopear.dev`、`docs.nopear.dev`、`api.nopear.dev`）冲突。
+- **后续对外多租户域名演进备忘**：
+  - 全球 CA 规范禁止签发双层通配符证书（如 `*.*.app.nopear.dev`），因此五级域名 `<project>.<userid>.app.nopear.dev` 无法直接走泛域名证书；同时 Cloudflare 免费 Universal SSL 默认仅覆盖三级 `*.nopear.dev`。
+  - 未来对外开放、需要把官方三级子域名与应用域名彻底物理隔离时，可通过环境变量 `SAAS_PREVIEW_DOMAIN` 或网关前缀平滑切换到以下任一方案：
+    1. **独立应用主域名（类 Vercel）**：启用专用后缀 `https://<app>-<space>.nopear.app`，主站 `*.nopear.dev` 完全留给官方服务；
+    2. **四级泛域名 `*.app.nopear.dev`**：`https://<app>-<space>.app.nopear.dev`（在 Cloudflare DNS 将 `*.app` 设为灰云由源站 Caddy 自动签发 Let's Encrypt 免费四级泛证书，或开启 Cloudflare Advanced Certificate Manager）；
+    3. **固定前缀三级域名**：`https://app-<space>-<app>.nopear.dev`（零证书成本，锁死在 `app-` 前缀下）；
+    4. **单三级域名 + 路径隔离**：`https://app.nopear.dev/<space>/<app>/`（网关已内置路径前缀与 Cookie `Path` 隔离支持）。
 
 ---
 
