@@ -2,7 +2,7 @@
 import { randomId } from '@nopear/core/crypto';
 import {
   CARD_STATES, SESSION_CLASS_TOOLS, validateToolArgs,
-  type Block, type CardMoveState, type CardPatch, type CardState, type MemoryScope, type Message, type QueueDelivery, type RpcOp,
+  type AppLogLevel, type AppVisibility, type Block, type CardMoveState, type CardPatch, type CardState, type MemoryScope, type Message, type QueueDelivery, type RpcOp,
   type Session, type ToolErrorCode, type ToolName, type ToolOutcome,
 } from '@nopear/protocol';
 import { CollabError, type Collab, type ToolCaller } from './collab';
@@ -340,6 +340,56 @@ const HANDLERS: Record<ToolName, Handler> = {
     if (projectId !== null) await c.getProject(caller.userId, projectId);
     await workerRpc(c, a.workerId as string, 'sessions.update', { sessionId: a.sessionId as string, projectId });
     return { ok: true };
+  },
+  async app_list(c, caller) {
+    return c.listHostedApps(caller.userId);
+  },
+  async app_deploy(c, caller, a) {
+    if ((typeof a.publicDir === 'string' && a.publicDir.trim()) || (typeof a.apiEntry === 'string' && a.apiEntry.trim())) {
+      if (!a.bundleBase64) {
+        throw new CollabError(
+          'bad_request',
+          'publicDir / apiEntry requires calling app_deploy from a NoPear machine session (which packs local files automatically); for direct remote MCP calls pass indexHtml, files, or apiCode',
+        );
+      }
+    }
+    const app = await c.deployHostedApp(caller.userId, {
+      slug: a.slug as string,
+      title: opt<string>(a.title),
+      description: opt<string>(a.description),
+      indexHtml: opt<string>(a.indexHtml),
+      files: opt<Record<string, string>>(a.files),
+      apiCode: opt<string>(a.apiCode),
+      bundleBase64: opt<string>(a.bundleBase64),
+      visibility: opt<AppVisibility>(a.visibility),
+      allowWorkspaceMembers: opt<boolean>(a.allowWorkspaceMembers),
+      allowedEmails: opt<string[]>(a.allowedEmails),
+      secrets: opt<Record<string, string | null>>(a.secrets),
+      note: opt<string>(a.note),
+    });
+    return { app };
+  },
+  async app_update(c, caller, a) {
+    const app = await c.updateHostedApp(caller.userId, a.slug as string, {
+      title: opt<string>(a.title),
+      description: opt<string>(a.description),
+      visibility: opt<AppVisibility>(a.visibility),
+      allowWorkspaceMembers: opt<boolean>(a.allowWorkspaceMembers),
+      allowedEmails: opt<string[]>(a.allowedEmails),
+      secrets: opt<Record<string, string | null>>(a.secrets),
+      enabled: opt<boolean>(a.enabled),
+      rollbackToVersion: opt<string>(a.rollbackToVersion),
+    });
+    return { app };
+  },
+  async app_logs(c, caller, a) {
+    return c.readHostedAppLogs(caller.userId, a.slug as string, {
+      limit: opt<number>(a.limit),
+      level: opt<AppLogLevel>(a.level),
+    });
+  },
+  async app_delete(c, caller, a) {
+    return c.deleteHostedApp(caller.userId, a.slug as string);
   },
 };
 

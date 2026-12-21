@@ -6,6 +6,7 @@ import type { Card, RpcArgs, Session, SessionKind } from '@nopear/protocol';
 import type { WorkerConfig } from '../config';
 import type { HostDeps } from '../agent/host';
 import { CollabCache } from './cache';
+import { prepareLocalAppDeployArgs } from './app-bundler';
 import { CardExecutor, type ExecutorHost } from './executor';
 import { startIndexSync } from './index-sync';
 import type { CollabLink } from './link';
@@ -35,22 +36,45 @@ export function createCollab(o: { config: WorkerConfig; workerId: string; schedu
   attach(link: CollabLink, host: CollabHost): () => void;
 } {
   let link: CollabLink | undefined;
+  let attachedHost: CollabHost | undefined;
   const scheduleRetry = o.scheduleRetry ?? defaultScheduleRetry;
   const cache = new CollabCache({ link: () => link, workerId: o.workerId });
 
+  const resolveSessionCwd = (sessionId?: string): string => {
+    if (sessionId && attachedHost) {
+      const found = attachedHost.list({}).find((s) => s.id === sessionId);
+      if (found?.cwd) return found.cwd;
+    }
+    return o.config.defaultCwd;
+  };
+
   const hooks: CollabHooks = {
-    extraTools: (meta) => createCollabTools(() => link, meta.id),
+    extraTools: (meta) => createCollabTools(() => link, meta.id, meta.cwd),
     systemPromptAppend: (meta) => cache.systemPromptAppend(meta),
     autoProject: (cwd) => cache.matchProject(cwd),
     onTagged: (projectId) => cache.prefetchMemory('project', projectId),
-    callTool: (name, args, sessionId) =>
-      link
-        ? link.callTool(name, args, sessionId)
-        : Promise.resolve({ ok: false, error: { code: 'saas_unreachable', message: 'worker not connected to SaaS' } }),
+    callTool: async (name, args, sessionId) => {
+      if (!link) {
+        return { ok: false, error: { code: 'saas_unreachable', message: 'worker not connected to SaaS' } };
+      }
+      let wireArgs = args;
+      if (name === 'app_deploy') {
+        try {
+          wireArgs = await prepareLocalAppDeployArgs(args, resolveSessionCwd(sessionId));
+        } catch (err) {
+          return {
+            ok: false,
+            error: { code: 'bad_request', message: err instanceof Error ? err.message : String(err) },
+          };
+        }
+      }
+      return link.callTool(name, wireArgs, sessionId);
+    },
   };
 
   const attach = (l: CollabLink, host: CollabHost): (() => void) => {
     link = l;
+    attachedHost = host;
     let detached = false;
     /** Latest project refresh; cards frames wait for it so project paths are known before cards start. */
     let refreshed: Promise<void> = Promise.resolve();
@@ -162,7 +186,10 @@ export function createCollab(o: { config: WorkerConfig; workerId: string; schedu
       if (detached) return;
       detached = true;
       for (const off of offs) off();
-      if (link === l) link = undefined;
+      if (link === l) {
+        link = undefined;
+        attachedHost = undefined;
+      }
     };
   };
 

@@ -60,4 +60,9 @@ export {
   type DotNoticeKind, type DotBubbleState, type DotInboxItem, type DotInboxState,
   type DotCompanionTone, type DotCompanionSummary,
 } from './dot';
+export {
+  APP_VISIBILITY_LABEL, APP_VISIBILITY_SHORT, APP_VISIBILITY_HINT,
+  isValidSpaceSlug, sortHostedApps, parseAllowedEmailsInput, formatAllowedEmailsInput,
+  deriveAppsBaseDomain, formatSpaceDomainPattern,
+} from './apps';
 export { createNoPearEngine, type EngineNotice, type EngineState, type NoPearEngine, type MachineConn } from './engine';

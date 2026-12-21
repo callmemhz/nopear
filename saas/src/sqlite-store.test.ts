@@ -417,6 +417,8 @@ test('migration 3 adds the allowlist table to a v3.1 (user_version 2) database',
   db.exec('ALTER TABLE settings DROP COLUMN cross_machine_spawn; ALTER TABLE session_index DROP COLUMN parent_session_id; ALTER TABLE session_index DROP COLUMN parent_worker_id;');
   // ...and migration 8.
   db.exec('ALTER TABLE settings DROP COLUMN api_providers_json;');
+  // ...and migration 9.
+  db.exec('DROP INDEX IF EXISTS users_space_slug; ALTER TABLE users DROP COLUMN space_slug; DROP TABLE hosted_apps;');
   db.close();
   const s2 = await openStore(`sqlite:${path}`);
   assert.equal(await s2.allowlist.count(), 0);

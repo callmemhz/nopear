@@ -3,7 +3,7 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import {
   memoryKey, sessionKey,
-  type AccessRequest, type AccountApiProviderPatch, type AccountApiProviderView, type AccountSettings, type AdminMachine, type AdminOverview, type AdminUser, type AutoCompactSettings, type AllowlistEntry, type AllowlistRole, type ApiTokenInfo, type Attachment, type Card, type CardPatch, type InstallCodeResult, type Machine,
+  type AccessRequest, type AccountApiProviderPatch, type AccountApiProviderView, type AccountSettings, type AdminMachine, type AdminOverview, type AdminUser, type AppLogLevel, type AutoCompactSettings, type AllowlistEntry, type AllowlistRole, type ApiTokenInfo, type Attachment, type Card, type CardPatch, type HostedApp, type HostedAppDeployInput, type HostedAppLogEntry, type HostedAppPatch, type InstallCodeResult, type Machine,
   type MachineEvent, type MemoryDoc, type MemoryScope, type Message, type Project, type RpcArgs, type RpcOp, type RpcResult, type SaasEvent,
   type Session, type SessionEvent, type SessionIndexEntry, type TaskTranscriptRef, type User, type WatchArgs, type WorkerInfo, type WorkerUsageResult,
   SSE_PING_MS, SSE_STALL_MS,
@@ -32,6 +32,7 @@ export interface EngineState {
   timelines: Record<string, TimelineState>;
   projects: Record<string, Project>;                 // by project id
   cards: Record<string, Card>;                       // by card id
+  apps: Record<string, HostedApp>;                   // by app id
   memories: Record<string, MemoryDoc>;               // by memoryKey(scope, projectId)
   sessionIndex: Record<string, SessionIndexEntry>;   // by sessionKey(workerId, sessionId)
   settings: AccountSettings | null;                  // null until loaded
@@ -86,6 +87,13 @@ export interface NoPearEngine {
   createCard(input: { title: string; body?: string; projectId?: string | null }): Promise<Card>;
   updateCard(id: string, patch: CardPatch): Promise<Card>;
   deleteCard(id: string): Promise<void>;
+  refreshApps(): Promise<{ spaceSlug: string; apps: HostedApp[] }>;
+  deployApp(input: HostedAppDeployInput): Promise<HostedApp>;
+  updateApp(id: string, patch: HostedAppPatch): Promise<HostedApp>;
+  deleteApp(id: string): Promise<void>;
+  getAppLogs(id: string, opts?: { limit?: number; level?: AppLogLevel }): Promise<HostedAppLogEntry[]>;
+  openAppUrl(id: string, next?: string): Promise<string>;
+  setSpaceSlug(spaceSlug: string): Promise<AccountSettings>;
   loadMemory(scope: MemoryScope, projectId: string | null): Promise<MemoryDoc>;
   saveMemory(scope: MemoryScope, projectId: string | null, content: string): Promise<MemoryDoc>;
   setE2e(on: boolean): Promise<void>;
@@ -182,7 +190,7 @@ const BACKOFF_MIN = 500;
 const BACKOFF_MAX = 15_000;
 const PAGE = 100;
 const INDEX_LIMIT = 500;
-const COLLAB_EMPTY = { projects: {}, cards: {}, memories: {}, sessionIndex: {}, settings: null } satisfies Partial<EngineState>;
+const COLLAB_EMPTY = { projects: {}, cards: {}, apps: {}, memories: {}, sessionIndex: {}, settings: null } satisfies Partial<EngineState>;
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
   if (signal.aborted) return resolve();
@@ -517,7 +525,7 @@ export function createNoPearEngine(opts: {
   /** Non-null while a full load is in flight: collab events seen meanwhile, replayed over the snapshot. */
   let collabBuffer: CollabEvent[] | null = null;
   let collabGen = 0;
-  const upsert = <K extends 'projects' | 'cards'>(k: K, id: string, v: EngineState[K][string]) =>
+  const upsert = <K extends 'projects' | 'cards' | 'apps'>(k: K, id: string, v: EngineState[K][string]) =>
     set((st) => ({ [k]: { ...st[k], [id]: v } }) as Partial<EngineState>);
   function applyCollab(e: CollabEvent) {
     switch (e.type) {
@@ -534,6 +542,8 @@ export function createNoPearEngine(opts: {
         break;
       case 'card.updated': upsert('cards', e.card.id, e.card); break;
       case 'card.removed': set((st) => { const cards = { ...st.cards }; delete cards[e.cardId]; return { cards }; }); break;
+      case 'app.updated': upsert('apps', e.app.id, e.app); break;
+      case 'app.removed': set((st) => { const apps = { ...st.apps }; delete apps[e.appId]; return { apps }; }); break;
       case 'memory.updated':
         set((st) => ({ memories: { ...st.memories, [memoryKey(e.memory.scope, e.memory.projectId)]: e.memory } }));
         break;
@@ -562,18 +572,29 @@ export function createNoPearEngine(opts: {
     const buffer: CollabEvent[] = [];
     collabBuffer = buffer;
     try {
-      const [{ settings }, { projects }, { cards }, { sessions }, { memory }] = await Promise.all([
-        saas.settings(), saas.projects(), saas.cards(), saas.sessionIndex({ limit: INDEX_LIMIT }), saas.memory('global', null),
+      const [{ settings }, { projects }, { cards }, { sessions }, { memory }, appsRes] = await Promise.all([
+        saas.settings(),
+        saas.projects(),
+        saas.cards(),
+        saas.sessionIndex({ limit: INDEX_LIMIT }),
+        saas.memory('global', null),
+        saas.apps().catch(() => undefined),
       ]);
       if (signal.aborted || gen !== collabGen) return;
       const prev = settingsLive ? get().settings : null;
+      const loadedApps = Array.isArray(appsRes?.apps) ? appsRes!.apps : [];
+      const mergedSettings: AccountSettings =
+        appsRes?.spaceSlug && !settings.spaceSlug
+          ? { ...settings, spaceSlug: appsRes.spaceSlug }
+          : settings;
       settingsLive = true;
       settingsHold = true;
       try {
         set({
-          settings,
+          settings: mergedSettings,
           projects: Object.fromEntries(projects.map((p) => [p.id, p])),
           cards: Object.fromEntries(cards.map((c) => [c.id, c])),
+          apps: Object.fromEntries(loadedApps.map((a) => [a.id, a])),
           sessionIndex: Object.fromEntries(sessions.map((s) => [sessionKey(s.workerId, s.sessionId), s])),
           memories: { [memoryKey('global', null)]: memory }, // project memories are reloaded on demand
         });
@@ -1234,6 +1255,45 @@ export function createNoPearEngine(opts: {
     async deleteCard(id) {
       await saas.deleteCard(id);
       applyCollab({ type: 'card.removed', cardId: id });
+    },
+    async refreshApps() {
+      const res = await saas.apps();
+      const curSettings = get().settings;
+      set({
+        apps: Object.fromEntries(res.apps.map((a) => [a.id, a])),
+        ...(curSettings && res.spaceSlug && curSettings.spaceSlug !== res.spaceSlug
+          ? { settings: { ...curSettings, spaceSlug: res.spaceSlug } }
+          : {}),
+      });
+      return res;
+    },
+    async deployApp(input) {
+      const { app } = await saas.deployApp(input);
+      onCollabEvent({ type: 'app.updated', app });
+      return app;
+    },
+    async updateApp(id, patch) {
+      const { app } = await saas.updateApp(id, patch);
+      onCollabEvent({ type: 'app.updated', app });
+      return app;
+    },
+    async deleteApp(id) {
+      await saas.deleteApp(id);
+      onCollabEvent({ type: 'app.removed', appId: id });
+    },
+    async getAppLogs(id, opts) {
+      const { logs } = await saas.appLogs(id, opts);
+      return logs;
+    },
+    async openAppUrl(id, next) {
+      const { url } = await saas.openApp(id, next);
+      return url;
+    },
+    async setSpaceSlug(spaceSlug) {
+      const { settings } = await saas.patchSettings({ spaceSlug });
+      applySettings(settings);
+      await engine.refreshApps().catch(() => {});
+      return settings;
     },
     async loadMemory(scope, projectId) {
       const { memory } = await saas.memory(scope, projectId);

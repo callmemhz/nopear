@@ -2,11 +2,13 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { fromB64url, randomId, sha256Hex } from '@nopear/core/crypto';
 import {
   BINARY_RPC_TIMEOUT_MS, HEADER_CLIENT, HEADER_PLAIN, INSTALL_CODE_TTL_MS, PLAINTEXT_DISABLED_MESSAGE, SAAS_TOKEN_TTL_MS, SSE_PING_MS,
-  type AllowlistEntry, type AllowlistRole, type CardPatch, type CardState, type InstallCodeResult, type Machine, type MachineUpdate, type MeResult,
+  type AllowlistEntry, type AllowlistRole, type AppLogLevel, type CardPatch, type CardState, type HostedAppDeployInput, type HostedAppPatch,
+  type InstallCodeResult, type Machine, type MachineUpdate, type MeResult,
   type MemoryScope, type SaasEvent, type User,
   type AdminMachine, type AdminOverview, type AdminUser,
 } from '@nopear/protocol';
 import { accountUsable, isValidEmail, loginAllowed, normalizeEmail } from './allowlist';
+import type { HostedAppsManager } from './apps';
 import { hashToken, isAllowedRedirect, safeEq, signState, verifyState } from './auth';
 import { CollabError, type Collab } from './collab';
 import type { SaasConfigEnv } from './config';
@@ -25,6 +27,7 @@ export interface RouteDeps {
   events: EventsBus;
   collab: Collab;
   preview?: PreviewGateway;
+  apps?: HostedAppsManager;
   signingPub: string;
 }
 
@@ -93,7 +96,7 @@ export function registerRoutes(app: FastifyInstance, d: RouteDeps): void {
     d.events.closeAll();
     d.hub.close();
   });
-  const { config, store, hub, events, collab, preview } = d;
+  const { config, store, hub, events, collab, preview, apps } = d;
 
   async function authUser(req: FastifyRequest): Promise<UserRow | null> {
     const tok = bearer(req);
@@ -136,6 +139,8 @@ export function registerRoutes(app: FastifyInstance, d: RouteDeps): void {
     devLogin: config.devLogin,
     publicUrl: config.publicUrl,
     previewEnabled: preview?.enabled ?? false,
+    appsEnabled: Boolean(apps),
+    appsDomain: apps?.appsDomain ?? null,
   }));
 
   app.post('/api/auth/dev', async (req, reply) => {
@@ -166,9 +171,93 @@ export function registerRoutes(app: FastifyInstance, d: RouteDeps): void {
     return reply.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${q}`);
   });
 
+  app.get('/api/auth/app/start', async (req, reply) => {
+    if (!apps) return fail(reply, 404, 'not_found', 'hosted apps disabled');
+    const q = req.query as { space?: string; app?: string; next?: string; dev_email?: string };
+    const spaceSlug = (q.space || '').trim().toLowerCase();
+    const appSlug = (q.app || '').trim().toLowerCase();
+    const nextPath = typeof q.next === 'string' && q.next.startsWith('/') && !q.next.startsWith('//') ? q.next : '/';
+    if (!spaceSlug || !appSlug) return fail(reply, 400, 'bad_request', 'space and app are required');
+    const resolved = await apps.resolvePublicAppTarget(spaceSlug, appSlug);
+    if (!resolved) return fail(reply, 404, 'not_found', 'hosted app not found');
+
+    if (config.devLogin && typeof q.dev_email === 'string' && q.dev_email.includes('@')) {
+      const launchUrl = apps.mintVisitorLaunchUrl({
+        appId: resolved.app.id,
+        spaceSlug,
+        appSlug,
+        email: q.dev_email.trim(),
+        next: nextPath,
+      });
+      return reply.redirect(launchUrl);
+    }
+
+    if (config.googleClientId && config.googleClientSecret) {
+      const state = apps.signVisitorOAuthState({
+        appId: resolved.app.id,
+        spaceSlug,
+        appSlug,
+        next: nextPath,
+      });
+      const oauthParams = new URLSearchParams({
+        client_id: config.googleClientId,
+        redirect_uri: googleRedirectUri(),
+        response_type: 'code',
+        scope: 'openid email',
+        state,
+        prompt: 'select_account',
+      });
+      return reply.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${oauthParams}`);
+    }
+
+    if (config.devLogin) {
+      const safeTitle = resolved.app.title.replace(/[<>&"]/g, '');
+      return reply
+        .type('text/html; charset=utf-8')
+        .send(
+          `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>登录 ${safeTitle}</title></head><body style="font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#faf9f5"><form method="GET" action="/api/auth/app/start" style="background:#fff;padding:24px;border-radius:12px;border:1px solid #e4e4e7;min-width:280px"><h2 style="margin:0 0 12px;font-size:16px">开发模式登录 · ${safeTitle}</h2><input type="hidden" name="space" value="${spaceSlug}"/><input type="hidden" name="app" value="${appSlug}"/><input type="hidden" name="next" value="${nextPath.replace(/"/g, '')}"/><input type="email" name="dev_email" required placeholder="you@example.com" style="width:100%;box-sizing:border-box;padding:8px;border:1px solid #d4d4d8;border-radius:6px;margin-bottom:12px"/><button type="submit" style="width:100%;padding:8px;background:#18181b;color:#fff;border:0;border-radius:6px;cursor:pointer">继续访问</button></form></body></html>`,
+        );
+    }
+
+    return fail(reply, 404, 'not_found', 'google login not configured');
+  });
+
   app.get('/api/auth/google/callback', async (req, reply) => {
     if (!config.googleClientId || !config.googleClientSecret) return fail(reply, 404, 'not_found', 'google login not configured');
     const { code, state } = req.query as { code?: string; state?: string };
+    const appVisitor = state && apps ? apps.verifyVisitorOAuthState(state, Date.now()) : null;
+    if (appVisitor && code && apps) {
+      const tokRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          code,
+          client_id: config.googleClientId,
+          client_secret: config.googleClientSecret,
+          redirect_uri: googleRedirectUri(),
+          grant_type: 'authorization_code',
+        }),
+      });
+      if (!tokRes.ok) return fail(reply, 401, 'unauthorized', 'google token exchange failed');
+      const { access_token } = (await tokRes.json()) as { access_token?: string };
+      const infoRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+        headers: { authorization: `Bearer ${access_token}` },
+      });
+      if (!infoRes.ok) return fail(reply, 401, 'unauthorized', 'google userinfo failed');
+      const info = (await infoRes.json()) as { email?: string; email_verified?: unknown };
+      if (!info.email || info.email_verified !== true) {
+        return fail(reply, 403, 'forbidden', 'verified google email required');
+      }
+      const launchUrl = apps.mintVisitorLaunchUrl({
+        appId: appVisitor.appId,
+        spaceSlug: appVisitor.spaceSlug,
+        appSlug: appVisitor.appSlug,
+        email: info.email,
+        next: appVisitor.next,
+      });
+      return reply.redirect(launchUrl);
+    }
+
     const st = state ? verifyState(config.sessionSecret, state, Date.now()) : null;
     if (!st || !code || !isAllowedRedirect(st.redirect, config.publicUrl, config.redirectAllowlist)) {
       return fail(reply, 400, 'bad_request', 'invalid oauth state');
@@ -406,8 +495,43 @@ export function registerRoutes(app: FastifyInstance, d: RouteDeps): void {
 
   app.get('/api/settings', api(async (u) => ({ settings: await collab.getSettings(u.id) })));
   app.patch('/api/settings', api(async (u, req) => {
-    const b = pick(bodyOf(req), ['e2e', 'crossMachineSpawn', 'autoCompact', 'apiProviders'] as const);
+    const b = pick(bodyOf(req), ['e2e', 'crossMachineSpawn', 'spaceSlug', 'autoCompact', 'apiProviders'] as const);
     return { settings: await collab.setSettings(u.id, b as Parameters<Collab['setSettings']>[1]) };
+  }));
+
+  // ---------- hosted apps (<app>-<space>.nopear.dev) ----------
+  app.get('/api/apps', api(async (u) => collab.listHostedApps(u.id)));
+  app.post('/api/apps', api(async (u, req) => {
+    const b = pick(bodyOf(req), [
+      'slug', 'title', 'description', 'indexHtml', 'files', 'apiCode', 'bundleBase64',
+      'visibility', 'allowWorkspaceMembers', 'allowedEmails', 'secrets', 'note',
+    ] as const);
+    return { app: await collab.deployHostedApp(u.id, b as unknown as HostedAppDeployInput) };
+  }));
+  app.patch('/api/apps/:id', api(async (u, req) => {
+    const patch = pick(bodyOf(req), [
+      'title', 'description', 'visibility', 'allowWorkspaceMembers',
+      'allowedEmails', 'secrets', 'enabled', 'rollbackToVersion',
+    ] as const) as HostedAppPatch;
+    return { app: await collab.updateHostedApp(u.id, idParam(req), patch) };
+  }));
+  app.delete('/api/apps/:id', api(async (u, req) => {
+    const out = await collab.deleteHostedApp(u.id, idParam(req));
+    return { ok: true, id: out.id };
+  }));
+  app.get('/api/apps/:id/logs', api(async (u, req) => {
+    const q = queryOf(req);
+    const limit = q.limit === undefined || q.limit === '' ? undefined : Number(q.limit);
+    return collab.readHostedAppLogs(u.id, idParam(req), {
+      limit,
+      level: (q.level || undefined) as AppLogLevel | undefined,
+    });
+  }));
+  app.post('/api/apps/:id/open', api(async (u, req) => {
+    const b = bodyOf(req);
+    const next = typeof b.next === 'string' ? b.next : '/';
+    const url = await collab.mintHostedAppOpenUrl(u.id, idParam(req), u.email, next);
+    return { url };
   }));
 
   app.get('/api/projects', api(async (u) => ({ projects: await collab.listProjects(u.id) })));

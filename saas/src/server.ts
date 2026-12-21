@@ -5,6 +5,7 @@ import { sha256Hex, signingPublicKey } from '@nopear/core/crypto';
 import { HEADER_WORKER, TUNNEL_MAX_FRAME_BYTES } from '@nopear/protocol';
 import { resolve } from 'node:path';
 import { accountUsable } from './allowlist';
+import { HostedAppsManager, parseHostedAppHost, parseHostedAppPathPrefix } from './apps';
 import { Collab } from './collab';
 import type { SaasConfigEnv } from './config';
 import { WorkerHub } from './hub';
@@ -43,10 +44,17 @@ export async function buildServer(opts: { config: SaasConfigEnv; store: SaasStor
       })();
     },
   });
-  // Collab needs the hub and the hub dispatches tunnel frames to collab: wire the cycle after both exist.
-  const collab = new Collab({ store, hub, events });
-  hub.setHandlers(collab);
   const previewDomain = config.previewDomain ?? null;
+  const apps = new HostedAppsManager({
+    store,
+    dataDir: config.dataDir,
+    publicUrl: config.publicUrl,
+    appsDomain: previewDomain,
+    sessionSecret: config.sessionSecret,
+  });
+  // Collab needs the hub and the hub dispatches tunnel frames to collab: wire the cycle after both exist.
+  const collab = new Collab({ store, hub, events, apps });
+  hub.setHandlers(collab);
   const preview = new PreviewGateway({
     store,
     hub,
@@ -55,12 +63,30 @@ export async function buildServer(opts: { config: SaasConfigEnv; store: SaasStor
     sessionSecret: config.sessionSecret,
   });
   hub.setProxyHandlers(preview);
-  // Intercept preview subdomain HTTP requests (`p-<id>.<previewDomain>`) before Fastify parses bodies or matches routes.
+  // Intercept preview (`p-<id>.<domain>`) and hosted app (`<app>-<space>.<domain>` / `/_app/<space>/<app>/*`) HTTP requests before Fastify parses bodies or matches routes.
   app.addHook('onRequest', async (req, reply) => {
     const previewId = parsePreviewHost(req.headers.host, previewDomain);
-    if (!previewId) return;
-    reply.hijack();
-    await preview.handleHttp(req.raw, reply.raw, previewId);
+    if (previewId) {
+      reply.hijack();
+      await preview.handleHttp(req.raw, reply.raw, previewId);
+      return;
+    }
+    const appHost = parseHostedAppHost(req.headers.host, previewDomain);
+    if (appHost) {
+      reply.hijack();
+      await apps.handleGatewayHttp(req.raw, reply.raw, appHost);
+      return;
+    }
+    const appPath = parseHostedAppPathPrefix(req.raw.url);
+    if (appPath) {
+      reply.hijack();
+      await apps.handleGatewayHttp(req.raw, reply.raw, {
+        spaceSlug: appPath.spaceSlug,
+        appSlug: appPath.appSlug,
+        pathPrefix: appPath.prefix,
+        innerUrl: appPath.innerPath,
+      });
+    }
   });
   // every SaaS-layer error is plaintext {error:{code,message}}.
   app.setErrorHandler((err: { statusCode?: number; code?: string; message?: string }, _req, reply) => {
@@ -69,7 +95,7 @@ export async function buildServer(opts: { config: SaasConfigEnv; store: SaasStor
       : status >= 500 ? 'internal' : status === 404 ? 'not_found' : 'bad_request';
     void reply.code(status).send({ error: { code, message: status >= 500 ? 'internal error' : (err.message || code) } });
   });
-  registerRoutes(app, { config, store, hub, events, collab, preview, signingPub: signingPublicKey(config.signingSeed) });
+  registerRoutes(app, { config, store, hub, events, collab, preview, apps, signingPub: signingPublicKey(config.signingSeed) });
   // MCP + install routes must precede registerStatic (its not-found handler is the SPA fallback).
   registerMcp(app, {
     authenticate: async (token) => {

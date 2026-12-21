@@ -1,6 +1,6 @@
 # NoPear Apps：小程序一键托管与内置鉴权架构方案
 
-> 状态：已对齐设计基线，待排期实现  
+> 状态：已全量实现并上线（协议 + SaaS 泛域名鉴权网关与 `/api/*` 隔离沙箱 + Worker 自动打包 + Web/macOS/插件/Mobile 多端管理）  
 > 目标：让 AI Agent 随手编写的内部工具 / 小程序无需单独开 PVE LXC、无需配 Caddy/DNS、无需手写 Google OAuth 与建库运维，直接由 NoPear SaaS 原生闭环托管，达到类似 Vercel + Cloudflare Workers/D1 的零闲置成本体验。
 
 ---

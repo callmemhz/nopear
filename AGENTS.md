@@ -40,7 +40,7 @@ NoPear 包含 **1 套协议 + 1 套共享核心 + 3 个客户端**（以及 `saa
    - `执行机器 · 项目标签 · 工作目录` 统一放在**底部输入框顶条**，避免挤压顶栏标题。
 4. **设置页与工作区枢纽（Settings & Workspace Hub）**
    - 设置页顶部展示 **Agent 额度**（`UsagePanel`：`agy usage` 与 Claude Code `/usage` 实时配额进度条）。
-   - 第二块为 **工作区**（`WorkspaceSection`）：支持「快速记一条」卡片到收件箱，以及 **看板 / 项目 / 记忆 / 机器**（管理员含管理后台）磁贴入口。
+   - 第二块为 **工作区**（`WorkspaceSection`）：支持「快速记一条」卡片到收件箱，以及 **看板 / 项目 / 应用 / 记忆 / 机器**（管理员含管理后台）磁贴入口。
    - 随后依次为：**NoPear API 模型密钥（跟随账号）**（`ApiProvidersSection`）、桌面通知、跨机器派生会话、端到端加密（E2E）、上下文自动压缩、白名单成员、个人 API Token（MCP 配置一键复制）。
 5. **允许的平台专属增强（不反向污染其他端）**
    - **macOS (`macos/`)**：无顶部系统标题栏留白（红绿灯与 33pt 紧凑标签栏平齐）、递归左右/上下 Split-Pane 多分屏 + 每分屏 Group 多标签页（`⌘T` 新建标签、`⌘W` 关标签、拖拽标签排序/跨组合并/拆出分屏、拖拽分屏组换位与重新停靠）、**内置分屏浏览器（`BrowserPane` + `DesktopBrowserBridge`，支持 `http://localhost:<port>` 自动右侧预览、Console 报错与网页截图一键回灌会话、跨 `NoPear API` 与 `Claude Code / Codex / Antigravity / Grok` 全 Agent 实时驱动，无桌面时自动回退无头 Chromium CDP）**、菜单栏常驻 (`NSStatusItem`)、Dock 角标、内置本机 Worker 自动上线与防休眠 (`LocalWorkerSupervisor`)。
@@ -61,7 +61,7 @@ NoPear 包含 **1 套协议 + 1 套共享核心 + 3 个客户端**（以及 `saa
 | **内联新建会话** | `routes/new-session.tsx`, `components/DirPicker.tsx` | `main.ts` (`⌘N` / `⌘T`) | `app/new.tsx`, `src/dirPicker.ts` |
 | **会话时间线与分屏工作台** | `routes/session.tsx`, `workbench/{DesktopWorkbench,BrowserPane,splitTree}.tsx`, `components/{MessageList,AssistantTurn,ToolCard,Composer,VoiceInputButton,ModelPicker,AskCard,BtwPanel,FilePreviewModal}.tsx`, `lib/voiceInput.ts` | `main.ts` (分屏与标签菜单快捷键、本地 SenseVoice IPC), `browser-bridge.ts` (内置浏览器与 `worker/src/agent/tools/browser.ts` 联动) | `app/s/`, `src/components/{Composer,VoiceInputButton}.tsx`, `src/asr/sensevoice.ts` |
 | **设置、额度与工作区** | `routes/settings.tsx`, `components/{UsagePanel,ApiProvidersSection,LocalAsrSection}.tsx` | —（直接复用 `web/src/routes/settings.tsx`） | `app/settings.tsx` |
-| **看板 / 机器 / 项目 / 记忆** | `routes/{board,machines,projects,project,global-memory,memory}.tsx` | `local-worker.ts` (内置本机 Worker 托管) | `app/{board,machines,projects,project,collab-memory,memory}.tsx` |
+| **看板 / 应用 / 机器 / 项目 / 记忆** | `routes/{board,apps,machines,projects,project,global-memory,memory}.tsx` | `local-worker.ts` (内置本机 Worker 托管) | `app/{board,apps,machines,projects,project,collab-memory,memory}.tsx` |
 
 ---
 

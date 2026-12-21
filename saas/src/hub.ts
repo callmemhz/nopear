@@ -348,7 +348,9 @@ export class WorkerHub {
       const st = await this.store.settings.get(w.userId);
       e2e = st.e2e;
       autoCompact = st.autoCompact;
-      apiProviders = await this.store.settings.getApiProviders(w.userId);
+      apiProviders = typeof this.store.settings.getApiProviders === 'function'
+        ? await this.store.settings.getApiProviders(w.userId)
+        : [];
     }
     this.send(conn, w.userId
       ? { t: 'authz', claimed: true, userId: w.userId, clients, e2e, autoCompact, apiProviders }

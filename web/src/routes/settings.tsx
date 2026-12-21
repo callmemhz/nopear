@@ -345,7 +345,7 @@ function BrowserNotifications() {
 }
 
 function WorkspaceTile({ to, icon, label, hint, badge }: {
-  to: '/board' | '/projects' | '/memory' | '/machines' | '/admin';
+  to: '/board' | '/projects' | '/memory' | '/machines' | '/apps' | '/admin';
   icon: IconName; label: string; hint: string; badge?: number;
 }) {
   return (
@@ -374,12 +374,14 @@ function WorkspaceSection() {
   const machines = useEngine((s) => s.machines);
   const conn = useEngine((s) => s.machineConn);
   const projects = useEngine((s) => s.projects);
+  const apps = useEngine((s) => s.apps);
   const access = useEngine((s) => s.access);
   const [quickOpen, setQuickOpen] = useState(false);
 
   const allMachines = Object.values(machines);
   const online = allMachines.filter((m) => m.online && conn[m.workerId] !== 'offline').length;
   const projectCount = Object.keys(projects).length;
+  const appCount = Object.keys(apps).length;
   const isAdmin = !!access?.allowlistEnabled && access.role === 'admin';
 
   return (
@@ -398,6 +400,7 @@ function WorkspaceSection() {
       <div className="grid gap-2 sm:grid-cols-2">
         <WorkspaceTile to="/board" icon="board" label="看板" hint="管理待办卡片并派发给机器" />
         <WorkspaceTile to="/projects" icon="folder" label="项目" hint={projectCount ? `共 ${projectCount} 个项目` : '跨机器项目与路径配置'} />
+        <WorkspaceTile to="/apps" icon="globe" label="应用" hint={appCount ? `已托管 ${appCount} 个小程序` : '免运维托管小程序与内置鉴权'} />
         <WorkspaceTile to="/memory" icon="book" label="记忆" hint="全局记忆与机器 AGENTS.md" />
         <WorkspaceTile to="/machines" icon="server" label="机器" hint={`${online} / ${allMachines.length} 台在线`} />
         {isAdmin && <AdminWorkspaceTile />}

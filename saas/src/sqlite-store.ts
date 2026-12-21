@@ -4,10 +4,10 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type {
   AccessRequest, AccessRequestStatus, AccountApiProviderSecret, AccountApiProviderView,
-  AccountSettings, AllowlistRole, Card, CardState, MemoryDoc, MemoryScope, Project, SessionIndexEntry, SessionStatus,
+  AccountSettings, AllowlistRole, AppVisibility, Card, CardState, HostedAppRelease, MemoryDoc, MemoryScope, Project, SessionIndexEntry, SessionStatus,
 } from '@nopear/protocol';
 import { DEFAULT_AUTO_COMPACT, normalizeAutoCompact, toApiProviderView } from '@nopear/protocol';
-import type { AllowlistRow, ApiTokenRow, ClientRow, InstallCodeRow, RegisterWithCodeResult, SaasStore, UserRow, WorkerRow } from './store';
+import type { AllowlistRow, ApiTokenRow, ClientRow, HostedAppRow, InstallCodeRow, RegisterWithCodeResult, SaasStore, UserRow, WorkerRow } from './store';
 
 type Row = Record<string, unknown>;
 const now = (): string => new Date().toISOString();
@@ -88,6 +88,31 @@ ALTER TABLE session_index ADD COLUMN parent_worker_id TEXT;
   `
 ALTER TABLE settings ADD COLUMN api_providers_json TEXT NOT NULL DEFAULT '[]';
 `,
+  // 9: NoPear Hosted Apps (<app>-<space>.nopear.dev) — personal space_slug + hosted_apps metadata.
+  `
+ALTER TABLE users ADD COLUMN space_slug TEXT;
+CREATE UNIQUE INDEX users_space_slug ON users(space_slug) WHERE space_slug IS NOT NULL;
+CREATE TABLE hosted_apps (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  visibility TEXT NOT NULL DEFAULT 'owner',
+  allow_workspace_members INTEGER NOT NULL DEFAULT 0,
+  allowed_emails_json TEXT NOT NULL DEFAULT '[]',
+  secrets_enc TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  active_version_id TEXT,
+  has_api INTEGER NOT NULL DEFAULT 0,
+  releases_json TEXT NOT NULL DEFAULT '[]',
+  storage_bytes INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(user_id, slug)
+);
+CREATE INDEX hosted_apps_user ON hosted_apps(user_id, updated_at DESC);
+`,
 ];
 /** Target schema version = number of migrations applied. */
 export const MIGRATIONS_COUNT = MIGRATIONS.length;
@@ -96,7 +121,44 @@ function user(r: Row): UserRow {
   return {
     id: String(r.id), email: String(r.email), googleSub: (r.google_sub as string | null) ?? null, createdAt: String(r.created_at),
     disabledAt: (r.disabled_at as string | null) ?? null, lastSeenAt: (r.last_seen_at as string | null) ?? null,
+    spaceSlug: (r.space_slug as string | null) ?? null,
   };
+}
+
+function hostedApp(r: Row): HostedAppRow {
+  let allowedEmails: string[] = [];
+  let releases: HostedAppRelease[] = [];
+  try { allowedEmails = JSON.parse(String(r.allowed_emails_json ?? '[]')) as string[]; } catch { allowedEmails = []; }
+  try { releases = JSON.parse(String(r.releases_json ?? '[]')) as HostedAppRelease[]; } catch { releases = []; }
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    slug: String(r.slug),
+    title: String(r.title),
+    description: String(r.description ?? ''),
+    visibility: String(r.visibility || 'owner') as AppVisibility,
+    allowWorkspaceMembers: Number(r.allow_workspace_members) !== 0,
+    allowedEmails: Array.isArray(allowedEmails) ? allowedEmails : [],
+    secretsEnc: String(r.secrets_enc ?? ''),
+    enabled: Number(r.enabled) !== 0,
+    activeVersionId: (r.active_version_id as string | null) ?? null,
+    hasApi: Number(r.has_api) !== 0,
+    releases: Array.isArray(releases) ? releases : [],
+    storageBytes: Number(r.storage_bytes ?? 0),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+const RESERVED_SPACE_SLUGS = new Set(['www', 'api', 'auth', 'admin', 'app', 'apps', 'mail', 'static', 'cdn', 'mcp']);
+
+function deriveSpaceBaseFromEmail(email: string, fallbackId: string): string {
+  const local = (email.split('@')[0] || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const base = local.slice(0, 16);
+  if (base.length >= 2 && !RESERVED_SPACE_SLUGS.has(base)) return base;
+  const suffix = fallbackId.toLowerCase().replace(/[^a-z0-9]/g, '').slice(-6) || 'user01';
+  const combined = `${base || 'space'}${suffix}`.slice(0, 16);
+  return combined.length >= 2 ? combined : 'space01';
 }
 function accessRequest(r: Row): AccessRequest {
   return {
@@ -672,6 +734,8 @@ export class SqliteSaasStore implements SaasStore {
         try { secrets = JSON.parse(r.api_providers_json) as AccountApiProviderSecret[]; } catch { secrets = []; }
       }
       const views = Array.isArray(secrets) ? secrets.map(toApiProviderView) : [];
+      const uRow = this.one('SELECT space_slug FROM users WHERE id = ?', userId);
+      const spaceSlug = typeof uRow?.space_slug === 'string' && uRow.space_slug ? uRow.space_slug : undefined;
       return {
         e2e: r ? Number(r.e2e) !== 0 : false,
         crossMachineSpawn: r ? Number(r.cross_machine_spawn) !== 0 : false,
@@ -682,6 +746,7 @@ export class SqliteSaasStore implements SaasStore {
             keepRecentTokens: Number(r.auto_compact_keep_recent_tokens),
           })
           : { ...DEFAULT_AUTO_COMPACT },
+        ...(spaceSlug ? { spaceSlug } : {}),
         ...(views.length > 0 ? { apiProviders: views } : {}),
       };
     },
@@ -716,6 +781,147 @@ export class SqliteSaasStore implements SaasStore {
       );
       return list.map(toApiProviderView);
     },
+  };
+
+  apps: SaasStore['apps'] = {
+    ensureSpaceSlug: async (userId: string): Promise<string> =>
+      this.tx(() => {
+        const u = this.one('SELECT id, email, space_slug FROM users WHERE id = ?', userId);
+        if (!u) throw new Error(`user ${userId} not found`);
+        if (typeof u.space_slug === 'string' && u.space_slug.length >= 2) {
+          return u.space_slug;
+        }
+        const base = deriveSpaceBaseFromEmail(String(u.email), String(u.id));
+        let candidate = base;
+        for (let i = 2; i < 1000; i++) {
+          const taken = this.one('SELECT id FROM users WHERE space_slug = ?', candidate);
+          if (!taken) break;
+          const suffix = String(i);
+          candidate = `${base.slice(0, 20 - suffix.length)}${suffix}`;
+        }
+        this.run('UPDATE users SET space_slug = ? WHERE id = ?', candidate, userId);
+        return candidate;
+      }),
+
+    setSpaceSlug: async (userId: string, slug: string): Promise<string | 'conflict'> =>
+      this.tx(() => {
+        const clean = slug.trim().toLowerCase();
+        if (!/^[a-z0-9]{2,20}$/.test(clean) || RESERVED_SPACE_SLUGS.has(clean)) {
+          throw new Error('spaceSlug must be 2-20 lowercase letters or digits (no hyphens)');
+        }
+        const existing = this.one('SELECT id FROM users WHERE space_slug = ?', clean);
+        if (existing && String(existing.id) !== userId) return 'conflict';
+        this.run('UPDATE users SET space_slug = ? WHERE id = ?', clean, userId);
+        return clean;
+      }),
+
+    findUserBySpaceSlug: async (spaceSlug: string): Promise<UserRow | null> => {
+      const r = this.one('SELECT * FROM users WHERE space_slug = ?', spaceSlug.trim().toLowerCase());
+      return r ? user(r) : null;
+    },
+
+    listByUser: async (userId: string): Promise<HostedAppRow[]> =>
+      this.all('SELECT * FROM hosted_apps WHERE user_id = ? ORDER BY updated_at DESC, created_at DESC', userId).map(hostedApp),
+
+    getById: async (userId: string, id: string): Promise<HostedAppRow | null> => {
+      const r = this.one('SELECT * FROM hosted_apps WHERE user_id = ? AND id = ?', userId, id);
+      return r ? hostedApp(r) : null;
+    },
+
+    getBySlug: async (userId: string, slug: string): Promise<HostedAppRow | null> => {
+      const r = this.one('SELECT * FROM hosted_apps WHERE user_id = ? AND slug = ?', userId, slug.trim().toLowerCase());
+      return r ? hostedApp(r) : null;
+    },
+
+    upsert: async (userId, input): Promise<HostedAppRow> =>
+      this.tx(() => {
+        const t = now();
+        const slug = input.slug.trim().toLowerCase();
+        const existing = this.one('SELECT id FROM hosted_apps WHERE user_id = ? AND slug = ?', userId, slug);
+        if (existing) {
+          const id = String(existing.id);
+          this.run(
+            `UPDATE hosted_apps SET
+              title = ?, description = ?, visibility = ?, allow_workspace_members = ?,
+              allowed_emails_json = ?, secrets_enc = ?, enabled = ?, active_version_id = ?,
+              has_api = ?, releases_json = ?, storage_bytes = ?, updated_at = ?
+             WHERE id = ? AND user_id = ?`,
+            input.title,
+            input.description,
+            input.visibility,
+            input.allowWorkspaceMembers ? 1 : 0,
+            JSON.stringify(input.allowedEmails),
+            input.secretsEnc,
+            input.enabled ? 1 : 0,
+            input.activeVersionId,
+            input.hasApi ? 1 : 0,
+            JSON.stringify(input.releases),
+            input.storageBytes,
+            t,
+            id,
+            userId,
+          );
+          return hostedApp(this.one('SELECT * FROM hosted_apps WHERE id = ?', id)!);
+        }
+        const id = shortId('app');
+        this.run(
+          `INSERT INTO hosted_apps (
+            id, user_id, slug, title, description, visibility, allow_workspace_members,
+            allowed_emails_json, secrets_enc, enabled, active_version_id, has_api,
+            releases_json, storage_bytes, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id,
+          userId,
+          slug,
+          input.title,
+          input.description,
+          input.visibility,
+          input.allowWorkspaceMembers ? 1 : 0,
+          JSON.stringify(input.allowedEmails),
+          input.secretsEnc,
+          input.enabled ? 1 : 0,
+          input.activeVersionId,
+          input.hasApi ? 1 : 0,
+          JSON.stringify(input.releases),
+          input.storageBytes,
+          t,
+          t,
+        );
+        return hostedApp(this.one('SELECT * FROM hosted_apps WHERE id = ?', id)!);
+      }),
+
+    update: async (userId, id, patch): Promise<HostedAppRow | null> =>
+      this.tx(() => {
+        const curRow = this.one('SELECT * FROM hosted_apps WHERE user_id = ? AND id = ?', userId, id);
+        if (!curRow) return null;
+        const cur = hostedApp(curRow);
+        const t = now();
+        this.run(
+          `UPDATE hosted_apps SET
+            title = ?, description = ?, visibility = ?, allow_workspace_members = ?,
+            allowed_emails_json = ?, secrets_enc = ?, enabled = ?, active_version_id = ?,
+            has_api = ?, releases_json = ?, storage_bytes = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`,
+          patch.title ?? cur.title,
+          patch.description ?? cur.description,
+          patch.visibility ?? cur.visibility,
+          (patch.allowWorkspaceMembers ?? cur.allowWorkspaceMembers) ? 1 : 0,
+          JSON.stringify(patch.allowedEmails ?? cur.allowedEmails),
+          patch.secretsEnc ?? cur.secretsEnc,
+          (patch.enabled ?? cur.enabled) ? 1 : 0,
+          patch.activeVersionId !== undefined ? patch.activeVersionId : cur.activeVersionId,
+          (patch.hasApi ?? cur.hasApi) ? 1 : 0,
+          JSON.stringify(patch.releases ?? cur.releases),
+          patch.storageBytes ?? cur.storageBytes,
+          t,
+          id,
+          userId,
+        );
+        return hostedApp(this.one('SELECT * FROM hosted_apps WHERE id = ?', id)!);
+      }),
+
+    delete: async (userId: string, id: string): Promise<boolean> =>
+      this.run('DELETE FROM hosted_apps WHERE user_id = ? AND id = ?', userId, id) > 0,
   };
 
   async close(): Promise<void> {

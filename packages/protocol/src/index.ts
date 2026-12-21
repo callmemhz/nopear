@@ -478,10 +478,86 @@ export function applyApiProviderPatches(
   return [...byId.values()];
 }
 
+// ---------- NoPear Hosted Apps (<app>-<space>.nopear.dev) ----------
+export const APP_VISIBILITIES = ['owner', 'restricted', 'public'] as const;
+export type AppVisibility = (typeof APP_VISIBILITIES)[number];
+export const APP_LOG_LEVELS = ['info', 'warn', 'error'] as const;
+export type AppLogLevel = (typeof APP_LOG_LEVELS)[number];
+
+export interface HostedAppRelease {
+  versionId: string;
+  hasApi: boolean;
+  fileCount: number;
+  sizeBytes: number;
+  note?: string;
+  createdAt: string;
+}
+
+export interface HostedApp {
+  id: string;
+  slug: string;
+  spaceSlug: string;
+  title: string;
+  description: string;
+  url: string;
+  visibility: AppVisibility;
+  allowWorkspaceMembers: boolean;
+  allowedEmails: string[];
+  secretKeys: string[];
+  enabled: boolean;
+  activeVersionId: string | null;
+  hasApi: boolean;
+  releases: HostedAppRelease[];
+  storageBytes: number;
+  dbBytes: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HostedAppLogEntry {
+  id: string;
+  ts: string;
+  level: AppLogLevel;
+  method?: string;
+  path?: string;
+  status?: number;
+  durationMs?: number;
+  userEmail?: string | null;
+  message: string;
+}
+
+export interface HostedAppPatch {
+  title?: string;
+  description?: string;
+  visibility?: AppVisibility;
+  allowWorkspaceMembers?: boolean;
+  allowedEmails?: string[];
+  secrets?: Record<string, string | null>;
+  enabled?: boolean;
+  rollbackToVersion?: string;
+}
+
+export interface HostedAppDeployInput {
+  slug: string;
+  title?: string;
+  description?: string;
+  indexHtml?: string;
+  files?: Record<string, string>;
+  apiCode?: string;
+  bundleBase64?: string;
+  visibility?: AppVisibility;
+  allowWorkspaceMembers?: boolean;
+  allowedEmails?: string[];
+  secrets?: Record<string, string | null>;
+  note?: string;
+}
+
 export interface AccountSettings {
   e2e: boolean;
   autoCompact: AutoCompactSettings;
   crossMachineSpawn?: boolean;
+  /** Personal hosted-apps space slug (`https://<app>-<spaceSlug>.nopear.dev`). */
+  spaceSlug?: string;
   /** Account-level NoPear API providers & masked key hints (shared across all machines of this account). */
   apiProviders?: AccountApiProviderView[];
 }   // e2e / crossMachineSpawn 默认 false
@@ -512,23 +588,33 @@ export type ToolName =
   | 'project_list' | 'project_get' | 'project_create' | 'project_update'
   | 'card_list' | 'card_create' | 'card_update' | 'card_move'
   | 'memory_get' | 'memory_update' | 'machine_list'
-  | 'session_list' | 'session_history' | 'session_start' | 'session_send' | 'session_stop' | 'session_wait' | 'session_tag';
+  | 'session_list' | 'session_history' | 'session_start' | 'session_send' | 'session_stop' | 'session_wait' | 'session_tag'
+  | 'app_list' | 'app_deploy' | 'app_update' | 'app_logs' | 'app_delete';
 /** Tools that need SaaS to read/write worker session data; unavailable while E2E is on. */
 export const SESSION_CLASS_TOOLS: readonly ToolName[] = [
   'session_history', 'session_start', 'session_send', 'session_stop', 'session_wait', 'session_tag',
 ];
 export interface JsonObjectSchema {
-  type: 'object'; properties: Record<string, JsonSchema>; required?: readonly string[]; additionalProperties?: false; description?: string;
+  type: 'object'; properties: Record<string, JsonSchema>; required?: readonly string[]; additionalProperties?: false | JsonSchema; description?: string;
+}
+export interface JsonArraySchema {
+  type: 'array'; items: JsonSchema; description?: string;
 }
 export type JsonSchema =
   | JsonObjectSchema
+  | JsonArraySchema
   | { type: 'string' | 'number' | 'integer' | 'boolean'; enum?: readonly string[]; minimum?: number; maximum?: number; description?: string }
   | { type: readonly ['string', 'null']; description?: string };
 export interface ToolDef { name: ToolName; description: string; parameters: JsonObjectSchema }
 
 const str = (description?: string): JsonSchema => (description ? { type: 'string', description } : { type: 'string' });
+const bool = (description?: string): JsonSchema => (description ? { type: 'boolean', description } : { type: 'boolean' });
 const nullableStr = (description?: string): JsonSchema =>
   description ? { type: ['string', 'null'], description } : { type: ['string', 'null'] };
+const strArray = (description?: string): JsonSchema =>
+  ({ type: 'array', items: { type: 'string' }, ...(description ? { description } : {}) });
+const strRecord = (valueSchema: JsonSchema, description?: string): JsonSchema =>
+  ({ type: 'object', properties: {}, additionalProperties: valueSchema, ...(description ? { description } : {}) });
 const obj = (properties: Record<string, JsonSchema>, required: readonly string[] = []): JsonObjectSchema =>
   ({ type: 'object', properties, required, additionalProperties: false });
 const MEMORY_SCOPES: readonly MemoryScope[] = ['global', 'project'];
@@ -631,11 +717,79 @@ export const TOOL_CATALOG: readonly ToolDef[] = [
     description: '给会话打/清项目标签（代理 sessions.update；projectId 为 null 清除）；E2E 开启时不可用',
     parameters: obj({ workerId: str(), sessionId: str(), projectId: nullableStr() }, ['workerId', 'sessionId', 'projectId']),
   },
+  {
+    name: 'app_list',
+    description: '列出当前账号在 NoPear 云端托管的所有小程序（含访问地址 https://<app>-<space>.nopear.dev、Google 鉴权级别、版本与数据库占用）',
+    parameters: obj({}),
+  },
+  {
+    name: 'app_deploy',
+    description: '将小程序一键部署或更新到 NoPear 云端（自动拥有 https://<slug>-<space>.nopear.dev 独立子域名、内置 Google OAuth 鉴权网关、按需 /api/* 隔离沙箱及独立 SQLite 数据库 env.db / env.kv）。可传本地目录 publicDir（如 "./dist"）+ 可选后端入口 apiEntry（如 "./api/index.ts"，Worker 会自动编译打包上传），或直接传内联 indexHtml / files / apiCode（export default { async fetch(req, env) }）。前端可请求同源 /__nopear/me 获取当前登录者邮箱，后端从 env.user / env.db / env.kv / env.secrets 读取能力',
+    parameters: obj({
+      slug: str('应用短标识（小写字母/数字/连字符，如 "dinner-signup"）'),
+      title: str('展示名称'),
+      description: str('一句话简介'),
+      publicDir: str('调用方机器上的静态产物目录路径（相对当前会话 cwd 或绝对路径，如 "./dist"）'),
+      apiEntry: str('调用方机器上的 /api/* 后端入口文件路径（支持 .ts/.js，导出 default { async fetch(req, env) }）'),
+      indexHtml: str('免构建单页应用直接传入的 index.html 内容（与 publicDir 二选一）'),
+      files: strRecord({ type: 'string' }, '免构建多文件文本映射，如 {"index.html":"...","app.js":"..."}'),
+      apiCode: str('直接传入的 /api/* 后端 TS/ESM 代码（export default { async fetch(req, env) { ... } }）'),
+      bundleBase64: str('由 Worker 自动打包生成的 gzip 归档 base64（通常无需手动填写）'),
+      visibility: { type: 'string', enum: APP_VISIBILITIES, description: '访问权限：owner（仅自己，默认）/ restricted（指定成员或邮箱）/ public（公开访问）' },
+      allowWorkspaceMembers: bool('visibility 为 restricted 时，是否允许所有 NoPear 白名单成员访问'),
+      allowedEmails: strArray('visibility 为 restricted 时，额外允许访问的 Google 邮箱列表'),
+      secrets: strRecord({ type: ['string', 'null'] }, '注入后端 env.secrets 的加密环境变量（传 null 删除某项）'),
+      note: str('本次发版备注'),
+    }, ['slug']),
+  },
+  {
+    name: 'app_update',
+    description: '修改已部署小程序的访问权限（owner / restricted / public）、白名单邮箱、加密环境变量 secrets、启停状态，或秒级回滚到指定历史版本（不丢 SQLite 数据）',
+    parameters: obj({
+      slug: str('应用短标识'),
+      title: str(),
+      description: str(),
+      visibility: { type: 'string', enum: APP_VISIBILITIES },
+      allowWorkspaceMembers: bool(),
+      allowedEmails: strArray(),
+      secrets: strRecord({ type: ['string', 'null'] }),
+      enabled: bool('false 可临时停用访问'),
+      rollbackToVersion: str('要回滚到的历史 versionId'),
+    }, ['slug']),
+  },
+  {
+    name: 'app_logs',
+    description: '查看小程序 /api/* 沙箱最近的请求日志、console 输出与报错堆栈',
+    parameters: obj({
+      slug: str('应用短标识'),
+      limit: { type: 'integer', minimum: 1, maximum: 200 },
+      level: { type: 'string', enum: APP_LOG_LEVELS },
+    }, ['slug']),
+  },
+  {
+    name: 'app_delete',
+    description: '下线并删除已托管的小程序（默认同时清理静态版本与 data.sqlite）',
+    parameters: obj({
+      slug: str('应用短标识'),
+    }, ['slug']),
+  },
 ];
 
 function checkValue(key: string, schema: JsonSchema, v: unknown): string | null {
   if (Array.isArray(schema.type)) {
     return v === null || typeof v === 'string' ? null : `argument ${key} must be string or null`;
+  }
+  if (schema.type === 'array') {
+    if (!Array.isArray(v)) return `argument ${key} must be array`;
+    for (let i = 0; i < v.length; i++) {
+      const err = checkValue(`${key}[${i}]`, schema.items, v[i]);
+      if (err) return err;
+    }
+    return null;
+  }
+  if (schema.type === 'object') {
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) return `argument ${key} must be object`;
+    return checkObject(schema, v as Record<string, unknown>, `${key}.`);
   }
   const s = schema as Extract<JsonSchema, { type: 'string' | 'number' | 'integer' | 'boolean' }>;
   const ok =
@@ -649,16 +803,20 @@ function checkValue(key: string, schema: JsonSchema, v: unknown): string | null 
   }
   return null;
 }
-function checkObject(schema: JsonObjectSchema, args: Record<string, unknown>): string | null {
-  for (const k of schema.required ?? []) if (args[k] === undefined) return `missing required argument: ${k}`;
+function checkObject(schema: JsonObjectSchema, args: Record<string, unknown>, prefix = ''): string | null {
+  for (const k of schema.required ?? []) if (args[k] === undefined) return `missing required argument: ${prefix}${k}`;
   for (const [k, v] of Object.entries(args)) {
     const sub = Object.hasOwn(schema.properties, k) ? schema.properties[k] : undefined;
     if (!sub) {
-      if (schema.additionalProperties === false) return `unknown argument: ${k}`;
+      if (schema.additionalProperties === false) return `unknown argument: ${prefix}${k}`;
+      if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
+        const err = checkValue(`${prefix}${k}`, schema.additionalProperties, v);
+        if (err) return err;
+      }
       continue;
     }
     if (v === undefined) continue;
-    const err = checkValue(k, sub, v);
+    const err = checkValue(`${prefix}${k}`, sub, v);
     if (err) return err;
   }
   return null;
@@ -874,7 +1032,7 @@ export interface MachineUpdate {
 }
 /** `GET /update.sh`: update a one-line install in place (no install code; keeps worker/.env and all data). */
 export const UPDATE_EXIT_CODE = 75;
-export interface SaasConfig { googleEnabled: boolean; devLogin: boolean; publicUrl: string; previewEnabled?: boolean }
+export interface SaasConfig { googleEnabled: boolean; devLogin: boolean; publicUrl: string; previewEnabled?: boolean; appsEnabled?: boolean; appsDomain?: string | null }
 export interface PreviewSessionResult { id: string; url: string; origin: string; port: number }
 export interface ListeningPort { port: number; process?: string }
 export interface PreviewEntry { id: string; port: number; origin: string; lastAccessAt: string }
@@ -923,7 +1081,9 @@ export type SaasEvent =
   | { type: 'card.updated'; card: Card }          | { type: 'card.removed'; cardId: string }
   | { type: 'memory.updated'; memory: MemoryDoc }
   | { type: 'session.indexed'; workerId: string; full: boolean; sessions: SessionIndexEntry[]; removed: string[] }
-  | { type: 'settings.updated'; settings: AccountSettings };
+  | { type: 'settings.updated'; settings: AccountSettings }
+  | { type: 'app.updated'; app: HostedApp }
+  | { type: 'app.removed'; appId: string };
 export interface SaasErrorBody { error: { code: string; message: string } }
 
 // ---------- worker <-> SaaS tunnel frames (JSON text frames) ----------

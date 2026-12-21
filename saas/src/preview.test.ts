@@ -95,7 +95,10 @@ describe('preview subdomain end-to-end tunnel', async () => {
       setClaimTokenHash: async () => {},
     },
     clients: { list: async () => [] },
-    settings: { get: async () => ({ e2e: false, autoCompact: { enabled: true, thresholdTokens: 300_000, keepRecentTokens: 20_000 } }) },
+    settings: {
+      get: async () => ({ e2e: false, autoCompact: { enabled: true, thresholdTokens: 300_000, keepRecentTokens: 20_000 } }),
+      getApiProviders: async () => [],
+    },
     allowlist: { count: async () => 0, get: async () => null },
   } as unknown as SaasStore;
 

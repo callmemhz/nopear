@@ -304,12 +304,14 @@ function WorkspaceSection() {
   const conn = useEngine((s) => s.machineConn);
   const projects = useEngine((s) => s.projects);
   const cards = useEngine((s) => s.cards);
+  const apps = useEngine((s) => s.apps);
   const [quickOpen, setQuickOpen] = useState(false);
 
   const allMachines = Object.values(machines);
   const onlineCount = allMachines.filter((m) => m.online && conn[m.workerId] !== 'offline').length;
   const projectCount = Object.keys(projects).length;
   const cardCount = Object.keys(cards).length;
+  const appCount = Object.keys(apps).length;
 
   return (
     <View>
@@ -374,6 +376,12 @@ function WorkspaceSection() {
           icon="folder"
           label="项目"
           hint={projectCount > 0 ? `共 ${projectCount} 个项目` : '跨机器项目与路径配置'}
+        />
+        <WorkspaceTile
+          href={'/apps' as Href}
+          icon="globe"
+          label="应用"
+          hint={appCount > 0 ? `已托管 ${appCount} 个小程序` : '免运维托管小程序与鉴权'}
         />
         <WorkspaceTile href="/collab-memory" icon="book" label="记忆" hint="全局记忆与项目记忆" />
         <WorkspaceTile

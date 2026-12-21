@@ -2,10 +2,12 @@
 // The store does not cascade; every cascade (delete project, unbind machine) and every dispatch lives here.
 import {
   applyApiProviderPatches, CARD_MOVE_STATES, CARD_STATES, MEMORY_MAX_BYTES,
-  type AccountApiProviderPatch, type AccountSettings, type AutoCompactSettings, type Card, type CardPatch, type CardState, type MemoryDoc, type MemoryScope, type Project,
+  type AccountApiProviderPatch, type AccountSettings, type AppLogLevel, type AutoCompactSettings, type Card, type CardPatch, type CardState,
+  type HostedApp, type HostedAppDeployInput, type HostedAppLogEntry, type HostedAppPatch, type MemoryDoc, type MemoryScope, type Project,
   type RpcOp, type SaasEvent, type SaasToWorker, type SessionIndexEntry, type ToolErrorCode, type ToolOutcome,
   type WorkerToSaas,
 } from '@nopear/protocol';
+import type { HostedAppsManager } from './apps';
 import type { SaasStore, WorkerRow } from './store';
 import { executeTool } from './tools';
 
@@ -46,12 +48,19 @@ const inWorkerSet = (c: Card | null, workerId: string): boolean =>
 export class Collab {
   readonly store: SaasStore;
   readonly hub: CollabHub;
+  readonly apps?: HostedAppsManager;
   private events: CollabEvents;
 
-  constructor(opts: { store: SaasStore; hub: CollabHub; events: CollabEvents }) {
+  constructor(opts: { store: SaasStore; hub: CollabHub; events: CollabEvents; apps?: HostedAppsManager }) {
     this.store = opts.store;
     this.hub = opts.hub;
     this.events = opts.events;
+    this.apps = opts.apps;
+  }
+
+  private requireApps(): HostedAppsManager {
+    if (!this.apps) throw new CollabError('internal', 'Hosted apps service is not initialized on this server');
+    return this.apps;
   }
 
   // ---------- helpers ----------
@@ -255,6 +264,7 @@ export class Collab {
     s: {
       e2e?: boolean;
       crossMachineSpawn?: boolean;
+      spaceSlug?: string;
       autoCompact?: Partial<AutoCompactSettings>;
       apiProviders?: AccountApiProviderPatch[];
     },
@@ -265,6 +275,18 @@ export class Collab {
     if (s?.e2e !== undefined && typeof s.e2e !== 'boolean') throw new CollabError('bad_request', 'e2e must be a boolean');
     if (s?.crossMachineSpawn !== undefined && typeof s.crossMachineSpawn !== 'boolean') {
       throw new CollabError('bad_request', 'crossMachineSpawn must be a boolean');
+    }
+    let spaceSlugChanged = false;
+    if (s?.spaceSlug !== undefined) {
+      if (typeof s.spaceSlug !== 'string') throw new CollabError('bad_request', 'spaceSlug must be a string');
+      try {
+        const res = await this.store.apps.setSpaceSlug(userId, s.spaceSlug);
+        if (res === 'conflict') throw new CollabError('bad_request', `空间标识 "${s.spaceSlug}" 已被占用，请换一个名称`);
+        spaceSlugChanged = res !== cur.spaceSlug;
+      } catch (err) {
+        if (err instanceof CollabError) throw err;
+        throw new CollabError('bad_request', err instanceof Error ? err.message : String(err));
+      }
     }
     const ac = s?.autoCompact;
     if (ac !== undefined) {
@@ -293,8 +315,55 @@ export class Collab {
     };
     const saved = await this.store.settings.put(userId, next);
     this.events.emit(userId, { type: 'settings.updated', settings: saved });
+    if (spaceSlugChanged && this.apps) {
+      const { apps } = await this.apps.listApps(userId);
+      for (const app of apps) this.events.emit(userId, { type: 'app.updated', app });
+    }
     for (const w of await this.store.workers.listByUser(userId)) await this.hub.pushAuthz(w.workerId);
     return saved;
+  }
+
+  // ---------- hosted apps (<app>-<space>.nopear.dev) ----------
+  async listHostedApps(userId: string): Promise<{ spaceSlug: string; apps: HostedApp[] }> {
+    return this.requireApps().listApps(userId);
+  }
+
+  async deployHostedApp(userId: string, input: HostedAppDeployInput): Promise<HostedApp> {
+    const app = await this.requireApps().deployApp(userId, input);
+    this.events.emit(userId, { type: 'app.updated', app });
+    return app;
+  }
+
+  async updateHostedApp(userId: string, idOrSlug: string, patch: HostedAppPatch): Promise<HostedApp> {
+    const app = await this.requireApps().updateApp(userId, idOrSlug, patch);
+    this.events.emit(userId, { type: 'app.updated', app });
+    return app;
+  }
+
+  async deleteHostedApp(userId: string, idOrSlug: string): Promise<{ deleted: true; id: string; slug: string }> {
+    const out = await this.requireApps().deleteApp(userId, idOrSlug);
+    this.events.emit(userId, { type: 'app.removed', appId: out.id });
+    return out;
+  }
+
+  async readHostedAppLogs(
+    userId: string,
+    idOrSlug: string,
+    opts?: { limit?: number; level?: AppLogLevel },
+  ): Promise<{ slug: string; logs: HostedAppLogEntry[] }> {
+    return this.requireApps().readLogs(userId, idOrSlug, opts);
+  }
+
+  async mintHostedAppOpenUrl(userId: string, idOrSlug: string, userEmail: string, next?: string): Promise<string> {
+    const mgr = this.requireApps();
+    const { row, spaceSlug } = await mgr.getAppByIdOrSlug(userId, idOrSlug);
+    return mgr.mintVisitorLaunchUrl({
+      appId: row.id,
+      spaceSlug,
+      appSlug: row.slug,
+      email: userEmail,
+      next,
+    });
   }
 
   // ---------- sessions index / machines ----------

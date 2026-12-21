@@ -16,6 +16,7 @@ import { ProjectPage } from './routes/project';
 import { GlobalMemoryPage } from './routes/global-memory';
 import { SettingsPage } from './routes/settings';
 import { AdminPage } from './routes/admin';
+import { AppsPage } from './routes/apps';
 import { DotCompanionPage } from './routes/dot-companion';
 
 const rootRoute = createRootRoute({ component: RootLayout });
@@ -67,13 +68,14 @@ const boardRoute = createRoute({ getParentRoute: () => appRoute, path: '/board',
 const globalMemoryRoute = createRoute({ getParentRoute: () => appRoute, path: '/memory', component: GlobalMemoryPage });
 const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: '/settings', component: SettingsPage });
 const adminRoute = createRoute({ getParentRoute: () => appRoute, path: '/admin', component: AdminPage });
+const appsRoute = createRoute({ getParentRoute: () => appRoute, path: '/apps', component: AppsPage });
 
 const routeTree = rootRoute.addChildren([
   loginRoute,
   authCallbackRoute,
   dotCompanionRoute,
   appRoute.addChildren([
-    homeRoute, newSessionRoute, sessionRoute, machinesRoute, claimRoute, memoryRoute, globalMemoryRoute, projectsRoute, projectRoute, boardRoute, settingsRoute, adminRoute,
+    homeRoute, newSessionRoute, sessionRoute, machinesRoute, claimRoute, memoryRoute, globalMemoryRoute, projectsRoute, projectRoute, boardRoute, appsRoute, settingsRoute, adminRoute,
   ]),
 ]);
 

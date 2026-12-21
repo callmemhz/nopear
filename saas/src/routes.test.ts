@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import WebSocket from 'ws';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { generateClientKey, generateSigningKey, randomId, sha256Hex, signingPublicKey, verifyAuthz } from '@nopear/core/crypto';
-import { PLAINTEXT_DISABLED_MESSAGE, type Machine, type SaasToWorker } from '@nopear/protocol';
+import { PLAINTEXT_DISABLED_MESSAGE, TOOL_CATALOG, type Machine, type SaasToWorker } from '@nopear/protocol';
 import { openStore } from './store';
 import { buildServer, hubOf } from './server';
 import { WorkerHub } from './hub';
@@ -116,7 +116,14 @@ async function readSse(res: Response, until: (text: string) => boolean): Promise
 
 test('config + dev login + me + logout', async () => {
   const cfg = await json('/api/config');
-  assert.deepEqual(cfg.body, { googleEnabled: false, devLogin: true, publicUrl: 'http://localhost', previewEnabled: false });
+  assert.deepEqual(cfg.body, {
+    googleEnabled: false,
+    devLogin: true,
+    publicUrl: 'http://localhost',
+    previewEnabled: false,
+    appsEnabled: true,
+    appsDomain: null,
+  });
   const { token, user } = await login('me@x.com');
   const me = await json('/api/me', { token });
   assert.equal(me.status, 200);
@@ -858,7 +865,7 @@ test('API tokens: created once, listed without secret, only valid for /mcp, dele
   assert.equal(((await init.json()) as { result: { serverInfo: { name: string } } }).result.serverInfo.name, 'nopear');
   const tl = await mcp(apiToken, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
   assert.equal(tl.status, 200);
-  assert.equal(((await tl.json()) as { result: { tools: unknown[] } }).result.tools.length, 15);
+  assert.equal(((await tl.json()) as { result: { tools: unknown[] } }).result.tools.length, TOOL_CATALOG.length);
   const call = await mcp(apiToken, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'card_create', arguments: { title: 'from mcp' } } });
   const callBody = (await call.json()) as { result: { content: Array<{ text: string }> } };
   assert.equal(JSON.parse(callBody.result.content[0]!.text).card.title, 'from mcp');

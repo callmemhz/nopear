@@ -1,7 +1,7 @@
 // SaaS control-plane client (plaintext; SaaS is the counterparty) + raw data-plane POST.
 import { SSE_STALL_MS } from '@nopear/protocol';
 import type {
-  AccessRequest, AccountApiProviderPatch, AccountSettings, AdminMachine, AdminOverview, AdminUser, AllowlistEntry, AllowlistRole, ApiTokenInfo, AutoCompactSettings, BrowserStatus, Card, CardPatch, CardState, Client, InstallCodeResult, Machine, MemoryDoc, MemoryScope,
+  AccessRequest, AccountApiProviderPatch, AccountSettings, AdminMachine, AdminOverview, AdminUser, AllowlistEntry, AllowlistRole, ApiTokenInfo, AppLogLevel, AutoCompactSettings, BrowserStatus, Card, CardPatch, CardState, Client, HostedApp, HostedAppDeployInput, HostedAppLogEntry, HostedAppPatch, InstallCodeResult, Machine, MemoryDoc, MemoryScope,
   MeResult, PreviewListResult, PreviewSessionResult, Project, SaasConfig, SaasEvent, SessionIndexEntry, User,
 } from '@nopear/protocol';
 import type { Platform } from './platform';
@@ -125,10 +125,23 @@ export class SaasClient {
   patchSettings(patch: {
     e2e?: boolean;
     crossMachineSpawn?: boolean;
+    spaceSlug?: string;
     autoCompact?: Partial<AutoCompactSettings>;
     apiProviders?: AccountApiProviderPatch[];
   }): Promise<{ settings: AccountSettings }> {
     return this.json('PATCH', '/api/settings', patch);
+  }
+  apps(): Promise<{ spaceSlug: string; apps: HostedApp[] }> { return this.json('GET', '/api/apps'); }
+  deployApp(input: HostedAppDeployInput): Promise<{ app: HostedApp }> { return this.json('POST', '/api/apps', input); }
+  updateApp(id: string, patch: HostedAppPatch): Promise<{ app: HostedApp }> {
+    return this.json('PATCH', `/api/apps/${encodeURIComponent(id)}`, patch);
+  }
+  async deleteApp(id: string): Promise<void> { await this.json('DELETE', `/api/apps/${encodeURIComponent(id)}`); }
+  appLogs(id: string, opts: { limit?: number; level?: AppLogLevel } = {}): Promise<{ slug: string; logs: HostedAppLogEntry[] }> {
+    return this.json('GET', `/api/apps/${encodeURIComponent(id)}/logs${query(opts)}`);
+  }
+  openApp(id: string, next = '/'): Promise<{ url: string }> {
+    return this.json('POST', `/api/apps/${encodeURIComponent(id)}/open`, { next });
   }
   projects(): Promise<{ projects: Project[] }> { return this.json('GET', '/api/projects'); }
   project(id: string): Promise<{ project: Project }> { return this.json('GET', `/api/projects/${encodeURIComponent(id)}`); }

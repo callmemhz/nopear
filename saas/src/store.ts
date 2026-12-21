@@ -1,11 +1,34 @@
 // SaasStore — abstract storage interface (Postgres can implement the same later).
-import type { AccessRequest, AccessRequestStatus, AccountApiProviderSecret, AccountApiProviderView, AccountSettings, AllowlistRole, Card, CardState, MemoryDoc, MemoryScope, Project, SessionIndexEntry } from '@nopear/protocol';
+import type {
+  AccessRequest, AccessRequestStatus, AccountApiProviderSecret, AccountApiProviderView, AccountSettings,
+  AllowlistRole, AppVisibility, Card, CardState, HostedAppRelease, MemoryDoc, MemoryScope, Project, SessionIndexEntry,
+} from '@nopear/protocol';
 
 export interface UserRow {
   id: string; email: string; googleSub: string | null; createdAt: string;
   /** Set while an admin has disabled the account (see AdminUser.disabled). */
   disabledAt: string | null;
   lastSeenAt: string | null;
+  /** Personal hosted-apps space slug (`[a-z0-9]{2,20}`, no hyphens). */
+  spaceSlug?: string | null;
+}
+export interface HostedAppRow {
+  id: string;
+  userId: string;
+  slug: string;
+  title: string;
+  description: string;
+  visibility: AppVisibility;
+  allowWorkspaceMembers: boolean;
+  allowedEmails: string[];
+  secretsEnc: string;
+  enabled: boolean;
+  activeVersionId: string | null;
+  hasApi: boolean;
+  releases: HostedAppRelease[];
+  storageBytes: number;
+  createdAt: string;
+  updatedAt: string;
 }
 export interface ClientRow { userId: string; clientPub: string; label: string; sig: string; createdAt: string }
 export interface WorkerRow {
@@ -158,6 +181,24 @@ export interface SaasStore {
     put(userId: string, s: AccountSettings): Promise<AccountSettings>;
     getApiProviders(userId: string): Promise<AccountApiProviderSecret[]>;
     putApiProviders(userId: string, list: AccountApiProviderSecret[]): Promise<AccountApiProviderView[]>;
+  };
+  apps: {
+    ensureSpaceSlug(userId: string): Promise<string>;
+    setSpaceSlug(userId: string, slug: string): Promise<string | 'conflict'>;
+    findUserBySpaceSlug(spaceSlug: string): Promise<UserRow | null>;
+    listByUser(userId: string): Promise<HostedAppRow[]>;
+    getById(userId: string, id: string): Promise<HostedAppRow | null>;
+    getBySlug(userId: string, slug: string): Promise<HostedAppRow | null>;
+    upsert(
+      userId: string,
+      input: Omit<HostedAppRow, 'id' | 'userId' | 'createdAt' | 'updatedAt'>,
+    ): Promise<HostedAppRow>;
+    update(
+      userId: string,
+      id: string,
+      patch: Partial<Omit<HostedAppRow, 'id' | 'userId' | 'slug' | 'createdAt' | 'updatedAt'>>,
+    ): Promise<HostedAppRow | null>;
+    delete(userId: string, id: string): Promise<boolean>;
   };
   close(): Promise<void>;
 }
