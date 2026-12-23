@@ -27,7 +27,7 @@ export function QueueList({ workerId, sessionId, confirm = (m) => window.confirm
   };
   const run: Record<QueueAction, (q: QueueItem) => void> = { steer, edit, cancel };
   return (
-    <ul aria-label="排队消息" className="mx-auto mb-2 flex max-w-[720px] flex-col gap-1.5">
+    <ul aria-label="排队消息" className="chat-column mb-2 flex flex-col gap-1.5">
       {queue.map((q) => (
         <li key={q.id} data-testid="queue-card"
           className="flex items-center gap-2 rounded-xl border border-line bg-elev px-3 py-1.5 text-[13px] shadow-[0_1px_4px_rgba(31,30,29,0.04)]">

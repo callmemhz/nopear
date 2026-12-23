@@ -37,7 +37,7 @@ export function MessageList({ workerId, sessionId, timeline, actions, bottomInse
   return (
     <div ref={box} onScroll={onScroll} className="h-full overflow-y-auto">
       <div
-        className="mx-auto max-w-[720px] px-3.5 pb-4 pt-3 md:px-6 md:pb-6 md:pt-4"
+        className="chat-column px-3.5 pb-4 pt-3 md:px-6 md:pb-6 md:pt-4"
         style={bottomInset !== undefined ? { paddingBottom: `${bottomInset}px` } : undefined}
       >
         {timeline.hasMore && timeline.messages.length > 0 && (

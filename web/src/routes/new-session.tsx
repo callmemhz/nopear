@@ -331,7 +331,7 @@ function PendingCreateBubble({
   const collapsed = long && !expanded;
 
   return (
-    <div className="mx-auto flex w-full max-w-[720px] flex-col items-end gap-1 px-3.5 pt-4 md:px-6">
+    <div className="chat-column flex flex-col items-end gap-1 px-3.5 pt-4 md:px-6">
       <div
         data-testid="pending-new-session-bubble"
         className={`max-w-[85%] rounded-2xl bg-bubble px-4 py-2.5 text-[15px] leading-7 ${
@@ -819,7 +819,7 @@ export function NewSessionView({
             data-testid="attach-drop"
             data-dragging={attach.dragging}
             {...attach.dropProps}
-            className={`mx-auto max-w-[720px] rounded-2xl border border-line bg-elev shadow-[0_2px_12px_rgba(31,30,29,0.05)] transition-colors focus-within:border-line-strong ${
+            className={`chat-column rounded-2xl border border-line bg-elev shadow-[0_2px_12px_rgba(31,30,29,0.05)] transition-colors focus-within:border-line-strong ${
               attach.dragging ? 'ring-2 ring-accent/40' : ''
             }`}
           >

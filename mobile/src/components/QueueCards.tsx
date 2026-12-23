@@ -5,7 +5,7 @@ import { editNeedsConfirm, queueActions, queueBadge, queueErrorText, queuePrevie
 import { sessionKey, type QueueItem } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { actionMenu } from '../QuickAdd';
-import { COLUMN_MAX, usePalette } from '../theme';
+import { useChatColumnMax, usePalette } from '../theme';
 
 const EMPTY: QueueItem[] = [];
 const fail = (e: unknown) => Alert.alert('操作失败', queueErrorText(e));
@@ -18,6 +18,7 @@ export function QueueCards({ workerId, sessionId, draft, onEdit }: {
   onEdit: (text: string) => void;
 }) {
   const c = usePalette();
+  const columnMax = useChatColumnMax();
   const queue = useEngine((s) => s.timelines[sessionKey(workerId, sessionId)]?.queue ?? EMPTY);
   if (queue.length === 0) return null;
 
@@ -44,7 +45,7 @@ export function QueueCards({ workerId, sessionId, draft, onEdit }: {
     <View style={{ paddingHorizontal: 10, gap: 6, paddingTop: 4 }}>
       {queue.map((q) => (
         <Pressable key={q.id} onPress={() => open(q)} accessibilityRole="button" accessibilityLabel={`排队消息：${queuePreview(q, 40)}`}
-          style={({ pressed }) => ({ width: '100%', maxWidth: COLUMN_MAX, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 8,
+          style={({ pressed }) => ({ width: '100%', maxWidth: columnMax, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 8,
             backgroundColor: pressed ? c.hover : c.card, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, borderColor: c.lineStrong,
             paddingHorizontal: 10, paddingVertical: 7 })}>
           <View style={{ backgroundColor: q.delivery === 'steer' ? c.accentSoft : c.elevated, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 1 }}>

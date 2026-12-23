@@ -26,7 +26,7 @@ export function AskCard({ workerId, prompt }: { workerId: string; prompt: Prompt
   };
 
   return (
-    <div className="mx-auto my-3 max-w-[720px] rounded-2xl border border-amber-300 bg-amber-50/60 p-4 dark:border-amber-800/70 dark:bg-amber-950/20">
+    <div className="chat-column my-3 rounded-2xl border border-amber-300 bg-amber-50/60 p-4 dark:border-amber-800/70 dark:bg-amber-950/20">
       <div className="mb-3 text-xs font-medium text-amber-700 dark:text-amber-400">❓ 需要你的回答</div>
       <div className="space-y-4">
         {prompt.questions.map((q) => (

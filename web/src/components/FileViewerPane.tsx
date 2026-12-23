@@ -426,7 +426,7 @@ export function FileViewerPane({
                 />
               </div>
             ) : resolvedKind === 'markdown' && !rawMode && data.text !== null ? (
-              <div className="mx-auto max-w-3xl">
+              <div className="chat-column">
                 <Markdown text={data.text} />
               </div>
             ) : data.text !== null ? (

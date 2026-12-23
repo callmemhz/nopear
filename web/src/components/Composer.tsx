@@ -189,7 +189,7 @@ export function Composer({ workerId, sessionId, running, disabled, dimmed, texta
     <div className="px-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-1 md:px-4 md:pb-4">
       <QueueList workerId={workerId} sessionId={sessionId} />
       <div data-testid="attach-drop" data-dragging={attach.dragging} {...attach.dropProps}
-        className={`mx-auto max-w-[720px] rounded-2xl border transition-colors focus-within:border-line-strong ${
+        className={`chat-column rounded-2xl border transition-colors focus-within:border-line-strong ${
           dimmed
             ? 'border-line/50 bg-transparent shadow-none'
             : 'border-line bg-elev shadow-[0_2px_12px_rgba(31,30,29,0.05)]'

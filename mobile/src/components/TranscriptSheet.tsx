@@ -4,12 +4,11 @@ import { ActivityIndicator, FlatList, Text, View } from 'react-native';
 import { TASK_STATE_LABEL, buildTurns, selectMessages, transcriptTimeline, type Turn } from '@nopear/core';
 import { isActiveTask, type Message, type TaskState, type TaskTranscriptRef } from '@nopear/protocol';
 import { engine } from '../engine';
-import { COLUMN_MAX, Sheet, usePalette } from '../theme';
+import { Sheet, useChatColumnMax, usePalette } from '../theme';
 import { AssistantTurn } from './AssistantTurn';
 import { MessageItem } from './MessageItem';
 
 export const TRANSCRIPT_POLL_MS = 3000;
-const column = { width: '100%', maxWidth: COLUMN_MAX, alignSelf: 'center', paddingHorizontal: 16 } as const;
 const NO_ACTIONS = {};
 
 type Load = { status: 'loading' } | { status: 'error'; error: string } | { status: 'ready'; messages: Message[]; hasMore: boolean; state?: TaskState };
@@ -18,6 +17,11 @@ export function TranscriptSheet(props: {
   visible: boolean; workerId: string; sessionId: string; transcript: TaskTranscriptRef | null; title: string; onClose: () => void;
 }) {
   const c = usePalette();
+  const columnMax = useChatColumnMax();
+  const column = useMemo(
+    () => ({ width: '100%' as const, maxWidth: columnMax, alignSelf: 'center' as const, paddingHorizontal: 16 }),
+    [columnMax],
+  );
   const [load, setLoad] = useState<Load>({ status: 'loading' });
   const { workerId, sessionId } = props;
   const runId = props.transcript?.runId;

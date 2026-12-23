@@ -65,4 +65,7 @@ export {
   isValidSpaceSlug, sortHostedApps, parseAllowedEmailsInput, formatAllowedEmailsInput,
   deriveAppsBaseDomain, formatSpaceDomainPattern,
 } from './apps';
+export {
+  CHAT_COLUMN_MIN_PX, CHAT_COLUMN_RATIO, CHAT_COLUMN_MAX_PX, computeChatColumnMaxWidth,
+} from './layout';
 export { createNoPearEngine, type EngineNotice, type EngineState, type NoPearEngine, type MachineConn } from './engine';

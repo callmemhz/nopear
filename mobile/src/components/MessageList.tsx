@@ -4,15 +4,18 @@ import { ActivityIndicator, FlatList, Text, View } from 'react-native';
 import { buildTurns, selectMessages, type TimelineState, type Turn } from '@nopear/core';
 import { MessageItem, type MessageActions } from './MessageItem';
 import { AssistantTurn } from './AssistantTurn';
-import { COLUMN_MAX, usePalette } from '../theme';
-
-const column = { width: '100%', maxWidth: COLUMN_MAX, alignSelf: 'center', paddingHorizontal: 16 } as const;
+import { useChatColumnMax, usePalette } from '../theme';
 
 export function MessageList(props: {
   timeline: TimelineState | undefined; workerId: string; sessionId?: string; actions: MessageActions;
   loadingEarlier: boolean; onLoadEarlier: () => void; running: boolean;
 }) {
   const c = usePalette();
+  const columnMax = useChatColumnMax();
+  const column = useMemo(
+    () => ({ width: '100%' as const, maxWidth: columnMax, alignSelf: 'center' as const, paddingHorizontal: 16 }),
+    [columnMax],
+  );
   const turns = useMemo<Turn[]>(() => (props.timeline ? buildTurns(selectMessages(props.timeline)).reverse() : []), [props.timeline]);
   const hasMore = props.timeline?.hasMore ?? false;
   return (

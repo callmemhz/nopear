@@ -116,6 +116,11 @@ body.workbench-dragging [data-persistent-browser] { pointer-events: none !import
 @utility input { @apply w-full rounded-lg border border-line bg-elev px-2.5 py-1.5 text-base md:text-sm text-ink outline-none placeholder:text-faint focus:border-line-strong focus:ring-2 focus:ring-accent-soft; }
 @utility chip { @apply inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium bg-active text-subtle; }
 @utility card { @apply rounded-xl border border-line bg-elev; }
+@utility chat-column {
+  margin-inline: auto;
+  width: 100%;
+  max-width: clamp(760px, 88%, 1440px);
+}
 
 /*
  * Editorial Chat & Document Markdown Typography (`.prose-chat`)

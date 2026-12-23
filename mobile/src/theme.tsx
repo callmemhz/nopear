@@ -1,10 +1,11 @@
 // Warm design tokens (same values as web/src/styles.css) + a handful of primitives used across screens.
 import { type ReactNode } from 'react';
 import {
-  ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useColorScheme,
+  ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useColorScheme, useWindowDimensions,
   type StyleProp, type TextInputProps, type TextStyle, type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CHAT_COLUMN_MIN_PX, computeChatColumnMaxWidth } from '@nopear/core';
 
 export interface Palette {
   /** main background (chat, top bar) */ bg: string;
@@ -41,8 +42,13 @@ export function usePalette(): Palette {
 export const space = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24 } as const;
 export const radius = { sm: 8, md: 12, lg: 16, xl: 22, pill: 999 } as const;
 export const font = { body: 16, small: 14, caption: 12, title: 17 } as const;
-/** Readable column width for chat / content on wide screens (iPad). */
-export const COLUMN_MAX = 760;
+/** Readable baseline column width; use `useChatColumnMax()` for adaptive wide-screen (iPad / foldable) scaling. */
+export const COLUMN_MAX = CHAT_COLUMN_MIN_PX;
+
+export function useChatColumnMax(): number {
+  const { width } = useWindowDimensions();
+  return computeChatColumnMaxWidth(width);
+}
 
 export const mono = { fontFamily: 'Menlo' } as const;
 

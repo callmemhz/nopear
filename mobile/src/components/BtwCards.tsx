@@ -2,14 +2,15 @@
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import type { BtwAnswer } from '@nopear/protocol';
 import { engine } from '../engine';
-import { COLUMN_MAX, usePalette } from '../theme';
+import { useChatColumnMax, usePalette } from '../theme';
 import { Markdown } from './Markdown';
 
 export function BtwCards({ workerId, sessionId, items }: { workerId: string; sessionId: string; items: BtwAnswer[] }) {
   const c = usePalette();
+  const columnMax = useChatColumnMax();
   if (items.length === 0) return null;
   return (
-    <View style={{ width: '100%', maxWidth: COLUMN_MAX, alignSelf: 'center', paddingHorizontal: 12, gap: 8, paddingTop: 6 }}>
+    <View style={{ width: '100%', maxWidth: columnMax, alignSelf: 'center', paddingHorizontal: 12, gap: 8, paddingTop: 6 }}>
       {items.map((b) => (
         <View key={b.id} style={{ backgroundColor: c.card, borderRadius: 14, borderWidth: 1, borderStyle: 'dashed', borderColor: c.lineStrong, overflow: 'hidden' }}>
           <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 6 }}>

@@ -7,7 +7,7 @@ import { Spinner } from './Icons';
 export function BtwPanel({ workerId, sessionId, items }: { workerId: string; sessionId: string; items: BtwAnswer[] }) {
   if (items.length === 0) return null;
   return (
-    <div className="mx-auto w-full max-w-[720px] space-y-2 px-4 pb-1" aria-label="顺便问">
+    <div className="chat-column space-y-2 px-4 pb-1" aria-label="顺便问">
       {items.map((b) => (
         <section key={b.id} data-btw={b.id} className="card overflow-hidden border-dashed text-[14px]">
           <header className="flex items-start gap-2 border-b border-line px-3.5 py-2">

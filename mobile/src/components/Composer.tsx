@@ -19,7 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { parseBtw, type Attachment } from '@nopear/protocol';
 import { mergeTranscribedText } from '@nopear/core';
 import { exceedsTotal, pickImageAttachments } from '../compress';
-import { COLUMN_MAX, Dot, usePalette } from '../theme';
+import { Dot, useChatColumnMax, usePalette } from '../theme';
 import { Icon, type IconName } from './Icon';
 import {
   VoiceInputButton,
@@ -237,6 +237,7 @@ export function Composer(props: {
   };
 
   const stop = props.running && !canSend && !isVoiceTranscribing;
+  const columnMax = useChatColumnMax();
   return (
     <View
       style={{
@@ -249,7 +250,7 @@ export function Composer(props: {
       <View
         style={{
           width: '100%',
-          maxWidth: COLUMN_MAX,
+          maxWidth: columnMax,
           alignSelf: 'center',
           backgroundColor: c.card,
           borderRadius: 22,
