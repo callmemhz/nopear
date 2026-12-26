@@ -91,37 +91,12 @@ export function DesktopWorkbench() {
   const leaves = useMemo(() => collectLeaves(root), [root]);
   const paneCount = leaves.length;
 
-  // Keep SSE watches open for ALL sessions across all tabs in ALL Workspace Groups so background Group badges stay live!
-  const allRefsKey = useMemo(() => {
-    const seen = new Set<string>();
-    const list: string[] = [];
-    for (const g of groups) {
-      for (const l of collectLeaves(g.root)) {
-        for (const t of l.tabs) {
-          if (t.session) {
-            const k = refKey(t.session);
-            if (!seen.has(k)) {
-              seen.add(k);
-              list.push(k);
-            }
-          }
-        }
-      }
-    }
-    return list.sort().join('|');
-  }, [groups]);
-
-  useEffect(() => {
-    const keys = allRefsKey ? allRefsKey.split('|') : [];
-    const pairs = keys.map((k) => {
-      const idx = k.indexOf('/');
-      return { workerId: k.slice(0, idx), sessionId: k.slice(idx + 1) };
-    });
-    for (const p of pairs) engine.openSession(p.workerId, p.sessionId);
-    return () => {
-      for (const p of pairs) engine.closeSession(p.workerId, p.sessionId);
-    };
-  }, [allRefsKey]);
+  // NOTE: Do NOT call `engine.openSession` for unmounted background tabs across all Groups!
+  // `machine.watch` (1 stream per online machine) already pushes live `session.updated` events
+  // (`status`, `taskCount`, `promptCount`, `title`, unread notices) for every background tab & Group badge,
+  // while visible active tabs open/close their own `session.watch` inside `<SessionView>`.
+  // Opening `session.watch` for 250+ accumulated background tabs exhausts HTTP/2 `MAX_CONCURRENT_STREAMS` (256)
+  // and starves newly opened sessions in "同步中…".
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

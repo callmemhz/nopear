@@ -301,7 +301,6 @@ export async function sendToActiveOrNewDot(opts: {
 
   if (targetDot) {
     selectActiveDot({ workerId: targetDot.workerId, sessionId: targetDot.id });
-    engine.openSession(targetDot.workerId, targetDot.id);
     const enriched = attachDotLiveRadar(opts.text, {
       dotSessionId: targetDot.id,
       dotWorkerId: targetDot.workerId,
