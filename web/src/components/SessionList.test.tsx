@@ -96,4 +96,39 @@ describe('SessionList compact vs detailed views & slim status bar', () => {
     expect(detail.textContent).toContain('Proj One');
     expect(detail.textContent).toContain('Mac Studio');
   });
+
+  it('group sort mode aggregates open tabs by desktop Workbench Groups and puts closed sessions in 未打开', async () => {
+    const prevDesktop = window.nopearDesktop;
+    window.nopearDesktop = { isDesktop: true, platform: 'darwin' } as unknown as typeof window.nopearDesktop;
+    const { createLeaf, useWorkbench } = await import('../workbench/splitTree');
+    const techLeaf = createLeaf({ session: { workerId: 'w1', sessionId: 'a' } });
+    const opsLeaf = createLeaf();
+    useWorkbench.setState({
+      groups: [
+        { id: 'g_tech', name: '技术', root: techLeaf, focusedPaneId: techLeaf.id, lastChatPaneId: techLeaf.id, zoomedPaneId: null },
+        { id: 'g_ops', name: '运营', root: opsLeaf, focusedPaneId: opsLeaf.id, lastChatPaneId: opsLeaf.id, zoomedPaneId: null },
+      ],
+      activeGroupId: 'g_tech',
+      root: techLeaf,
+      focusedPaneId: techLeaf.id,
+      lastChatPaneId: techLeaf.id,
+      zoomedPaneId: null,
+    });
+
+    try {
+      await mount('detailed', 'group');
+      const wbSections = Array.from(el.querySelectorAll('[data-testid="workbench-session-group"]'));
+      expect(wbSections).toHaveLength(2);
+      expect(wbSections[0]!.textContent).toContain('技术');
+      expect(wbSections[0]!.textContent).toContain('Tagged');
+      expect(wbSections[1]!.textContent).toContain('运营');
+
+      const unopened = el.querySelector('[data-testid="workbench-unopened-group"]')!;
+      expect(unopened).not.toBeNull();
+      expect(unopened.textContent).toContain('未打开');
+      expect(unopened.textContent).toContain('Untagged');
+    } finally {
+      window.nopearDesktop = prevDesktop;
+    }
+  });
 });

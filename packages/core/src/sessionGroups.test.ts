@@ -350,3 +350,47 @@ describe('pickInheritedSessionDefaults', () => {
     });
   });
 });
+
+import { groupSessionsByWorkbenchGroups } from './sessionGroups';
+import { sessionKey } from '@nopear/protocol';
+
+describe('groupSessionsByWorkbenchGroups', () => {
+  it('groups open sessions by Workbench Group tab order, nests child linked sessions, and puts closed sessions in unopened/pinned', () => {
+    const sTech1 = sess('s_tech_1', 10);
+    const sTech2 = sess('s_tech_2', 30);
+    const sTechChild = sess('s_tech_child', 35, { parentSessionId: 's_tech_1', parentWorkerId: sTech1.workerId });
+    const sOps1 = sess('s_ops_1', 20, { pinned: true });
+    const sPinnedClosed = sess('s_pin_closed', 40, { pinned: true });
+    const sClosed1 = sess('s_closed_1', 15);
+    const sClosed2 = sess('s_closed_2', 25);
+
+    const wbGroups = [
+      { id: 'grp_tech', name: '技术', sessionKeys: [sessionKey(sTech1.workerId, sTech1.id), sessionKey(sTech2.workerId, sTech2.id)] },
+      { id: 'grp_ops', name: '运营', sessionKeys: [sessionKey(sOps1.workerId, sOps1.id)] },
+      { id: 'grp_empty', name: '游戏', sessionKeys: [] },
+    ];
+
+    const res = groupSessionsByWorkbenchGroups(
+      [sTech1, sTech2, sTechChild, sOps1, sPinnedClosed, sClosed1, sClosed2],
+      wbGroups,
+      { filter: 'all', project: '', query: '' },
+    );
+
+    expect(res.groups.map((g) => [g.name, g.sessions.map((s) => s.id)])).toEqual([
+      ['技术', ['s_tech_1', 's_tech_2', 's_tech_child']],
+      ['运营', ['s_ops_1']],
+      ['游戏', []],
+    ]);
+    expect(res.pinned.map((s) => s.id)).toEqual(['s_pin_closed']);
+    expect(res.unopened.map((s) => s.id)).toEqual(['s_closed_2', 's_closed_1']);
+
+    // When searching, empty Groups are omitted
+    const filtered = groupSessionsByWorkbenchGroups(
+      [sTech1, sTech2, sOps1, sClosed1],
+      wbGroups,
+      { filter: 'all', project: '', query: 's_ops_1' },
+    );
+    expect(filtered.groups.map((g) => g.name)).toEqual(['运营']);
+    expect(filtered.unopened).toHaveLength(0);
+  });
+});

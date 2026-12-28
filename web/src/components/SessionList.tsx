@@ -12,25 +12,28 @@ import {
   buildSessionUrl,
   filterSessions,
   groupSessions,
+  groupSessionsByWorkbenchGroups,
   loadCollapsed,
   matchesSearch,
   saveCollapsed,
   sessionActivity,
   SESSION_ACTIVITY_LABEL,
   UNGROUPED,
+  UNOPENED_GROUP,
   type SessionActivity,
   type SessionFilter,
   type SessionGroup,
   type SessionTreeNode,
+  type WorkbenchGroupRef,
 } from '@nopear/core';
 import { reportError } from '../routes/root';
-import { clearDragEvent, encodeDragEvent } from '../workbench/DesktopWorkbench';
+import { clearDragEvent, decodeDragEvent, encodeDragEvent, hasWorkbenchDrag } from '../workbench/DesktopWorkbench';
 import { collectLeaves, getActiveTab, resolveChatTargetLeaf, sameRef, useWorkbench } from '../workbench/splitTree';
 import { Icon } from './Icons';
 
 export type { SessionFilter } from '@nopear/core';
 export type SessionDensity = 'compact' | 'detailed';
-export type SessionSortMode = 'project' | 'time';
+export type SessionSortMode = 'group' | 'project' | 'time';
 /** Project filter values: '' = any project, NO_PROJECT = untagged sessions, else a project id. */
 export const NO_PROJECT = UNGROUPED;
 const COLLAPSED_KEY = 'nopear.sidebarCollapsed';
@@ -85,6 +88,7 @@ function Row({
   s,
   density,
   showAgentBadge = false,
+  hideOwnerGroupBadge = false,
   unread,
   isChild = false,
   crossMachine = false,
@@ -98,6 +102,7 @@ function Row({
   s: Session;
   density: SessionDensity;
   showAgentBadge?: boolean;
+  hideOwnerGroupBadge?: boolean;
   unread?: UnreadEntry;
   isChild?: boolean;
   crossMachine?: boolean;
@@ -350,7 +355,7 @@ function Row({
             <span>+{descendantCount}</span>
           </span>
         )}
-        {ownerGroupName !== null && (
+        {!hideOwnerGroupBadge && ownerGroupName !== null && (
           <span
             className={`max-w-[68px] shrink-0 truncate rounded px-1 py-0.2 text-[9.5px] font-semibold group-hover/row:hidden ${
               ownerIsActiveGroup ? 'bg-accent/15 text-accent' : 'bg-hover text-subtle'
@@ -578,14 +583,15 @@ function Row({
   );
 }
 
-function SectionHeader({ name, count, unreadCount = 0, collapsed, archived = false, onToggle, onNew, onArchiveToggle }: {
-  name: string; count?: number; unreadCount?: number; collapsed?: boolean; archived?: boolean;
+function SectionHeader({ name, count, unreadCount = 0, collapsed, archived = false, isActiveGroup = false, newTitle, onToggle, onNew, onArchiveToggle }: {
+  name: string; count?: number; unreadCount?: number; collapsed?: boolean; archived?: boolean; isActiveGroup?: boolean; newTitle?: string;
   onToggle?: () => void; onNew?: () => void; onArchiveToggle?: () => void;
 }) {
   const label = (
     <>
       {onToggle && <Icon name="chevronRight" size={12} className={`transition-transform ${collapsed ? '' : 'rotate-90'}`} />}
-      <span className="truncate">{name}</span>
+      {isActiveGroup && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" title="当前所在 Group" />}
+      <span className={`truncate ${isActiveGroup ? 'text-ink' : ''}`}>{name}</span>
       {count !== undefined && <span className="font-normal text-faint">{count}</span>}
       {unreadCount > 0 && (
         <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold leading-none text-white" title={`${unreadCount} 个未读`}>
@@ -618,7 +624,7 @@ function SectionHeader({ name, count, unreadCount = 0, collapsed, archived = fal
       )}
       {onNew && (
         <button type="button" className={hoverBtn}
-          title={`在「${name}」新建会话`} aria-label={`在「${name}」新建会话`} onClick={onNew}>
+          title={newTitle ?? `在「${name}」新建会话`} aria-label={newTitle ?? `在「${name}」新建会话`} onClick={onNew}>
           <Icon name="plus" size={14} />
         </button>
       )}
@@ -626,11 +632,16 @@ function SectionHeader({ name, count, unreadCount = 0, collapsed, archived = fal
   );
 }
 
-/** Sidebar sessions: either grouped by project (default) or flat chronological order (`sortMode="time"`). */
+/** Sidebar sessions: grouped by desktop Workbench Group (`sortMode="group"`), by project (`"project"`), or flat chronological (`"time"`). */
 export function SessionList({ filter, project = '', query = '', density = 'compact', sortMode = 'project', showAgentBadge = false, onNewInProject, onSelect }: {
   filter: SessionFilter; project?: string; query?: string; density?: SessionDensity; sortMode?: SessionSortMode; showAgentBadge?: boolean;
   onNewInProject?: (projectId: string, recentWorkers: string[]) => void; onSelect?: () => void;
 }) {
+  const desktop = isDesktopApp();
+  const navigate = useNavigate();
+  const wbGroups = useWorkbench((w) => (desktop ? w.groups : null));
+  const wbActiveGroupId = useWorkbench((w) => (desktop ? w.activeGroupId : ''));
+  const effectiveSortMode: SessionSortMode = sortMode === 'group' && (!desktop || !wbGroups) ? 'project' : sortMode;
   const sessions = useEngine((s) => s.sessions);
   const projects = useEngine((s) => s.projects);
   const unread = useUnreadMap();
@@ -645,30 +656,61 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [flatLimit, setFlatLimit] = useState(FLAT_PAGE_SIZE);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
+  const [dropGroupId, setDropGroupId] = useState<string | null>(null);
   const allSessions = useMemo(() => Object.values(sessions).flatMap((m) => Object.values(m)), [sessions]);
+  const wbGroupRefs = useMemo<WorkbenchGroupRef[]>(() => {
+    if (!desktop || !wbGroups) return [];
+    return wbGroups.map((g) => {
+      const seen = new Set<string>();
+      const sessionKeys: string[] = [];
+      for (const leaf of collectLeaves(g.root)) {
+        for (const tab of leaf.tabs) {
+          if (!tab.session) continue;
+          const k = sessionKey(tab.session.workerId, tab.session.sessionId);
+          if (!seen.has(k)) {
+            seen.add(k);
+            sessionKeys.push(k);
+          }
+        }
+      }
+      return { id: g.id, name: g.name, sessionKeys };
+    });
+  }, [desktop, wbGroups]);
+  const byWbGroup = useMemo(
+    () => (effectiveSortMode === 'group'
+      ? groupSessionsByWorkbenchGroups(allSessions, wbGroupRefs, { filter, project, query })
+      : { groups: [] as SessionGroup[], pinned: [] as Session[], unopened: [] as Session[] }),
+    [effectiveSortMode, allSessions, wbGroupRefs, filter, project, query],
+  );
   const grouped = useMemo(
-    () => (sortMode === 'project'
+    () => (effectiveSortMode === 'project'
       ? groupSessions(allSessions, projects, { filter, project, query })
       : { pinned: [] as Session[], groups: [] as SessionGroup[], archivedGroups: [] as SessionGroup[] }),
-    [sortMode, allSessions, projects, filter, project, query]);
+    [effectiveSortMode, allSessions, projects, filter, project, query]);
   const flat = useMemo(() => {
-    if (sortMode !== 'time') return { pinned: [] as Session[], rest: [] as Session[] };
+    if (effectiveSortMode !== 'time') return { pinned: [] as Session[], rest: [] as Session[] };
     const list = filterSessions(allSessions, filter, project).filter((s) => matchesSearch(s, query));
     return {
       pinned: filter === 'archived' ? [] : list.filter((s) => s.pinned),
       rest: filter === 'archived' ? list : list.filter((s) => !s.pinned),
     };
-  }, [sortMode, allSessions, filter, project, query]);
-  const pinned = sortMode === 'time' ? flat.pinned : grouped.pinned;
+  }, [effectiveSortMode, allSessions, filter, project, query]);
+  const pinned = effectiveSortMode === 'time' ? flat.pinned : effectiveSortMode === 'group' ? byWbGroup.pinned : grouped.pinned;
   const { groups, archivedGroups } = grouped;
   const { nodeByKey, nestedChildKeys } = useMemo(() => {
-    const all: Session[] = sortMode === 'time'
+    const all: Session[] = effectiveSortMode === 'time'
       ? [...flat.pinned, ...flat.rest]
-      : [
-          ...grouped.pinned,
-          ...grouped.groups.flatMap((g) => g.sessions),
-          ...grouped.archivedGroups.flatMap((g) => g.sessions),
-        ];
+      : effectiveSortMode === 'group'
+        ? [
+            ...byWbGroup.groups.flatMap((g) => g.sessions),
+            ...byWbGroup.pinned,
+            ...byWbGroup.unopened,
+          ]
+        : [
+            ...grouped.pinned,
+            ...grouped.groups.flatMap((g) => g.sessions),
+            ...grouped.archivedGroups.flatMap((g) => g.sessions),
+          ];
     const forest = buildSessionForest(all);
     const byKey = new Map<string, SessionTreeNode>();
     const nested = new Set<string>();
@@ -681,7 +723,7 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
     };
     indexNodes(forest);
     return { nodeByKey: byKey, nestedChildKeys: nested };
-  }, [sortMode, flat, grouped]);
+  }, [effectiveSortMode, flat, byWbGroup, grouped]);
   const searching = query.trim() !== '';
   const archivedOpen = searching || showArchivedProjects;
 
@@ -691,13 +733,14 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
     const kids = node?.children ?? [];
     const depth = node?.depth ?? 0;
     const isCollapsed = !searching && kids.length > 0 && collapsedParents.has(k);
-    const projectName = sortMode === 'time' && s.projectId ? projects[s.projectId]?.name : undefined;
+    const projectName = (effectiveSortMode === 'time' || effectiveSortMode === 'group') && s.projectId ? projects[s.projectId]?.name : undefined;
     return (
       <div key={k}>
         <Row
           s={s}
           density={density}
           showAgentBadge={showAgentBadge}
+          hideOwnerGroupBadge={effectiveSortMode === 'group'}
           unread={unread[k]}
           isChild={depth > 0}
           crossMachine={Boolean(node?.crossMachine)}
@@ -717,14 +760,135 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
     );
   };
 
-  const empty = sortMode === 'time'
+  const empty = effectiveSortMode === 'time'
     ? pinned.length + flat.rest.length === 0
-    : pinned.length + groups.length + archivedGroups.length === 0;
+    : effectiveSortMode === 'group'
+      ? byWbGroup.groups.length + byWbGroup.pinned.length + byWbGroup.unopened.length === 0
+      : pinned.length + groups.length + archivedGroups.length === 0;
   if (empty) {
     return <p className="muted px-3 py-6 text-center text-xs">{searching ? '没有匹配的会话' : filter === 'archived' ? '没有归档的会话' : filter === 'starred' ? '没有星标会话' : '还没有会话'}</p>;
   }
 
-  if (sortMode === 'time') {
+  if (effectiveSortMode === 'group') {
+    const unopenedTop = byWbGroup.unopened.filter((s) => !nestedChildKeys.has(sessionKey(s.workerId, s.id)));
+    const unopenedShut = !searching && collapsed.has(UNOPENED_GROUP);
+    const unopenedLimit = searching ? unopenedTop.length : (limits[UNOPENED_GROUP] ?? GROUP_PAGE_SIZE);
+    const unopenedVisible = unopenedTop.slice(0, unopenedLimit);
+    const unopenedRemaining = unopenedTop.length - unopenedVisible.length;
+    const unopenedUnread = byWbGroup.unopened.reduce((n, s) => n + (unread[sessionKey(s.workerId, s.id)] ? 1 : 0), 0);
+
+    return (
+      <div>
+        {byWbGroup.groups.map((g) => {
+          const shut = !searching && collapsed.has(`wb:${g.id}`);
+          const topLevel = g.sessions.filter((s) => !nestedChildKeys.has(sessionKey(s.workerId, s.id)));
+          const groupUnread = g.sessions.reduce((n, s) => n + (unread[sessionKey(s.workerId, s.id)] ? 1 : 0), 0);
+          const isActiveGrp = g.id === wbActiveGroupId;
+          const isDropTarget = dropGroupId === g.id;
+          return (
+            <section
+              key={g.id}
+              data-testid="workbench-session-group"
+              data-group={g.id}
+              onDragOver={(e) => {
+                if (!hasWorkbenchDrag(e)) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dropGroupId !== g.id) setDropGroupId(g.id);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dropGroupId === g.id) {
+                  setDropGroupId(null);
+                }
+              }}
+              onDrop={(e) => {
+                setDropGroupId(null);
+                const payload = decodeDragEvent(e);
+                if (!payload) return;
+                e.preventDefault();
+                e.stopPropagation();
+                if (payload.kind === 'session') {
+                  useWorkbench.getState().moveSessionToGroup(payload.session, g.id);
+                  if (typeof window !== 'undefined' && window.location.pathname !== '/') void navigate({ to: '/' });
+                } else if (payload.kind === 'tab' && payload.groupId && payload.groupId !== g.id) {
+                  useWorkbench.getState().moveTabToGroup(payload.groupId, payload.paneId, payload.tabId, g.id);
+                  if (typeof window !== 'undefined' && window.location.pathname !== '/') void navigate({ to: '/' });
+                }
+              }}
+              className={`rounded-lg transition-colors ${isDropTarget ? 'bg-accent/10 ring-1 ring-accent' : ''}`}
+            >
+              <SectionHeader
+                name={g.name}
+                count={topLevel.length}
+                unreadCount={shut ? groupUnread : 0}
+                collapsed={shut}
+                isActiveGroup={isActiveGrp}
+                newTitle={`在分组「${g.name}」新建标签页`}
+                onToggle={() => toggle(`wb:${g.id}`)}
+                onNew={() => {
+                  useWorkbench.getState().selectGroup(g.id);
+                  useWorkbench.getState().openNewSessionDraft();
+                  if (typeof window !== 'undefined' && window.location.pathname !== '/') void navigate({ to: '/' });
+                  onSelect?.();
+                }}
+              />
+              {!shut && (
+                <>
+                  {topLevel.map((s) => renderTree(s))}
+                  {topLevel.length === 0 && (
+                    <div className="px-4 py-1 text-[11.5px] text-faint">暂无打开标签（可拖入会话或点 + 新建）</div>
+                  )}
+                </>
+              )}
+            </section>
+          );
+        })}
+
+        {pinned.length > 0 && (
+          <section className="mt-2 border-t border-line/60 pt-1">
+            <SectionHeader name="置顶（未在分组打开）" />
+            {pinned.filter((s) => !nestedChildKeys.has(sessionKey(s.workerId, s.id))).map((s) => renderTree(s))}
+          </section>
+        )}
+
+        {unopenedTop.length > 0 && (
+          <section
+            data-testid="workbench-unopened-group"
+            className="mt-2 border-t border-line/60 pt-1"
+          >
+            <SectionHeader
+              name="未打开"
+              count={byWbGroup.unopened.length}
+              unreadCount={unopenedShut ? unopenedUnread : 0}
+              collapsed={unopenedShut}
+              onToggle={() => toggle(UNOPENED_GROUP)}
+            />
+            {!unopenedShut && (
+              <>
+                {unopenedVisible.map((s) => renderTree(s))}
+                {unopenedRemaining > 0 && (
+                  <button
+                    type="button"
+                    className="flex h-8 md:h-7 w-full items-center gap-1 rounded-lg px-2 text-[12px] text-faint hover:bg-hover hover:text-ink"
+                    onClick={() =>
+                      setLimits((prev) => ({
+                        ...prev,
+                        [UNOPENED_GROUP]: (prev[UNOPENED_GROUP] ?? GROUP_PAGE_SIZE) + GROUP_PAGE_STEP,
+                      }))
+                    }
+                  >
+                    显示更多（还有 {unopenedRemaining} 条）
+                  </button>
+                )}
+              </>
+            )}
+          </section>
+        )}
+      </div>
+    );
+  }
+
+  if (effectiveSortMode === 'time') {
     const topLevel = flat.rest.filter((s) => !nestedChildKeys.has(sessionKey(s.workerId, s.id)));
     const visible = searching ? topLevel : topLevel.slice(0, flatLimit);
     const remaining = topLevel.length - visible.length;

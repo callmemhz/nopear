@@ -13,7 +13,7 @@ import { useWorkbench } from '../workbench/splitTree';
 
 const FILTER_LABEL: Record<SessionFilter, string> = { all: '全部', starred: '星标', archived: '归档' };
 const DENSITY_LABEL: Record<SessionDensity, string> = { compact: '精简', detailed: '详细' };
-const SORT_LABEL: Record<SessionSortMode, string> = { project: '按项目', time: '按时间' };
+const SORT_LABEL: Record<SessionSortMode, string> = { group: '按分组', project: '按项目', time: '按时间' };
 const DENSITY_KEY = 'nopear.sessionDensity';
 const SORT_KEY = 'nopear.sessionSortMode';
 const SHOW_AGENT_KEY = 'nopear.showAgentBadge';
@@ -28,7 +28,10 @@ function loadDensity(): SessionDensity {
 
 function loadSortMode(): SessionSortMode {
   try {
-    return typeof localStorage !== 'undefined' && localStorage.getItem(SORT_KEY) === 'time' ? 'time' : 'project';
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(SORT_KEY) : null;
+    if (raw === 'group' && isDesktopApp()) return 'group';
+    if (raw === 'time') return 'time';
+    return 'project';
   } catch {
     return 'project';
   }
@@ -78,9 +81,9 @@ function FilterMenu({ filter, setFilter, project, setProject, density, setDensit
         </div>
       </div>
       <div className="space-y-1">
-        <div className="px-0.5 text-[11px] text-subtle">排序</div>
+        <div className="px-0.5 text-[11px] text-subtle">聚合 / 排序</div>
         <div className="flex gap-1 rounded-lg bg-side p-0.5" role="group" aria-label="排序方式">
-          {(Object.keys(SORT_LABEL) as SessionSortMode[]).map((m) => (
+          {((isDesktopApp() ? ['group', 'project', 'time'] : ['project', 'time']) as SessionSortMode[]).map((m) => (
             <button key={m} aria-pressed={sortMode === m} onClick={() => setSortMode(m)}
               className={`flex-1 rounded-md px-2 py-1 text-xs ${sortMode === m ? 'bg-elev text-ink shadow-sm' : 'text-subtle hover:text-ink'}`}>{SORT_LABEL[m]}</button>
           ))}

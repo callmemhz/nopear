@@ -59,7 +59,7 @@ export function clearDragEvent(): void {
   }
 }
 
-function decodeDragEvent(e: React.DragEvent): WorkbenchDragPayload | null {
+export function decodeDragEvent(e: React.DragEvent): WorkbenchDragPayload | null {
   if (currentMemoryDrag) return currentMemoryDrag;
   const raw = e.dataTransfer.getData(DRAG_MIME) || e.dataTransfer.getData('text/plain');
   if (!raw) return null;
@@ -77,7 +77,7 @@ function decodeDragEvent(e: React.DragEvent): WorkbenchDragPayload | null {
   return null;
 }
 
-function hasWorkbenchDrag(e: React.DragEvent): boolean {
+export function hasWorkbenchDrag(e: React.DragEvent): boolean {
   if (currentMemoryDrag) return true;
   return Array.from(e.dataTransfer.types).includes(DRAG_MIME);
 }

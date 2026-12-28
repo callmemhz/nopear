@@ -22,9 +22,9 @@ export { IMAGE_BUDGET_BYTES, IMAGE_STEPS, ATTACHMENTS_TOTAL_MAX_BYTES, compressT
 export { groupBoard, canDropOn, dropPatch, type BoardColumns } from './collab';
 export { recentCwds, parentDir, pathCrumbs, joinDir, sessionPlaceLabel, type CwdSuggestion, type CwdSourceState, type SessionPlaceLabel } from './cwd';
 export {
-  UNGROUPED, matchesSearch, filterSessions, groupSessions, parseCollapsed, serializeCollapsed, toggleCollapsed, loadCollapsed,
+  UNGROUPED, UNOPENED_GROUP, matchesSearch, filterSessions, groupSessions, groupSessionsByWorkbenchGroups, parseCollapsed, serializeCollapsed, toggleCollapsed, loadCollapsed,
   saveCollapsed, latestSession, pickProjectTarget, clampThinkingForRuntime, pickProjectSessionDefaults, pickInheritedSessionDefaults, buildSessionUrl,
-  type SessionFilter, type SessionGroup, type SyncStorage, type ProjectSessionDefaults, type GroupSessionSeed, type InheritedSessionDefaults,
+  type SessionFilter, type SessionGroup, type WorkbenchGroupRef, type SyncStorage, type ProjectSessionDefaults, type GroupSessionSeed, type InheritedSessionDefaults,
 } from './sessionGroups';
 export {
   toolCategory, entryState, summarizeTools, buildTurns, sameEntries, sameSegments, isLongText,

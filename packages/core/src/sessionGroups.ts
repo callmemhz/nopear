@@ -1,5 +1,6 @@
 // Sidebar / drawer session list model (shared by web and mobile): filter (all / starred / archived + project + search) and group by project.
 import {
+  sessionKey,
   THINKING_LEVELS,
   type AgentRuntime,
   type ApprovalMode,
@@ -13,8 +14,17 @@ import {
 export type SessionFilter = 'all' | 'starred' | 'archived';
 /** Group / project-filter id for sessions without a (known) project. */
 export const UNGROUPED = '__none__';
+/** Sidebar section id for historical sessions not currently open in any desktop Workbench Group. */
+export const UNOPENED_GROUP = '__unopened__';
 
 export interface SessionGroup { id: string; name: string; sessions: Session[]; lastActivityAt: string }
+
+export interface WorkbenchGroupRef {
+  id: string;
+  name: string;
+  /** Ordered `sessionKey(workerId, sessionId)` list of open tabs in this Group. */
+  sessionKeys: readonly string[];
+}
 
 export function matchesSearch(s: Session, query: string): boolean {
   const q = query.trim().toLowerCase();
@@ -64,6 +74,107 @@ export function groupSessions(all: Session[], projects: Record<string, Project>,
     else groups.push(g);
   }
   return { pinned, groups, archivedGroups };
+}
+
+/**
+ * Aggregates sessions by desktop Workbench Groups (`技术` / `运营` / `游戏` ...):
+ * - Open sessions in each Group appear in that Group's tab order (plus any child linked sessions whose ancestor is open in that Group).
+ * - When no search/filter is active, empty Groups stay visible so the user can drop sessions into them or click `+` to open a new tab.
+ * - Sessions not currently open in any Group are split into `pinned` (if not archived view) and `unopened` (newest first).
+ */
+export function groupSessionsByWorkbenchGroups(
+  all: Session[],
+  wbGroups: readonly WorkbenchGroupRef[],
+  o: { filter: SessionFilter; project: string; query: string },
+): {
+  groups: SessionGroup[];
+  pinned: Session[];
+  unopened: Session[];
+} {
+  const list = filterSessions(all, o.filter, o.project).filter((s) => matchesSearch(s, o.query));
+  const byKey = new Map<string, Session>();
+  for (const s of all) {
+    byKey.set(sessionKey(s.workerId, s.id), s);
+  }
+  const matchedSet = new Set(list.map((s) => sessionKey(s.workerId, s.id)));
+
+  // 1) Direct tab ownership (first Group holding `key` wins)
+  const directOwner = new Map<string, string>();
+  const orderedPerGroup = new Map<string, string[]>();
+  for (const g of wbGroups) {
+    const keys: string[] = [];
+    for (const rawKey of g.sessionKeys) {
+      if (!directOwner.has(rawKey)) {
+        directOwner.set(rawKey, g.id);
+        keys.push(rawKey);
+      }
+    }
+    orderedPerGroup.set(g.id, keys);
+  }
+
+  // 2) Child linked sessions inherit their nearest open ancestor's Group (when not explicitly opened in another Group)
+  const resolveOwner = (s: Session): string | undefined => {
+    const selfKey = sessionKey(s.workerId, s.id);
+    const direct = directOwner.get(selfKey);
+    if (direct) return direct;
+    const seen = new Set<string>([selfKey]);
+    let cur: Session | undefined = s;
+    while (cur?.parentSessionId) {
+      const pKey = sessionKey(cur.parentWorkerId ?? cur.workerId, cur.parentSessionId);
+      if (seen.has(pKey)) break;
+      seen.add(pKey);
+      const pDirect = directOwner.get(pKey);
+      if (pDirect) return pDirect;
+      cur = byKey.get(pKey);
+    }
+    return undefined;
+  };
+
+  const sessionsByGroup = new Map<string, Session[]>();
+  const placedKeys = new Set<string>();
+  for (const g of wbGroups) {
+    const bucket: Session[] = [];
+    for (const k of orderedPerGroup.get(g.id) ?? []) {
+      if (!matchedSet.has(k)) continue;
+      const s = byKey.get(k);
+      if (s) {
+        bucket.push(s);
+        placedKeys.add(k);
+      }
+    }
+    sessionsByGroup.set(g.id, bucket);
+  }
+
+  // Attach matched descendant linked sessions into their ancestor's Group bucket
+  for (const s of list) {
+    const k = sessionKey(s.workerId, s.id);
+    if (placedKeys.has(k)) continue;
+    const ownerId = resolveOwner(s);
+    if (ownerId && sessionsByGroup.has(ownerId)) {
+      sessionsByGroup.get(ownerId)!.push(s);
+      placedKeys.add(k);
+    }
+  }
+
+  const showEmptyGroups = o.filter === 'all' && o.project === '' && o.query.trim() === '';
+  const groups: SessionGroup[] = [];
+  for (const g of wbGroups) {
+    const bucket = sessionsByGroup.get(g.id) ?? [];
+    if (bucket.length === 0 && !showEmptyGroups) continue;
+    const latest = bucket.reduce((acc, s) => (s.lastActivityAt > acc ? s.lastActivityAt : acc), '');
+    groups.push({
+      id: g.id,
+      name: g.name,
+      sessions: bucket,
+      lastActivityAt: latest,
+    });
+  }
+
+  const remaining = list.filter((s) => !placedKeys.has(sessionKey(s.workerId, s.id)));
+  const pinned = o.filter === 'archived' ? [] : remaining.filter((s) => s.pinned);
+  const unopened = o.filter === 'archived' ? remaining : remaining.filter((s) => !s.pinned);
+
+  return { groups, pinned, unopened };
 }
 
 /** Minimal synchronous storage (localStorage-like). */
