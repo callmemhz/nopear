@@ -625,7 +625,7 @@ export function AppsPage() {
           <div className="card space-y-2 p-8 text-center">
             <div className="text-sm font-medium">还没有部署任何托管应用</div>
             <p className="muted mx-auto max-w-md text-xs leading-relaxed">
-              直接在任意机器会话或总控室里对 Agent 说：
+              直接在任意会话里对 Agent 说：
               <br />
               <span className="text-ink">
                 「帮我写一个周末聚餐报名小程序，带 SQLite 存报名名单，部署到 NoPear 并设为公开访问」

@@ -265,21 +265,6 @@ function rebuildTrayAndDock(): void {
 
   const items: MenuItemConstructorOptions[] = [
     { label: '打开 NoPear 工作台', click: () => showMainWindow() },
-    {
-      label: '显示桌面 Dot 悬浮窗',
-      type: 'checkbox',
-      checked: dotPrefs.enabled,
-      click: () => setDotCompanionEnabled(!dotPrefs.enabled),
-    },
-    {
-      label: '展开迷你 War Room',
-      accelerator: 'CmdOrCtrl+Shift+.',
-      click: () => triggerDotCompanion('toggle-drawer'),
-    },
-    {
-      label: 'Dot 一键闪念录音',
-      click: () => triggerDotCompanion('toggle-voice'),
-    },
     { label: '新建会话标签页', accelerator: 'CmdOrCtrl+T', click: () => sendCommand({ type: 'new-tab' }) },
     { label: '向右分屏', accelerator: 'CmdOrCtrl+D', click: () => sendCommand({ type: 'split', direction: 'horizontal' }) },
     { type: 'separator' },
@@ -534,16 +519,6 @@ function installAppMenu(): void {
     {
       label: '窗口',
       submenu: [
-        {
-          label: '打开/收起迷你 War Room (Dot)',
-          accelerator: 'CmdOrCtrl+Shift+.',
-          click: () => triggerDotCompanion('toggle-drawer'),
-        },
-        {
-          label: '显示/隐藏桌面 Dot 悬浮窗',
-          click: () => setDotCompanionEnabled(!dotPrefs.enabled),
-        },
-        { type: 'separator' },
         { role: 'minimize', label: '最小化' },
         { role: 'zoom', label: '缩放' },
       ],
@@ -742,7 +717,7 @@ interface DotWindowPrefs {
   anchorBottom?: number;
 }
 
-let dotPrefs: DotWindowPrefs = { enabled: true };
+let dotPrefs: DotWindowPrefs = { enabled: false };
 let resizingDotProgrammatically = false;
 
 function dotPrefsPath(): string {
@@ -760,7 +735,7 @@ function loadDotPrefs(): void {
       ...(typeof raw.anchorBottom === 'number' ? { anchorBottom: raw.anchorBottom } : {}),
     };
   } catch {
-    dotPrefs = { enabled: true };
+    dotPrefs = { enabled: false };
   }
 }
 
@@ -1178,9 +1153,6 @@ if (!gotLock) {
     rebuildTrayAndDock();
 
     createMainWindow();
-    if (dotPrefs.enabled) {
-      createDotWindow();
-    }
 
     const onDisplayChange = () => {
       reconcileWindowsWithDisplays();

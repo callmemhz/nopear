@@ -419,7 +419,6 @@ export function SettingsPage() {
         <WorkspaceSection />
         <ApiProvidersSection />
         <LocalAsrSection />
-        <DotFloatingToggle />
         <BrowserNotifications />
         <CrossMachineSpawnToggle />
         <E2eToggle />

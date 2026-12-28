@@ -11,9 +11,7 @@ import {
   buildSessionForest,
   buildSessionUrl,
   filterSessions,
-  formatDotTitle,
   groupSessions,
-  isDotSession,
   loadCollapsed,
   matchesSearch,
   saveCollapsed,
@@ -335,8 +333,7 @@ function Row({
           />
         ) : (
           <span className={`flex min-w-0 flex-1 items-center gap-1 ${unread ? 'font-semibold' : ''}`}>
-            {isDotSession(s) && <Icon name="target" size={12} className="shrink-0 text-accent" />}
-            <span className="truncate">{(isDotSession(s) ? s.title.replace(/^🎯\s*/, '') : s.title) || '未命名会话'}</span>
+            <span className="truncate">{s.title.replace(/^🎯\s*/, '') || '未命名会话'}</span>
           </span>
         )}
         {childrenCollapsed && descendantCount > 0 && (
@@ -541,25 +538,6 @@ function Row({
           </button>
 
           <div className="my-1 h-px bg-line" />
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setCtxPos(null);
-              const nextDot = !isDotSession(s);
-              engine
-                .updateSession(s.workerId, s.id, {
-                  isDot: nextDot,
-                  title: formatDotTitle(s.title, nextDot),
-                  ...(nextDot ? { pinned: true } : {}),
-                })
-                .catch(reportError);
-            }}
-            className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
-          >
-            <Icon name="target" size={13} className="text-accent" />
-            <span>{isDotSession(s) ? '取消 War Room (Dot)' : '设为 War Room (Dot)'}</span>
-          </button>
           <button
             type="button"
             role="menuitem"

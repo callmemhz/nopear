@@ -9,7 +9,7 @@ import { router, usePathname, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { sessionKey, type Project, type Session } from '@nopear/protocol';
 import {
-  buildSessionForest, groupSessions, isDotSession, parseCollapsed, pickProjectTarget, serializeCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, toggleCollapsed, UNGROUPED,
+  buildSessionForest, groupSessions, parseCollapsed, pickProjectTarget, serializeCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, toggleCollapsed, UNGROUPED,
   type SessionFilter, type SessionGroup, type SessionTreeNode,
 } from '@nopear/core';
 import { engine, errorText, useEngine } from '../engine';
@@ -236,7 +236,6 @@ const SessionRow = memo(function SessionRow({
             <Text numberOfLines={1} style={[{ color: c.tint, fontSize: 10, fontWeight: '600', maxWidth: 68 }, mono]}>#{s.linkName}</Text>
           </View>
         ) : null}
-        {isDotSession(s) ? <Icon name="target" size={13} color={c.tint} /> : null}
         {agentTag ? (
           <View style={{ backgroundColor: c.hover, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 }}>
             <Text style={{ color: c.sub, fontSize: 10, fontWeight: '600' }}>{agentTag}</Text>

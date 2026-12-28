@@ -21,7 +21,6 @@ import {
   updateExtensionBadge,
 } from '../lib/extension';
 import { deliverExtensionClipToWorkspace, ExtensionTabBar } from '../components/ExtensionTabBar';
-import { WebFloatingDotWidget } from './dot-companion';
 
 export function RootLayout() {
   const error = useEngine((s) => s.error);
@@ -470,7 +469,6 @@ function AppShell() {
         ) : (
           <div className="min-h-0 flex-1"><Outlet /></div>
         )}
-        <WebFloatingDotWidget />
       </main>
     </div>
   );

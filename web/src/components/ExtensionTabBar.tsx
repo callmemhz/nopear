@@ -3,7 +3,6 @@ import { useLocation, useNavigate } from '@tanstack/react-router';
 import { sessionKey, type Attachment } from '@nopear/protocol';
 import { engine } from '../engine';
 import { enqueueComposerAttachments } from './Composer';
-import { sendToActiveOrNewDot } from '../lib/dotStore';
 import {
   captureExtensionActiveTab,
   formatExtensionPageClip,
@@ -51,20 +50,6 @@ export async function deliverExtensionClipToWorkspace(opts: {
     textExcerpt: clip.textExcerpt,
     includeExcerpt: clip.mode === 'war-room',
   });
-
-  if (clip.mode === 'war-room') {
-    try {
-      const prompt = `请处理我当前浏览的网页内容（按总控职责复用已有相关会话或新开子会话跟进）：\n\n${formatted}`;
-      const dot = await sendToActiveOrNewDot({ text: prompt });
-      void navigate({
-        to: '/s/$workerId/$sessionId',
-        params: { workerId: dot.workerId, sessionId: dot.id },
-      });
-    } catch (err) {
-      reportError(err);
-    }
-    return;
-  }
 
   const attachments: Attachment[] = [];
   if (clip.screenshotBase64) {

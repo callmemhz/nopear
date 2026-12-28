@@ -1,7 +1,6 @@
 // Session actions shared by the drawer (long-press) and the chat top bar (… menu).
 import { Alert, Platform } from 'react-native';
 import type { Project, Session } from '@nopear/protocol';
-import { formatDotTitle, isDotSession } from '@nopear/core';
 import { engine, errorText } from './engine';
 import { actionMenu, type MenuOption } from './QuickAdd';
 
@@ -49,13 +48,8 @@ export function flagOptions(s: Session): MenuOption[] {
 /** Long-press menu of a session row in the drawer. */
 export function sessionRowMenu(s: Session, projects: Record<string, Project>) {
   const tag = s.projectId ? projects[s.projectId]?.name ?? s.projectId : null;
-  const dot = isDotSession(s);
   const [pin, star, archive] = flagOptions(s);
   actionMenu(s.title || '未命名会话', [
-    {
-      label: dot ? '取消 War Room (Dot)' : '设为 War Room (Dot)',
-      run: () => patch(s, { isDot: !dot, title: formatDotTitle(s.title, !dot), ...(!dot ? { pinned: true } : {}) }),
-    },
     pin!, star!,
     { label: tag ? `项目：${tag}…` : '设置项目标签…', run: () => pickProjectTag(s, projects) },
     { label: '重命名', run: () => renameSession(s) },

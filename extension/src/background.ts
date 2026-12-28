@@ -270,7 +270,7 @@ function setupSidePanelAndMenus(): void {
     });
     chrome.contextMenus?.create({
       id: MENU_SEND_WAR_ROOM,
-      title: '交由 NoPear 总控 (War Room) 处理当前页',
+      title: '将当前页全文摘录发给 NoPear',
       contexts: ['page', 'selection'],
     });
   });
