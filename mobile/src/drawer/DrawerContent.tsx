@@ -9,8 +9,8 @@ import { router, usePathname, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { sessionKey, type Project, type Session } from '@nopear/protocol';
 import {
-  groupSessions, isDotSession, parseCollapsed, pickProjectTarget, serializeCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, toggleCollapsed, UNGROUPED,
-  type SessionFilter, type SessionGroup,
+  buildSessionForest, groupSessions, isDotSession, parseCollapsed, pickProjectTarget, serializeCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, toggleCollapsed, UNGROUPED,
+  type SessionFilter, type SessionGroup, type SessionTreeNode,
 } from '@nopear/core';
 import { engine, errorText, useEngine } from '../engine';
 import { platform } from '../platform';
@@ -20,10 +20,11 @@ import { actionMenu } from '../QuickAdd';
 import { clearAllUnread, useUnreadMap } from '../notifications';
 import { sessionRowMenu } from '../sessionActions';
 import { Icon } from '../components/Icon';
-import { Row, Section, Sheet, usePalette } from '../theme';
+import { Row, Section, Sheet, mono, usePalette } from '../theme';
 import { useDrawer } from './Drawer';
 
 const COLLAPSED_KEY = 'nopear.drawerCollapsed';
+const PARENT_COLLAPSED_KEY = 'nopear.drawerCollapsedParents.v1';
 const DENSITY_KEY = 'nopear.sessionDensity';
 const SHOW_AGENT_KEY = 'nopear.showAgentBadge';
 const ARCHIVED_SECTION_ID = '__archived_projects__';
@@ -125,43 +126,63 @@ function StatusEdgeBar({ status, taskCount, active }: { status: Session['status'
   );
 }
 
-/** Order parent sessions followed immediately by their child sub-task sessions (`↳`). */
-function orderWithChildren(sessions: readonly Session[]): Array<{ session: Session; isChild: boolean }> {
-  if (sessions.length <= 1) return sessions.map((session) => ({ session, isChild: Boolean(session.parentSessionId) }));
-  const byId = new Map(sessions.map((s) => [s.id, s]));
-  const childrenByParent = new Map<string, Session[]>();
-  const roots: Session[] = [];
-  for (const s of sessions) {
-    if (s.parentSessionId && byId.has(s.parentSessionId)) {
-      const list = childrenByParent.get(s.parentSessionId) ?? [];
-      list.push(s);
-      childrenByParent.set(s.parentSessionId, list);
-    } else {
-      roots.push(s);
+/** Flatten multi-level `buildSessionForest` respecting collapsed parent sessions. */
+function flattenSessionForest(
+  sessions: readonly Session[],
+  collapsedParents: ReadonlySet<string>,
+  searching: boolean,
+): Array<{
+  session: Session;
+  depth: number;
+  descendantCount: number;
+  hasActiveDescendant: boolean;
+  childrenCollapsed: boolean;
+}> {
+  const forest = buildSessionForest(sessions);
+  const out: Array<{
+    session: Session;
+    depth: number;
+    descendantCount: number;
+    hasActiveDescendant: boolean;
+    childrenCollapsed: boolean;
+  }> = [];
+  const walk = (nodes: readonly SessionTreeNode[]) => {
+    for (const n of nodes) {
+      const childrenCollapsed = !searching && n.children.length > 0 && collapsedParents.has(n.key);
+      out.push({
+        session: n.session,
+        depth: n.depth,
+        descendantCount: n.descendantCount,
+        hasActiveDescendant: n.hasActiveDescendant,
+        childrenCollapsed,
+      });
+      if (n.children.length > 0 && !childrenCollapsed) {
+        walk(n.children);
+      }
     }
-  }
-  const out: Array<{ session: Session; isChild: boolean }> = [];
-  const visit = (s: Session, isChild: boolean) => {
-    out.push({ session: s, isChild });
-    for (const child of childrenByParent.get(s.id) ?? []) visit(child, true);
   };
-  for (const r of roots) visit(r, Boolean(r.parentSessionId));
+  walk(forest);
   return out;
 }
 
 const SessionRow = memo(function SessionRow({
-  s, active, unread, isChild, density, showAgentBadge, machineLabel, now, onOpen,
+  s, active, unread, depth = 0, descendantCount = 0, hasActiveDescendant = false, childrenCollapsed = false, onToggleChildren, density, showAgentBadge, machineLabel, now, onOpen,
 }: {
   s: Session;
   active: boolean;
   unread: boolean;
-  isChild?: boolean;
+  depth?: number;
+  descendantCount?: number;
+  hasActiveDescendant?: boolean;
+  childrenCollapsed?: boolean;
+  onToggleChildren?: () => void;
   density: SessionDensity;
   showAgentBadge: boolean;
   machineLabel: string | null;
   now: number;
   onOpen: (s: Session) => void;
 }) {
+  const isChild = depth > 0;
   const c = usePalette();
   const projects = useEngine((st) => st.projects);
   const agentTag =
@@ -184,15 +205,37 @@ const SessionRow = memo(function SessionRow({
       style={({ pressed }) => ({
         minHeight: density === 'detailed' ? 54 : 38,
         paddingVertical: density === 'detailed' ? 7 : 5,
-        paddingLeft: isChild ? 20 : 10,
+        paddingLeft: 10 + Math.min(depth, 4) * 12,
         paddingRight: 8,
         borderRadius: 10,
         backgroundColor: active ? c.active : pressed ? c.hover : 'transparent',
       })}
     >
-      <StatusEdgeBar status={s.status} taskCount={s.taskCount} active={active} />
+      <StatusEdgeBar
+        status={s.status === 'idle' && childrenCollapsed && hasActiveDescendant ? 'running' : s.status}
+        taskCount={s.taskCount}
+        active={active}
+      />
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-        {isChild ? <Text style={{ color: c.faint, fontSize: 12 }}>↳</Text> : null}
+        {descendantCount > 0 && onToggleChildren ? (
+          <Pressable
+            onPress={(e) => {
+              e.stopPropagation();
+              onToggleChildren();
+            }}
+            hitSlop={8}
+            style={{ transform: [{ rotate: childrenCollapsed ? '0deg' : '90deg' }] }}
+          >
+            <Icon name="chevronRight" size={12} color={c.sub} />
+          </Pressable>
+        ) : isChild ? (
+          <Text style={{ color: c.faint, fontSize: 12 }}>↳</Text>
+        ) : null}
+        {isChild && s.linkName ? (
+          <View style={{ backgroundColor: c.accentSoft, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 }}>
+            <Text numberOfLines={1} style={[{ color: c.tint, fontSize: 10, fontWeight: '600', maxWidth: 68 }, mono]}>#{s.linkName}</Text>
+          </View>
+        ) : null}
         {isDotSession(s) ? <Icon name="target" size={13} color={c.tint} /> : null}
         {agentTag ? (
           <View style={{ backgroundColor: c.hover, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 }}>
@@ -210,6 +253,11 @@ const SessionRow = memo(function SessionRow({
         >
           {sessionTitle(s)}
         </Text>
+        {childrenCollapsed && descendantCount > 0 ? (
+          <View style={{ backgroundColor: c.hover, borderRadius: 999, paddingHorizontal: 6, paddingVertical: 1 }}>
+            <Text style={{ color: hasActiveDescendant ? c.ok : c.sub, fontSize: 10.5, fontWeight: '600' }}>+{descendantCount}</Text>
+          </View>
+        ) : null}
         {unread && !active ? (
           <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: c.tint }} />
         ) : null}
@@ -229,8 +277,8 @@ const SessionRow = memo(function SessionRow({
           {machineLabel ? (
             <Text numberOfLines={1} style={{ color: c.sub, fontSize: 11.5, maxWidth: 96 }}>{machineLabel}</Text>
           ) : null}
-          {s.preview ? (
-            <Text numberOfLines={1} style={{ flex: 1, color: c.faint, fontSize: 12 }}>{s.preview}</Text>
+          {s.recap || s.preview ? (
+            <Text numberOfLines={1} style={{ flex: 1, color: c.faint, fontSize: 12 }}>{s.recap || s.preview}</Text>
           ) : (
             <Text numberOfLines={1} style={{ flex: 1, color: c.faint, fontSize: 12 }}>{s.cwd || '暂无摘要'}</Text>
           )}
@@ -370,6 +418,23 @@ export function DrawerContent() {
   const [filterOpen, setFilterOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const { collapsed, toggle } = useCollapsedGroups();
+  const [collapsedParents, setCollapsedParents] = useState<Set<string>>(() => new Set());
+  const collapsedParentsRef = useRef(collapsedParents);
+  useEffect(() => {
+    let alive = true;
+    platform.storage.get(PARENT_COLLAPSED_KEY).then((v) => {
+      if (!alive || !v) return;
+      collapsedParentsRef.current = parseCollapsed(v);
+      setCollapsedParents(collapsedParentsRef.current);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const toggleParent = useCallback((key: string) => {
+    const next = toggleCollapsed(collapsedParentsRef.current, key);
+    collapsedParentsRef.current = next;
+    setCollapsedParents(next);
+    void platform.storage.set(PARENT_COLLAPSED_KEY, serializeCollapsed(next)).catch(() => {});
+  }, []);
   const { density, setDensity } = useSessionDensity();
   const { showAgentBadge, setShowAgentBadge } = useShowAgentBadge();
   const multi = Object.keys(machines).length > 1;
@@ -417,13 +482,17 @@ export function DrawerContent() {
   };
 
   const renderSessionList = (list: Session[]) =>
-    orderWithChildren(list).map(({ session: s, isChild }) => {
+    flattenSessionForest(list, collapsedParents, searching).map(({ session: s, depth, descendantCount, hasActiveDescendant, childrenCollapsed }) => {
       const k = sessionKey(s.workerId, s.id);
       return (
         <SessionRow
           key={k}
           s={s}
-          isChild={isChild}
+          depth={depth}
+          descendantCount={descendantCount}
+          hasActiveDescendant={hasActiveDescendant}
+          childrenCollapsed={childrenCollapsed}
+          onToggleChildren={descendantCount > 0 ? () => toggleParent(k) : undefined}
           density={density}
           showAgentBadge={showAgentBadge}
           unread={Boolean(unreadMap[k])}

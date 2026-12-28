@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CARD_STATES, validateToolArgs,
+  CARD_STATES, sessionIndexEntry, validateToolArgs,
   type Message, type RpcOp, type SaasEvent, type SaasToWorker, type Session, type SessionIndexEntry, type ToolOutcome,
 } from '@nopear/protocol';
-import { Collab, type CollabHub } from './collab';
+import { Collab, type CollabHub, type ToolCaller } from './collab';
 import { openStore } from './store';
 import { executeTool, TOOL_HTTP_STATUS } from './tools';
 
@@ -41,12 +41,12 @@ async function setup() {
   await store.workers.register('w_free', 'free-pub', 'free-hash');
   const asUser = { userId: u, workerId: null };
   const asWorker = { userId: u, workerId: 'w_a' };
-  const ok = async (caller: { userId: string; workerId: string | null }, name: string, args: unknown) => {
+  const ok = async (caller: ToolCaller, name: string, args: unknown) => {
     const o = await executeTool(collab, caller, name, args);
     assert.ok(o.ok, `${name} failed: ${JSON.stringify(o)}`);
     return o.result as Record<string, any>;
   };
-  const errCode = async (caller: { userId: string; workerId: string | null }, name: string, args: unknown) => {
+  const errCode = async (caller: ToolCaller, name: string, args: unknown) => {
     const o = await executeTool(collab, caller, name, args);
     assert.equal(o.ok, false, `${name} unexpectedly ok`);
     return (o as Extract<ToolOutcome, { ok: false }>).error;
@@ -186,7 +186,7 @@ test('session_history maps blocks to text', async () => {
   ];
   hub.outcomes.set('messages.page', { ok: true, result: { messages: msgs, hasMore: false } });
   const r = await ok(asWorker, 'session_history', { workerId: 'w_b', sessionId: 's1' });
-  assert.deepEqual(r, { messages: [
+  assert.deepEqual(r, { workerId: 'w_b', sessionId: 's1', messages: [
     { role: 'user', ts: '2026-01-01T00:00:00Z', text: 'look\n[image]' },
     { role: 'assistant', ts: '2026-01-01T00:00:01Z', text: 'ok\n[tool bash]' },
   ] });
@@ -200,7 +200,12 @@ test('session_start and session_tag', async () => {
   hub.online.add('w_b');
   const p = await collab.createProject(u, { name: 'P', paths: { w_b: '/b/p' } });
   hub.outcomes.set('sessions.create', { ok: true, result: { session: session('s-new') } });
-  assert.deepEqual(await ok(asUser, 'session_start', { workerId: 'w_b', prompt: 'hi', projectId: p.id }), { sessionId: 's-new' });
+  assert.deepEqual(await ok(asUser, 'session_start', { workerId: 'w_b', prompt: 'hi', projectId: p.id }), {
+    sessionId: 's-new',
+    workerId: 'w_b',
+    title: 't',
+    cwd: '/',
+  });
   const a0 = hub.rpcs[0]!.args as Record<string, unknown>;
   assert.equal(hub.rpcs[0]!.op, 'sessions.create');
   assert.match(String(a0.clientMsgId), /^tool-.+/);
@@ -212,6 +217,132 @@ test('session_start and session_tag', async () => {
   const a2 = hub.rpcs[2]!.args as Record<string, unknown>;
   assert.equal('cwd' in a2, false); assert.equal('projectId' in a2, false);
   assert.equal((await errCode(asUser, 'session_start', { workerId: 'w_b', prompt: 'z', projectId: 'p_nope' })).code, 'not_found');
+
+  // offer mode returns inline proposal without calling worker RPC
+  const rpcCountBeforeOffer = hub.rpcs.length;
+  const offerRes = await ok(asUser, 'session_start', {
+    initiation: 'offer',
+    workerId: 'w_b',
+    title: '重构 studio 材质管线',
+    name: 'studio',
+    prompt: '把 PBR 材质导出拆成独立模块',
+    background: '当前顶层会话在排查渲染帧率',
+    useWorktree: true,
+    branchName: 'feat/studio-pbr',
+  });
+  assert.equal(offerRes.offered, true);
+  assert.equal(offerRes.title, '重构 studio 材质管线');
+  assert.equal(offerRes.linkName, 'studio');
+  assert.equal(offerRes.useWorktree, true);
+  assert.equal(hub.rpcs.length, rpcCountBeforeOffer);
+
+  // worker caller spawning child card inherits parent workerId/cwd/runtime/model and supports session_message + session_recap
+  const asParentSession: ToolCaller = { userId: u, workerId: 'w_b', sessionId: 's-parent' };
+  await collab.onIndex('w_b', {
+    t: 'index',
+    full: false,
+    sessions: [
+      {
+        ...sessionIndexEntry(session('s-parent', { title: '顶层总控', cwd: '/b/p', projectId: p.id })),
+        runtime: 'claude',
+        model: 'claude-sonnet-4-6',
+      },
+    ],
+    removed: [],
+  });
+  hub.outcomes.set('sessions.create', {
+    ok: true,
+    result: {
+      session: {
+        ...session('s-child', { title: 'Studio 子卡', cwd: '/b/p-wt', projectId: p.id }),
+        parentSessionId: 's-parent',
+        parentWorkerId: 'w_b',
+        linkName: 'studio',
+        gitBranch: 'card/studio',
+      },
+    },
+  });
+  const spawned = await ok(asParentSession, 'session_start', {
+    initiation: 'user_asked',
+    title: 'Studio 子卡',
+    name: 'studio',
+    prompt: '实现 PBR',
+    background: '主卡在做 UI',
+    useWorktree: true,
+  });
+  assert.deepEqual(spawned, {
+    sessionId: 's-child',
+    workerId: 'w_b',
+    title: 'Studio 子卡',
+    cwd: '/b/p-wt',
+    linkName: 'studio',
+    gitBranch: 'card/studio',
+  });
+  const createChildArgs = hub.rpcs.at(-1)!.args as Record<string, unknown>;
+  assert.equal(createChildArgs.parentSessionId, 's-parent');
+  assert.equal(createChildArgs.parentWorkerId, 'w_b');
+  assert.equal(createChildArgs.linkName, 'studio');
+  assert.equal(createChildArgs.useWorktree, true);
+  assert.equal(createChildArgs.runtime, 'claude');
+  assert.equal(createChildArgs.model, 'claude-sonnet-4-6');
+  assert.match(String(createChildArgs.text), /背景（来自父会话 「顶层总控」 \(s-parent\)）：/);
+
+  // index child session so handle lookup works for session_list(linkedOnly), session_message, session_recap
+  await collab.onIndex('w_b', {
+    t: 'index',
+    full: false,
+    sessions: [
+      {
+        ...sessionIndexEntry(session('s-child', { title: 'Studio 子卡', cwd: '/b/p-wt', projectId: p.id })),
+        parentSessionId: 's-parent',
+        parentWorkerId: 'w_b',
+        linkName: 'studio',
+        gitBranch: 'card/studio',
+      },
+    ],
+    removed: [],
+  });
+  const linkedList = (await ok(asParentSession, 'session_list', { linkedOnly: true })).sessions as any[];
+  assert.deepEqual(linkedList.map((s) => s.sessionId).sort(), ['s-child', 's-parent']);
+
+  hub.outcomes.set('messages.send', { ok: true, result: { queued: false } });
+  const msgRes = await ok(asParentSession, 'session_message', {
+    to: 'studio',
+    summary: '接口已冻结',
+    message: '纹理压缩格式统一走 KTX2',
+  });
+  assert.deepEqual(msgRes, {
+    delivered: true,
+    queued: false,
+    toWorkerId: 'w_b',
+    toSessionId: 's-child',
+    toTitle: 'Studio 子卡',
+    toName: 'studio',
+  });
+  assert.match(String((hub.rpcs.at(-1)!.args as any).text), /<peer-session-message/);
+
+  const asChildSession: ToolCaller = { userId: u, workerId: 'w_b', sessionId: 's-child' };
+  hub.outcomes.set('sessions.update', {
+    ok: true,
+    result: { session: { ...session('s-child'), recap: '已完成 PBR 导出并通过构建' } },
+  });
+  const recapRes = await ok(asChildSession, 'session_recap', { recap: '已完成 PBR 导出并通过构建' });
+  assert.deepEqual(recapRes, { ok: true, sessionId: 's-child', recap: '已完成 PBR 导出并通过构建' });
+  assert.deepEqual(hub.rpcs.at(-1)!.args, { sessionId: 's-child', recap: '已完成 PBR 导出并通过构建' });
+
+  // parent sends message back via "top" handle from child
+  const msgToTop = await ok(asChildSession, 'session_message', {
+    to: 'top',
+    summary: 'PBR 导出就绪',
+    message: '分支 card/studio 可以合并了',
+  });
+  assert.deepEqual(msgToTop, {
+    delivered: true,
+    queued: false,
+    toWorkerId: 'w_b',
+    toSessionId: 's-parent',
+    toTitle: '顶层总控',
+  });
 
   hub.outcomes.set('sessions.update', { ok: true, result: { session: session('s-new', { projectId: p.id }) } });
   assert.deepEqual(await ok(asUser, 'session_tag', { workerId: 'w_b', sessionId: 's-new', projectId: p.id }), { ok: true });

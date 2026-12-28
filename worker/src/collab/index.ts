@@ -29,7 +29,11 @@ const defaultScheduleRetry: ScheduleRetry = (fn, ms) => {
   return () => clearTimeout(t);
 };
 
-export type CollabHooks = Required<Pick<HostDeps, 'extraTools' | 'systemPromptAppend' | 'autoProject' | 'onTagged' | 'callTool'>>;
+export type CollabHooks = Required<
+  Pick<HostDeps, 'extraTools' | 'systemPromptAppend' | 'turnContextPrefix' | 'autoProject' | 'onTagged' | 'callTool'>
+>;
+
+const SESSION_INDEX_MUTATING_TOOLS = new Set(['session_start', 'session_recap', 'session_message', 'session_tag']);
 
 export function createCollab(o: { config: WorkerConfig; workerId: string; scheduleRetry?: ScheduleRetry }): {
   hooks: CollabHooks;
@@ -48,9 +52,25 @@ export function createCollab(o: { config: WorkerConfig; workerId: string; schedu
     return o.config.defaultCwd;
   };
 
+  const maybeInvalidateSessions = (name: string, ok: boolean): void => {
+    if (ok && SESSION_INDEX_MUTATING_TOOLS.has(name)) {
+      cache.invalidateSessionIndex();
+    }
+  };
+
   const hooks: CollabHooks = {
-    extraTools: (meta) => createCollabTools(() => link, meta.id, meta.cwd),
+    extraTools: (meta) =>
+      createCollabTools(
+        () => link,
+        meta.id,
+        meta.cwd,
+        (name, out) => maybeInvalidateSessions(name, out.ok),
+      ),
     systemPromptAppend: (meta) => cache.systemPromptAppend(meta),
+    turnContextPrefix: async (meta) => {
+      const localSessions = attachedHost ? attachedHost.list({ kinds: ['chat'] }) : [];
+      return cache.linkedSessionsReminder(meta, localSessions);
+    },
     autoProject: (cwd) => cache.matchProject(cwd),
     onTagged: (projectId) => cache.prefetchMemory('project', projectId),
     callTool: async (name, args, sessionId) => {
@@ -68,7 +88,9 @@ export function createCollab(o: { config: WorkerConfig; workerId: string; schedu
           };
         }
       }
-      return link.callTool(name, wireArgs, sessionId);
+      const out = await link.callTool(name, wireArgs, sessionId);
+      maybeInvalidateSessions(name, out.ok);
+      return out;
     },
   };
 

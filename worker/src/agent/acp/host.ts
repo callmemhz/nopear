@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, extname, isAbsolute, join, resolve } from 'node:path';
 import { randomId } from '@nopear/core/crypto';
 import { DOT_WAR_ROOM_SYSTEM_PROMPT, isDotSession } from '@nopear/core/dot';
+import { LINKED_SESSIONS_SYSTEM_GUIDE, sanitizeLinkName } from '@nopear/core/linkedSessions';
 import {
   AGENT_RUNTIMES, PAGE_DEFAULT, PAGE_MAX, SNAPSHOT_PAGE, TOOL_PROGRESS_MAX_CHARS, VISION_MEDIA_TYPES,
   type AgentRuntime, type ApprovalMode, type Attachment, type Block, type Message, type MessageNotice,
@@ -16,6 +17,7 @@ import {
 import type { WorkerConfig } from '../../config';
 import { OpError } from '../../errors';
 import type { BlobStore } from '../blobs';
+import { prepareSessionWorktree } from '../git-worktree';
 import { toWebp } from '../image-normalize';
 import { previewOf } from '../mapping';
 import type { CliSessionRef, MetaStore, SessionMeta } from '../meta-store';
@@ -65,6 +67,8 @@ export interface CliHostDeps {
   onTagged?: (projectId: string) => Promise<void>;
   /** Optional system-prompt appendix (global + project memory) injected into new CLI sessions. */
   systemPromptAppend?: (meta: SessionMeta) => string | undefined;
+  /** Optional dynamic per-turn prefix (e.g. `<linked-sessions-reminder>`) prepended to outbound prompts without persisting in transcript. */
+  turnContextPrefix?: (meta: SessionMeta) => Promise<string | undefined>;
   /** Optional SaaS collaboration tool executor exposed to CLI sessions via loopback MCP. */
   callTool?: CallToolFn;
   /** Optional worker-local tools exposed alongside SaaS tools via loopback MCP. */
@@ -425,8 +429,22 @@ export class AcpSessionHost {
   ): Promise<SessionMeta> {
     const runtime = args.runtime;
     this.assertRuntimeAvailable(runtime);
-    const cwd = opts.cwd ?? args.cwd ?? this.deps.config.defaultCwd;
-    mkdirSync(cwd, { recursive: true });
+    const baseCwd = opts.cwd ?? args.cwd ?? this.deps.config.defaultCwd;
+    mkdirSync(baseCwd, { recursive: true });
+    const cleanLinkName = sanitizeLinkName(args.linkName);
+    let cwd = baseCwd;
+    let gitBranch: string | undefined;
+    if (args.useWorktree) {
+      const wt = await prepareSessionWorktree({
+        baseCwd,
+        nopearHome: this.deps.config.home,
+        branchName: args.branchName,
+        linkName: cleanLinkName,
+        sourceBranch: args.sourceBranch,
+      });
+      cwd = wt.cwd;
+      gitBranch = wt.gitBranch;
+    }
     const id = `cli_${randomId(10)}`;
     const sessionFile = join(this.deps.config.sessionsDir, `${id}.cli.jsonl`);
     const now = nowIso();
@@ -450,10 +468,12 @@ export class AcpSessionHost {
       approvalMode: args.approvalMode ?? 'yolo',
       titleSource: opts.title !== undefined || args.title !== undefined ? 'user' : 'prompt',
     };
-    const projectId = opts.projectId ?? args.projectId ?? this.deps.autoProject?.(cwd);
+    const projectId = opts.projectId ?? args.projectId ?? this.deps.autoProject?.(baseCwd);
     if (projectId) meta.projectId = projectId;
     if (args.parentSessionId) meta.parentSessionId = args.parentSessionId;
     if (args.parentWorkerId) meta.parentWorkerId = args.parentWorkerId;
+    if (cleanLinkName) meta.linkName = cleanLinkName;
+    if (gitBranch) meta.gitBranch = gitBranch;
     if (args.isDot) meta.isDot = true;
     await this.deps.meta.put(meta);
     await this.ensureLive(id);
@@ -496,13 +516,31 @@ export class AcpSessionHost {
       if (args[k] !== undefined) (patch as Record<string, unknown>)[k] = args[k];
     }
     if (args.title !== undefined) patch.titleSource = 'user';
+    const unsetKeys: Array<keyof SessionMeta> = [];
     const tag = args.projectId;
     if (tag !== undefined && tag !== null && (typeof tag !== 'string' || !tag)) {
       throw new OpError('bad_request', 'projectId must be a non-empty string or null');
     }
     if (tag) patch.projectId = tag;
+    else if (tag === null) unsetKeys.push('projectId');
 
-    await this.deps.meta.patch(cur.id, patch, tag === null ? ['projectId'] : []);
+    if (args.linkName !== undefined) {
+      const clean = args.linkName === null ? undefined : sanitizeLinkName(args.linkName);
+      if (clean) patch.linkName = clean;
+      else unsetKeys.push('linkName');
+    }
+    if (args.recap !== undefined) {
+      const clean = typeof args.recap === 'string' ? args.recap.trim().slice(0, 400) : '';
+      if (clean) patch.recap = clean;
+      else unsetKeys.push('recap');
+    }
+    if (args.gitBranch !== undefined) {
+      const clean = typeof args.gitBranch === 'string' ? args.gitBranch.trim().slice(0, 120) : '';
+      if (clean) patch.gitBranch = clean;
+      else unsetKeys.push('gitBranch');
+    }
+
+    await this.deps.meta.patch(cur.id, patch, unsetKeys);
     if (tag && this.deps.onTagged) await this.deps.onTagged(tag).catch(() => {});
 
     const updated = this.metaOf(cur.id);
@@ -557,9 +595,11 @@ export class AcpSessionHost {
         live.supportsSteering
       ) {
         try {
+          const turnPrefix = (await this.deps.turnContextPrefix?.(live.meta).catch(() => undefined))?.trim() ?? '';
+          const steerText = turnPrefix ? `${turnPrefix}\n\n${item.promptText}` : item.promptText;
           const res = await live.client.steer({
             sessionId: live.acpSessionId,
-            prompt: [{ type: 'text', text: item.promptText }],
+            prompt: [{ type: 'text', text: steerText }],
           });
           if (res?.outcome === 'injected' || res?.outcome === 'startedNewTurn') {
             if (live.heldForBackgroundSubagents) {
@@ -1317,6 +1357,9 @@ export class AcpSessionHost {
     if (m.projectId) s.projectId = m.projectId;
     if (m.parentSessionId) s.parentSessionId = m.parentSessionId;
     if (m.parentWorkerId) s.parentWorkerId = m.parentWorkerId;
+    if (m.linkName) s.linkName = m.linkName;
+    if (m.recap) s.recap = m.recap;
+    if (m.gitBranch) s.gitBranch = m.gitBranch;
     if (m.isDot) s.isDot = true;
     return s;
   }
@@ -1587,7 +1630,8 @@ export class AcpSessionHost {
           '- 若目标网页需要用户手动登录或过验证码：直接调用 `browser`（`action: "navigate", url: "..."`），客户端右侧会自动弹出该页面供用户直接登录；也可在回复中附上 `[👉 点击聚焦内置浏览器](#nopear-browser)`，用户说登录完成后再调用 `browser`（`action: "snapshot"` 或 `"tabs"`）继续操作。',
         ].join('\n')
       : '';
-    const sharedMemory = [baseMemory, browserGuidance].filter(Boolean).join('\n\n');
+    const linkedGuidance = this.deps.callTool ? LINKED_SESSIONS_SYSTEM_GUIDE : '';
+    const sharedMemory = [baseMemory, browserGuidance, linkedGuidance].filter(Boolean).join('\n\n');
     const mcpServers = await this.mcpServersFor(live.meta.id);
 
     const spec = buildAcpLaunchSpec(runtime, this.deps.config, {
@@ -2190,8 +2234,10 @@ export class AcpSessionHost {
     const runtime = live.meta.runtime as CliRuntime;
     try {
       const { client, sessionId, contextPrefix } = await this.ensureAcpSession(live, priorMessages);
+      const turnPrefix = (await this.deps.turnContextPrefix?.(live.meta).catch(() => undefined))?.trim() ?? '';
       if (live.aborted) throw new Error('aborted');
-      const finalPromptText = contextPrefix ? `${contextPrefix}\n\n${item.promptText}` : item.promptText;
+      const combinedPrefix = [contextPrefix, turnPrefix].filter(Boolean).join('\n\n');
+      const finalPromptText = combinedPrefix ? `${combinedPrefix}\n\n${item.promptText}` : item.promptText;
       const contentBlocks: AcpContentBlock[] = [{ type: 'text', text: finalPromptText }];
 
       await client.prompt({ sessionId, prompt: contentBlocks });

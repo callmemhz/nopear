@@ -7,7 +7,24 @@ import { engine, useEngine } from '../engine';
 import { isDesktopApp } from '../lib/desktop';
 import { relativeTime } from '../lib/format';
 import { clearUnreadFor, useUnreadMap, type UnreadEntry } from '../lib/notifications';
-import { buildSessionUrl, filterSessions, formatDotTitle, groupSessions, isDotSession, loadCollapsed, matchesSearch, saveCollapsed, sessionActivity, SESSION_ACTIVITY_LABEL, UNGROUPED, type SessionActivity, type SessionFilter, type SessionGroup } from '@nopear/core';
+import {
+  buildSessionForest,
+  buildSessionUrl,
+  filterSessions,
+  formatDotTitle,
+  groupSessions,
+  isDotSession,
+  loadCollapsed,
+  matchesSearch,
+  saveCollapsed,
+  sessionActivity,
+  SESSION_ACTIVITY_LABEL,
+  UNGROUPED,
+  type SessionActivity,
+  type SessionFilter,
+  type SessionGroup,
+  type SessionTreeNode,
+} from '@nopear/core';
 import { reportError } from '../routes/root';
 import { clearDragEvent, encodeDragEvent } from '../workbench/DesktopWorkbench';
 import { collectLeaves, getActiveTab, resolveChatTargetLeaf, sameRef, useWorkbench } from '../workbench/splitTree';
@@ -19,6 +36,7 @@ export type SessionSortMode = 'project' | 'time';
 /** Project filter values: '' = any project, NO_PROJECT = untagged sessions, else a project id. */
 export const NO_PROJECT = UNGROUPED;
 const COLLAPSED_KEY = 'nopear.sidebarCollapsed';
+const PARENT_COLLAPSED_KEY = 'nopear.collapsedParentSessions.v1';
 const GROUP_PAGE_SIZE = 10;
 const GROUP_PAGE_STEP = 20;
 const FLAT_PAGE_SIZE = 30;
@@ -65,8 +83,32 @@ const STATUS_BAR: Record<Exclude<SessionActivity, 'idle'>, string> = {
 
 const actionBtn = 'grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-active hover:text-ink';
 
-function Row({ s, density, showAgentBadge = false, unread, isChild = false, crossMachine = false, projectName, onSelect }: {
-  s: Session; density: SessionDensity; showAgentBadge?: boolean; unread?: UnreadEntry; isChild?: boolean; crossMachine?: boolean; projectName?: string; onSelect?: () => void;
+function Row({
+  s,
+  density,
+  showAgentBadge = false,
+  unread,
+  isChild = false,
+  crossMachine = false,
+  projectName,
+  descendantCount = 0,
+  hasActiveDescendant = false,
+  childrenCollapsed = false,
+  onToggleChildren,
+  onSelect,
+}: {
+  s: Session;
+  density: SessionDensity;
+  showAgentBadge?: boolean;
+  unread?: UnreadEntry;
+  isChild?: boolean;
+  crossMachine?: boolean;
+  projectName?: string;
+  descendantCount?: number;
+  hasActiveDescendant?: boolean;
+  childrenCollapsed?: boolean;
+  onToggleChildren?: () => void;
+  onSelect?: () => void;
 }) {
   const desktop = isDesktopApp();
   const params = useParams({ strict: false }) as { sessionId?: string; workerId?: string };
@@ -171,17 +213,19 @@ function Row({ s, density, showAgentBadge = false, unread, isChild = false, cros
   const tip = desktop
     ? `${baseTip}\n(单击：已打开则直接跳转，未打开则新建标签 · ⌘单击分屏 · 右键更多)`
     : baseTip;
-  const previewText = s.preview?.replace(/\s+/g, ' ').trim();
+  const previewText = (s.recap || s.preview || '').replace(/\s+/g, ' ').trim();
   const detailed = density === 'detailed';
   const activity = sessionActivity({ status: s.status, taskCount: s.taskCount });
   const barTone =
     activity !== 'idle'
       ? STATUS_BAR[activity]
-      : active
-        ? 'bg-accent'
-        : openInOtherPane
-          ? 'bg-accent/45'
-          : '';
+      : childrenCollapsed && hasActiveDescendant
+        ? STATUS_BAR.running
+        : active
+          ? 'bg-accent'
+          : openInOtherPane
+            ? 'bg-accent/45'
+            : '';
   return (
     <>
     <Link
@@ -234,7 +278,30 @@ function Row({ s, density, showAgentBadge = false, unread, isChild = false, cros
         />
       )}
       <div className="flex w-full items-center gap-1.5">
-        {isChild && <span className="shrink-0 text-[11px] text-faint" aria-hidden="true">↳</span>}
+        {descendantCount > 0 && onToggleChildren ? (
+          <button
+            type="button"
+            data-testid="toggle-child-sessions"
+            aria-label={childrenCollapsed ? `展开 ${descendantCount} 个子会话` : '折叠子会话'}
+            aria-expanded={!childrenCollapsed}
+            title={childrenCollapsed ? `展开 ${descendantCount} 个子会话` : '折叠子会话树'}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onToggleChildren();
+            }}
+            className="grid h-4 w-4 shrink-0 place-items-center rounded text-subtle hover:bg-active hover:text-ink"
+          >
+            <Icon name="chevronRight" size={11} className={`transition-transform ${childrenCollapsed ? '' : 'rotate-90'}`} />
+          </button>
+        ) : (
+          isChild && <span className="shrink-0 text-[11px] text-faint" aria-hidden="true">↳</span>
+        )}
+        {isChild && s.linkName && (
+          <span className="max-w-[76px] shrink-0 truncate rounded bg-accent/12 px-1 py-0.2 font-mono text-[10px] font-medium text-accent" title={`关联子卡标识: #${s.linkName}`}>
+            #{s.linkName}
+          </span>
+        )}
         {showAgentBadge && s.runtime && s.runtime !== 'pi' && (
           <span className="shrink-0 rounded bg-active px-1 py-0.5 text-[10px] font-medium uppercase text-subtle" title={`引擎: ${s.runtime}`}>
             {s.runtime === 'claude' ? 'CC' : s.runtime === 'codex' ? 'CX' : s.runtime === 'agy' ? 'AGY' : 'GK'}
@@ -270,6 +337,20 @@ function Row({ s, density, showAgentBadge = false, unread, isChild = false, cros
           <span className={`flex min-w-0 flex-1 items-center gap-1 ${unread ? 'font-semibold' : ''}`}>
             {isDotSession(s) && <Icon name="target" size={12} className="shrink-0 text-accent" />}
             <span className="truncate">{(isDotSession(s) ? s.title.replace(/^🎯\s*/, '') : s.title) || '未命名会话'}</span>
+          </span>
+        )}
+        {childrenCollapsed && descendantCount > 0 && (
+          <span
+            data-testid="collapsed-descendant-badge"
+            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.2 text-[10px] font-medium ${
+              hasActiveDescendant
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : 'bg-active text-subtle'
+            }`}
+            title={`包含 ${descendantCount} 个关联子会话${hasActiveDescendant ? '（运行中）' : ''}`}
+          >
+            {hasActiveDescendant && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />}
+            <span>+{descendantCount}</span>
           </span>
         )}
         {ownerGroupName !== null && (
@@ -576,6 +657,13 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
   const projects = useEngine((s) => s.projects);
   const unread = useUnreadMap();
   const { collapsed, toggle } = useCollapsedGroups();
+  const [collapsedParents, setCollapsedParents] = useState(() => loadCollapsed(ls(), PARENT_COLLAPSED_KEY));
+  const toggleParent = useCallback((key: string) => setCollapsedParents((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    saveCollapsed(ls(), PARENT_COLLAPSED_KEY, next);
+    return next;
+  }), []);
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [flatLimit, setFlatLimit] = useState(FLAT_PAGE_SIZE);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
@@ -595,7 +683,7 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
   }, [sortMode, allSessions, filter, project, query]);
   const pinned = sortMode === 'time' ? flat.pinned : grouped.pinned;
   const { groups, archivedGroups } = grouped;
-  const { childrenByParent, nestedChildKeys } = useMemo(() => {
+  const { nodeByKey, nestedChildKeys } = useMemo(() => {
     const all: Session[] = sortMode === 'time'
       ? [...flat.pinned, ...flat.rest]
       : [
@@ -603,27 +691,28 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
           ...grouped.groups.flatMap((g) => g.sessions),
           ...grouped.archivedGroups.flatMap((g) => g.sessions),
         ];
-    const present = new Set(all.map((s) => sessionKey(s.workerId, s.id)));
-    const byParent = new Map<string, Session[]>();
+    const forest = buildSessionForest(all);
+    const byKey = new Map<string, SessionTreeNode>();
     const nested = new Set<string>();
-    for (const s of all) {
-      if (!s.parentSessionId) continue;
-      const selfKey = sessionKey(s.workerId, s.id);
-      const pKey = sessionKey(s.parentWorkerId ?? s.workerId, s.parentSessionId);
-      if (pKey === selfKey || !present.has(pKey)) continue;
-      let list = byParent.get(pKey);
-      if (!list) { list = []; byParent.set(pKey, list); }
-      list.push(s);
-      nested.add(selfKey);
-    }
-    return { childrenByParent: byParent, nestedChildKeys: nested };
+    const indexNodes = (nodes: readonly SessionTreeNode[]) => {
+      for (const n of nodes) {
+        byKey.set(n.key, n);
+        if (n.depth > 0) nested.add(n.key);
+        if (n.children.length > 0) indexNodes(n.children);
+      }
+    };
+    indexNodes(forest);
+    return { nodeByKey: byKey, nestedChildKeys: nested };
   }, [sortMode, flat, grouped]);
   const searching = query.trim() !== '';
   const archivedOpen = searching || showArchivedProjects;
 
-  const renderTree = (s: Session, depth = 0, parentWorkerId?: string): React.ReactNode => {
+  const renderTree = (s: Session, nodeOverride?: SessionTreeNode): React.ReactNode => {
     const k = sessionKey(s.workerId, s.id);
-    const kids = depth < 4 ? childrenByParent.get(k) : undefined;
+    const node = nodeOverride ?? nodeByKey.get(k);
+    const kids = node?.children ?? [];
+    const depth = node?.depth ?? 0;
+    const isCollapsed = !searching && kids.length > 0 && collapsedParents.has(k);
     const projectName = sortMode === 'time' && s.projectId ? projects[s.projectId]?.name : undefined;
     return (
       <div key={k}>
@@ -633,13 +722,17 @@ export function SessionList({ filter, project = '', query = '', density = 'compa
           showAgentBadge={showAgentBadge}
           unread={unread[k]}
           isChild={depth > 0}
-          crossMachine={depth > 0 && parentWorkerId !== undefined && parentWorkerId !== s.workerId}
+          crossMachine={Boolean(node?.crossMachine)}
           projectName={projectName}
+          descendantCount={node?.descendantCount ?? 0}
+          hasActiveDescendant={Boolean(node?.hasActiveDescendant)}
+          childrenCollapsed={isCollapsed}
+          onToggleChildren={kids.length > 0 ? () => toggleParent(k) : undefined}
           onSelect={onSelect}
         />
-        {kids && kids.length > 0 && (
+        {kids.length > 0 && !isCollapsed && (
           <div className="ml-3 border-l border-line/70 pl-1.5" data-testid="child-sessions">
-            {kids.map((c) => renderTree(c, depth + 1, s.workerId))}
+            {kids.map((c) => renderTree(c.session, c))}
           </div>
         )}
       </div>

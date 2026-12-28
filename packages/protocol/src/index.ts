@@ -75,6 +75,12 @@ export interface Session {
   /** Parent session when spawned via `session_start` (supports cross-machine parent). */
   parentSessionId?: string;
   parentWorkerId?: string;
+  /** Short handle in a linked-session tree (e.g. `studio`, `v2`, `boing-timelapse`). */
+  linkName?: string;
+  /** Latest 1-2 sentence milestone recap posted via `session_recap` (`wrap_up`). */
+  recap?: string;
+  /** Active git branch when running inside an isolated git worktree (`useWorktree: true`). */
+  gitBranch?: string;
   /** Persistent War Room (Dot) coordinator session flag. */
   isDot?: boolean;
   title: string;
@@ -269,6 +275,7 @@ export interface SessionIndexEntry {        // SaaS 维护的跨机器会话索�
   status: SessionStatus; projectId: string | null; cwd: string;
   runtime?: AgentRuntime; model?: string;
   parentSessionId?: string | null; parentWorkerId?: string | null;
+  linkName?: string | null; recap?: string | null; gitBranch?: string | null;
   createdAt: string; lastActivityAt: string;
 }
 /**
@@ -579,6 +586,9 @@ export function sessionIndexEntry(s: Session): SessionIndexEntry {
     ...(s.model ? { model: s.model } : {}),
     ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
     ...(s.parentWorkerId ? { parentWorkerId: s.parentWorkerId } : {}),
+    ...(s.linkName ? { linkName: s.linkName } : {}),
+    ...(s.recap ? { recap: s.recap } : {}),
+    ...(s.gitBranch ? { gitBranch: s.gitBranch } : {}),
     createdAt: s.createdAt, lastActivityAt: s.lastActivityAt,
   };
 }
@@ -588,11 +598,11 @@ export type ToolName =
   | 'project_list' | 'project_get' | 'project_create' | 'project_update'
   | 'card_list' | 'card_create' | 'card_update' | 'card_move'
   | 'memory_get' | 'memory_update' | 'machine_list'
-  | 'session_list' | 'session_history' | 'session_start' | 'session_send' | 'session_stop' | 'session_wait' | 'session_tag'
+  | 'session_list' | 'session_history' | 'session_start' | 'session_send' | 'session_message' | 'session_recap' | 'session_stop' | 'session_wait' | 'session_tag'
   | 'app_list' | 'app_deploy' | 'app_update' | 'app_logs' | 'app_delete';
 /** Tools that need SaaS to read/write worker session data; unavailable while E2E is on. */
 export const SESSION_CLASS_TOOLS: readonly ToolName[] = [
-  'session_history', 'session_start', 'session_send', 'session_stop', 'session_wait', 'session_tag',
+  'session_history', 'session_start', 'session_send', 'session_message', 'session_recap', 'session_stop', 'session_wait', 'session_tag',
 ];
 export interface JsonObjectSchema {
   type: 'object'; properties: Record<string, JsonSchema>; required?: readonly string[]; additionalProperties?: false | JsonSchema; description?: string;
@@ -672,24 +682,37 @@ export const TOOL_CATALOG: readonly ToolDef[] = [
   { name: 'machine_list', description: '机器 + 在线状态 + 各机器 running 状态的卡', parameters: obj({}) },
   {
     name: 'session_list',
-    description: '跨机器会话索引（同 GET /api/sessions）；E2E 开关下都可用',
+    description: '跨机器会话索引（同 GET /api/sessions）；传 linkedOnly:true 时只返回当前会话所在派生树（父/子/兄弟/孙会话，含短代号 linkName、状态、分支与 recap）；E2E 开关下都可用',
     parameters: obj({
-      projectId: str(), workerId: str(), q: str('标题/预览不区分大小写子串匹配'), limit: { type: 'integer', minimum: 1, maximum: 500 },
+      projectId: str(), workerId: str(), q: str('标题/预览不区分大小写子串匹配'),
+      linkedOnly: bool('仅列出与当前会话同一棵派生树的关联会话'),
+      limit: { type: 'integer', minimum: 1, maximum: 500 },
     }),
   },
   {
     name: 'session_history',
-    description: '读某台机器某个会话的历史消息（代理 messages.page），返回 {messages:[{role, ts, text}]}；E2E 开启时不可用',
-    parameters: obj({ workerId: str(), sessionId: str(), limit: { type: 'integer', minimum: 1, maximum: PAGE_MAX } }, ['workerId', 'sessionId']),
+    description: '读某台机器某个会话的历史消息（代理 messages.page）；sessionId 可传会话 ID 或关联会话短代号（如 "studio" / "top"），workerId 缺省时自动按索引或当前机器解析；返回 {messages:[{role, ts, text}]}；E2E 开启时不可用',
+    parameters: obj({ workerId: str(), sessionId: str('目标 sessionId 或关联会话短代号 linkName'), limit: { type: 'integer', minimum: 1, maximum: PAGE_MAX } }, ['sessionId']),
   },
   {
     name: 'session_start',
-    description: '在指定机器上派生新会话（代理 sessions.create）；默认继承当前会话的 runtime/model；跨机器派活需在账号设置中开启「跨机器派生会话」；返回 {sessionId}；E2E 开启时不可用',
+    description: '在当前会话内「开卡」派生关联子会话（支持多层无限嵌套与跨会话自动互感）。两种模式：1) initiation="user_asked"（默认）：用户明确让开卡/新开子会话时立即拉起，在聊天流生成可点击的实时子会话卡；2) initiation="offer"：讨论中浮现独立大支线时先弹提案卡，由用户在卡上确认机器/引擎/worktree 后一键启动。workerId 缺省为当前机器（跨机器派活需开启「跨机器派生会话」）；同仓库并行改代码可传 useWorktree:true 自动建独立 git worktree 分支隔离；E2E 开启时不可用',
     parameters: obj({
-      workerId: str(), prompt: str(), title: str(), projectId: str(), cwd: str(),
-      runtime: { type: 'string', enum: AGENT_RUNTIMES }, model: str(),
+      initiation: { type: 'string', enum: ['user_asked', 'offer'], description: 'user_asked=直接拉起子会话；offer=在聊天流展示提案卡交由用户一键确认启动' },
+      workerId: str('目标机器 ID；缺省为当前会话所在机器'),
+      title: str('子会话卡片标题（如 "推荐服务：榜单接口带上横版视频"）'),
+      name: str('短代号 linkName（小写字母/数字/连字符，如 "feed-hot-video"、"studio"、"v2"），供关联会话互相感知与点对点发消息使用'),
+      prompt: str('交给子会话的自包含任务说明（目标、涉及文件/目录、验收标准）'),
+      background: str('从当前对话提炼的几句背景上下文，帮助子会话无缝衔接'),
+      projectId: str(),
+      cwd: str(),
+      useWorktree: bool('是否在独立 git worktree 中启动，避免多张卡同时改同一工作目录产生未提交代码冲突'),
+      branchName: str('useWorktree:true 时新建/检出的分支名（缺省用 name）'),
+      sourceBranch: str('useWorktree:true 时的基线引用（如 "origin/main" 或 "HEAD"）'),
+      runtime: { type: 'string', enum: AGENT_RUNTIMES },
+      model: str(),
       approvalMode: { type: 'string', enum: APPROVAL_MODES },
-    }, ['workerId', 'prompt']),
+    }, ['prompt']),
   },
   {
     name: 'session_send',
@@ -698,6 +721,23 @@ export const TOOL_CATALOG: readonly ToolDef[] = [
       workerId: str(), sessionId: str(), prompt: str(),
       delivery: { type: 'string', enum: ['followUp', 'steer'] },
     }, ['workerId', 'sessionId', 'prompt']),
+  },
+  {
+    name: 'session_message',
+    description: '给同一派生树（或账号下）的另一个关联会话发点对点同行消息（跨引擎、跨机器通用）：例如主会话拍板了新方向、接口变更或暂停某项工作，通知子卡/兄弟卡/父卡。to 可填短代号（如 "studio"、"top"、"v2"）或 sessionId；对方空闲时自动唤醒处理，运行中时按 delivery 入队；E2E 开启时不可用',
+    parameters: obj({
+      to: str('目标会话短代号 linkName（如 "studio"、"top"）、sessionId 或 "workerId/sessionId"'),
+      summary: str('一句话消息主题（展示在聊天消息卡片标题上）'),
+      message: str('完整同行消息正文（说明背景、用户原话或需要对方配合的改动，以及是否需要回复）'),
+      delivery: { type: 'string', enum: ['followUp', 'steer'] },
+    }, ['to', 'summary', 'message']),
+  },
+  {
+    name: 'session_recap',
+    description: '更新当前会话的一句话阶段结论（类似 wrap_up）：在完成一个里程碑或收尾时调用，父会话里的内联子会话卡和整棵关联树的实时状态雷达会立即同步显示这条结论；E2E 开启时不可用',
+    parameters: obj({
+      recap: str('1-2 句大白话阶段进展或收尾结论（做了什么、推到哪个分支/commit、还有什么待用户拍板）'),
+    }, ['recap']),
   },
   {
     name: 'session_stop',
@@ -894,6 +934,8 @@ export interface RpcCatalog {
       text: string; clientMsgId: string; cwd?: string; title?: string; runtime?: AgentRuntime; model?: string; thinking?: ThinkingLevel; approvalMode?: ApprovalMode; attachments?: Attachment[];
       projectId?: string;
       parentSessionId?: string; parentWorkerId?: string;
+      linkName?: string; recap?: string; gitBranch?: string;
+      useWorktree?: boolean; branchName?: string; sourceBranch?: string;
       isDot?: boolean;
     };
     result: { session: Session };
@@ -902,6 +944,7 @@ export interface RpcCatalog {
     args: SessionRef & {
       title?: string; pinned?: boolean; starred?: boolean; archived?: boolean; isDot?: boolean; runtime?: AgentRuntime; model?: string; thinking?: ThinkingLevel; approvalMode?: ApprovalMode;
       projectId?: string | null;
+      linkName?: string | null; recap?: string | null; gitBranch?: string | null;
     };
     result: { session: Session };
   };

@@ -1,9 +1,16 @@
 // Tool executor — tool catalog, shared by MCP, POST /api/tools/:name and tunnel `t:'tool'`.
+import {
+  formatChildSessionPrompt,
+  formatPeerSessionMessage,
+  resolveLinkedSessionFamily,
+  resolveLinkedTarget,
+  sanitizeLinkName,
+} from '@nopear/core/linkedSessions';
 import { randomId } from '@nopear/core/crypto';
 import {
   CARD_STATES, SESSION_CLASS_TOOLS, validateToolArgs,
   type AppLogLevel, type AppVisibility, type Block, type CardMoveState, type CardPatch, type CardState, type MemoryScope, type Message, type QueueDelivery, type RpcOp,
-  type Session, type ToolErrorCode, type ToolName, type ToolOutcome,
+  type Session, type SessionIndexEntry, type ToolErrorCode, type ToolName, type ToolOutcome,
 } from '@nopear/protocol';
 import { CollabError, type Collab, type ToolCaller } from './collab';
 import { workerAcceptsPlaintext } from './hub';
@@ -208,6 +215,17 @@ const HANDLERS: Record<ToolName, Handler> = {
     return { machines: await c.listMachines(caller.userId) };
   },
   async session_list(c, caller, a) {
+    if (a.linkedOnly === true) {
+      if (!caller.workerId || !caller.sessionId) {
+        return { sessions: [] };
+      }
+      const all = await c.querySessions(caller.userId, { limit: 500 });
+      const family = resolveLinkedSessionFamily(all, {
+        workerId: caller.workerId,
+        sessionId: caller.sessionId,
+      });
+      return { sessions: family };
+    }
     return {
       sessions: await c.querySessions(caller.userId, {
         projectId: opt<string>(a.projectId), workerId: opt<string>(a.workerId), q: opt<string>(a.q), limit: opt<number>(a.limit),
@@ -215,11 +233,37 @@ const HANDLERS: Record<ToolName, Handler> = {
     };
   },
   async session_history(c, caller, a) {
-    const workerId = a.workerId as string;
+    const rawTarget = String(a.sessionId ?? '').trim();
+    if (!rawTarget) throw new CollabError('bad_request', 'sessionId is required');
+    let workerId = opt<string>(a.workerId);
+    let sessionId = rawTarget;
+
+    if (!workerId) {
+      const all = await c.querySessions(caller.userId, { limit: 500 });
+      const callerRef = caller.workerId && caller.sessionId
+        ? { workerId: caller.workerId, sessionId: caller.sessionId }
+        : null;
+      const hit = resolveLinkedTarget(all, callerRef, rawTarget);
+      if (hit) {
+        workerId = hit.workerId;
+        sessionId = hit.sessionId;
+      } else if (rawTarget.includes('/')) {
+        const idx = rawTarget.indexOf('/');
+        workerId = rawTarget.slice(0, idx);
+        sessionId = rawTarget.slice(idx + 1);
+      } else if (caller.workerId) {
+        workerId = caller.workerId;
+      } else {
+        throw new CollabError('bad_request', 'workerId is required when session is not in the linked index');
+      }
+    }
+    await sessionGate(c, caller, workerId);
     const res = await workerRpc<{ messages: Message[] }>(c, workerId, 'messages.page', {
-      sessionId: a.sessionId as string, limit: opt<number>(a.limit) ?? HISTORY_LIMIT_DEFAULT,
+      sessionId, limit: opt<number>(a.limit) ?? HISTORY_LIMIT_DEFAULT,
     });
     return {
+      workerId,
+      sessionId,
       messages: (res.messages ?? []).map((m) => ({
         role: m.role, ts: m.ts,
         text: m.blocks.map(blockText).filter((t): t is string => t !== null).join('\n'),
@@ -227,7 +271,32 @@ const HANDLERS: Record<ToolName, Handler> = {
     };
   },
   async session_start(c, caller, a) {
-    const workerId = a.workerId as string;
+    const explicitWorkerId = opt<string>(a.workerId)?.trim() || undefined;
+    const workerId = explicitWorkerId ?? caller.workerId ?? undefined;
+    if (!workerId) {
+      throw new CollabError('bad_request', 'workerId is required when calling session_start outside a machine session');
+    }
+
+    const initiation = a.initiation === 'offer' ? 'offer' : 'user_asked';
+    const rawTitle = typeof a.title === 'string' && a.title.trim() ? a.title.trim() : undefined;
+    const linkName = sanitizeLinkName(opt<string>(a.name), rawTitle);
+
+    if (initiation === 'offer') {
+      await c.requireWorker(caller.userId, workerId);
+      const proposalId = `prop_${randomId(8)}`;
+      const branchName = opt<string>(a.branchName)?.trim();
+      return {
+        offered: true,
+        proposalId,
+        workerId,
+        title: rawTitle ?? (clipText(String(a.prompt ?? '').trim(), 48) || '新子会话提案'),
+        ...(linkName ? { linkName } : {}),
+        ...(a.useWorktree === true ? { useWorktree: true } : {}),
+        ...(branchName ? { branchName } : {}),
+        message: '已在当前对话中展示开卡提案卡片，用户可在卡上选择执行机器、引擎与 Git Worktree 分支后一键开启。请用一句话提示用户并结束该支线操作，不要在本会话内直接执行该任务。',
+      };
+    }
+
     if (caller.workerId !== null && workerId !== caller.workerId) {
       const settings = await c.getSettings(caller.userId);
       if (!settings.crossMachineSpawn) {
@@ -237,30 +306,75 @@ const HANDLERS: Record<ToolName, Handler> = {
         );
       }
     }
-    const projectId = opt<string>(a.projectId);
-    const project = projectId === undefined ? undefined : await c.getProject(caller.userId, projectId);
-    const cwd = opt<string>(a.cwd) ?? project?.paths[workerId];
-    const args: Args = { text: a.prompt as string, clientMsgId: `tool-${randomId(8)}` };
+    await sessionGate(c, caller, workerId);
+
+    let parent: Partial<Session> | undefined;
+    if (caller.workerId && caller.sessionId) {
+      try {
+        const parentRes = await workerRpc<{ session: Session }>(c, caller.workerId, 'sessions.get', { sessionId: caller.sessionId });
+        parent = parentRes.session;
+      } catch {
+        // Fallback to SaaS session index when live RPC is unavailable
+      }
+      if (!parent) {
+        const indexed = await c.querySessions(caller.userId, { workerId: caller.workerId, limit: 200 });
+        const hit = indexed.find((s) => s.sessionId === caller.sessionId);
+        if (hit) {
+          parent = {
+            id: hit.sessionId,
+            workerId: hit.workerId,
+            title: hit.title,
+            cwd: hit.cwd,
+            projectId: hit.projectId ?? undefined,
+            runtime: hit.runtime,
+            model: hit.model,
+            linkName: hit.linkName ?? undefined,
+          };
+        }
+      }
+    }
+
+    const projectId = opt<string>(a.projectId) ?? parent?.projectId;
+    const project = opt<string>(a.projectId) !== undefined
+      ? await c.getProject(caller.userId, a.projectId as string)
+      : projectId
+        ? await c.getProject(caller.userId, projectId).catch(() => undefined)
+        : undefined;
+
+    const inheritedCwd =
+      workerId === caller.workerId && parent?.cwd
+        ? parent.cwd
+        : project?.paths[workerId];
+    const cwd = opt<string>(a.cwd) ?? inheritedCwd;
+
+    const promptText = formatChildSessionPrompt({
+      prompt: a.prompt as string,
+      background: opt<string>(a.background),
+      parentTitle: parent?.title,
+      parentLinkName: parent?.linkName,
+      parentSessionId: caller.sessionId,
+      parentWorkerId: caller.workerId ?? undefined,
+    });
+
+    const args: Args = { text: promptText, clientMsgId: `tool-${randomId(8)}` };
     if (cwd !== undefined) args.cwd = cwd;
     if (projectId !== undefined) args.projectId = projectId;
+    if (rawTitle) args.title = rawTitle;
+    if (linkName) args.linkName = linkName;
+    if (typeof a.useWorktree === 'boolean') args.useWorktree = a.useWorktree;
+    if (typeof a.branchName === 'string' && a.branchName.trim()) args.branchName = a.branchName.trim();
+    if (typeof a.sourceBranch === 'string' && a.sourceBranch.trim()) args.sourceBranch = a.sourceBranch.trim();
 
     let runtime = opt<string>(a.runtime);
     let model = opt<string>(a.model);
     let approvalMode = opt<string>(a.approvalMode);
-    if (typeof a.title === 'string' && a.title.trim()) args.title = a.title.trim();
     if (caller.workerId && caller.sessionId) {
       args.parentSessionId = caller.sessionId;
       args.parentWorkerId = caller.workerId;
-      if (runtime === undefined || model === undefined) {
-        try {
-          const parentRes = await workerRpc<{ session: Session }>(c, caller.workerId, 'sessions.get', { sessionId: caller.sessionId });
-          const parent = parentRes.session;
-          if (runtime === undefined && parent?.runtime) runtime = parent.runtime;
-          if (model === undefined && parent?.model && (!a.runtime || a.runtime === parent.runtime)) model = parent.model;
-          if (approvalMode === undefined && parent?.approvalMode) approvalMode = parent.approvalMode;
-        } catch {
-          // Best-effort parent inheritance
-        }
+      if (parent) {
+        if (runtime === undefined && parent.runtime) runtime = parent.runtime;
+        if (model === undefined && parent.model && (!a.runtime || a.runtime === parent.runtime)) model = parent.model;
+        if (approvalMode === undefined && parent.approvalMode) approvalMode = parent.approvalMode;
       }
     }
     if (runtime !== undefined) args.runtime = runtime;
@@ -268,7 +382,15 @@ const HANDLERS: Record<ToolName, Handler> = {
     if (approvalMode !== undefined) args.approvalMode = approvalMode;
 
     const res = await workerRpc<{ session: Session }>(c, workerId, 'sessions.create', args);
-    return { sessionId: res.session.id };
+    const created = res.session;
+    return {
+      sessionId: created.id,
+      workerId,
+      title: created.title,
+      ...(created.linkName || linkName ? { linkName: created.linkName ?? linkName } : {}),
+      ...(created.cwd ? { cwd: created.cwd } : {}),
+      ...(created.gitBranch ? { gitBranch: created.gitBranch } : {}),
+    };
   },
   async session_send(c, _caller, a) {
     const workerId = a.workerId as string;
@@ -280,6 +402,98 @@ const HANDLERS: Record<ToolName, Handler> = {
       ...(delivery ? { delivery } : {}),
     });
     return { queued: res.queued };
+  },
+  async session_message(c, caller, a) {
+    const toRaw = String(a.to ?? '').trim();
+    const summary = String(a.summary ?? '').trim();
+    const message = String(a.message ?? '').trim();
+    if (!toRaw || !summary || !message) {
+      throw new CollabError('bad_request', 'to, summary, and message must be non-empty');
+    }
+
+    const all: SessionIndexEntry[] = await c.querySessions(caller.userId, { limit: 500 });
+    const callerRef = caller.workerId && caller.sessionId
+      ? { workerId: caller.workerId, sessionId: caller.sessionId }
+      : null;
+
+    let target = resolveLinkedTarget(all, callerRef, toRaw);
+    if (!target && toRaw.includes('/')) {
+      const idx = toRaw.indexOf('/');
+      const w = toRaw.slice(0, idx).trim();
+      const sid = toRaw.slice(idx + 1).trim();
+      if (w && sid) {
+        target = {
+          workerId: w,
+          sessionId: sid,
+          title: sid,
+          preview: '',
+          status: 'idle',
+          projectId: null,
+          cwd: '',
+          createdAt: '',
+          lastActivityAt: '',
+        };
+      }
+    }
+    if (!target) {
+      throw new CollabError(
+        'not_found',
+        `关联会话 "${toRaw}" 未找到；可调用 session_list (linkedOnly: true) 查看可用的短代号或 sessionId`,
+      );
+    }
+    if (callerRef && target.workerId === callerRef.workerId && target.sessionId === callerRef.sessionId) {
+      throw new CollabError('bad_request', '不能向当前会话自身发送 session_message');
+    }
+
+    await sessionGate(c, caller, target.workerId);
+
+    let fromName = '关联会话';
+    if (callerRef) {
+      const family = resolveLinkedSessionFamily(all, callerRef);
+      const selfNode = family.find((n) => n.workerId === callerRef.workerId && n.sessionId === callerRef.sessionId);
+      if (selfNode) {
+        fromName = selfNode.handle;
+      } else {
+        const selfEntry = all.find((e) => e.workerId === callerRef.workerId && e.sessionId === callerRef.sessionId);
+        fromName = selfEntry?.linkName || selfEntry?.title || callerRef.sessionId;
+      }
+    }
+
+    const formatted = formatPeerSessionMessage({
+      fromName,
+      ...(caller.sessionId ? { fromSessionId: caller.sessionId } : {}),
+      ...(caller.workerId ? { fromWorkerId: caller.workerId } : {}),
+      summary,
+      message,
+    });
+    const delivery = opt<QueueDelivery>(a.delivery);
+    const res = await workerRpc<{ queued: boolean }>(c, target.workerId, 'messages.send', {
+      sessionId: target.sessionId,
+      text: formatted,
+      clientMsgId: `peer-${randomId(8)}`,
+      ...(delivery ? { delivery } : {}),
+    });
+    return {
+      delivered: true,
+      queued: res.queued,
+      toWorkerId: target.workerId,
+      toSessionId: target.sessionId,
+      toTitle: target.title,
+      ...(target.linkName ? { toName: target.linkName } : {}),
+    };
+  },
+  async session_recap(c, caller, a) {
+    if (!caller.workerId || !caller.sessionId) {
+      throw new CollabError('bad_request', 'session_recap can only be called from an active machine session');
+    }
+    const recap = String(a.recap ?? '').trim().slice(0, 500);
+    if (!recap) throw new CollabError('bad_request', 'recap must be non-empty');
+    await sessionGate(c, caller, caller.workerId);
+    await workerRpc<{ session: Session }>(c, caller.workerId, 'sessions.update', {
+      sessionId: caller.sessionId,
+      recap,
+    });
+    return { ok: true, sessionId: caller.sessionId, recap };
   },
   async session_stop(c, _caller, a) {
     const workerId = a.workerId as string;
@@ -401,7 +615,15 @@ export async function executeTool(collab: Collab, caller: ToolCaller, name: stri
   const invalid = validateToolArgs(name, args);
   if (invalid) return fail('bad_request', invalid);
   try {
-    if (SESSION_CLASS_TOOLS.includes(name as ToolName)) await sessionGate(collab, caller, (args as Args).workerId as string);
+    if (SESSION_CLASS_TOOLS.includes(name as ToolName)) {
+      if ((await collab.getSettings(caller.userId)).e2e) {
+        throw new CollabError('e2e_enabled', 'session tools are unavailable while E2E is on');
+      }
+      const explicitWorkerId = (args as Args).workerId;
+      if (typeof explicitWorkerId === 'string' && explicitWorkerId.trim()) {
+        await sessionGate(collab, caller, explicitWorkerId);
+      }
+    }
     return { ok: true, result: await HANDLERS[name as ToolName](collab, caller, args as Args) };
   } catch (e) {
     if (e instanceof CollabError) return fail(e.code, e.message);

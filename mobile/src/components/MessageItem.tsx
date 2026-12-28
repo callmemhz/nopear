@@ -2,11 +2,27 @@
 // User: warm-grey bubble on the right, long text collapsed with 展开/收起; long-press → 撤回 / 分叉.
 import { memo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { isLongText, noticeView, stripDotLiveRadar, type ViewItem } from '@nopear/core';
+import { router, type Href } from 'expo-router';
+import {
+  isLongText,
+  noticeView,
+  parsePeerSessionMessage,
+  stripDotLiveRadar,
+  stripLinkedSessionsReminder,
+  type PeerSessionMessageView,
+  type ViewItem,
+} from '@nopear/core';
 import { BlobImage } from './BlobImage';
+import { Icon } from './Icon';
+import { Markdown } from './Markdown';
 import { NoticeCard } from './NoticeCard';
-import { usePalette } from '../theme';
+import { sessionHref } from '../format';
+import { mono, usePalette } from '../theme';
 import { sameViewItem } from '../viewItemEq';
+
+function cleanUserText(raw: string): string {
+  return stripLinkedSessionsReminder(stripDotLiveRadar(raw));
+}
 
 export interface MessageActions {
   onUserLongPress?: (item: ViewItem) => void;
@@ -20,7 +36,7 @@ function UserMessage({ item, workerId, actions }: { item: ViewItem; workerId: st
   const c = usePalette();
   const m = item.message;
   const pending = item.pending;
-  const text = stripDotLiveRadar(m.blocks.map((b) => (b.type === 'text' ? b.text : '')).join(''));
+  const text = cleanUserText(m.blocks.map((b) => (b.type === 'text' ? b.text : '')).join(''));
   const long = isLongText(text);
   const [expanded, setExpanded] = useState(false);
   const collapsed = long && !expanded;
@@ -61,10 +77,54 @@ function UserMessage({ item, workerId, actions }: { item: ViewItem; workerId: st
   );
 }
 
+function PeerMessageCard({ peer, workerId }: { peer: PeerSessionMessageView; workerId: string }) {
+  const c = usePalette();
+  const [open, setOpen] = useState(true);
+  const senderLabel = peer.fromName ? `#${peer.fromName}` : peer.fromSessionId || '关联会话';
+  const targetRef = peer.fromSessionId
+    ? { workerId: peer.fromWorkerId || workerId, sessionId: peer.fromSessionId }
+    : null;
+  return (
+    <View style={{ marginVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: c.tint, backgroundColor: c.card, overflow: 'hidden' }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 9 }}>
+        <Pressable onPress={() => setOpen((v) => !v)} style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Icon name="fork" size={13} color={c.tint} />
+          <View style={{ backgroundColor: c.accentSoft, borderRadius: 5, paddingHorizontal: 5, paddingVertical: 1 }}>
+            <Text style={[{ color: c.tint, fontSize: 11, fontWeight: '700' }, mono]}>{senderLabel}</Text>
+          </View>
+          {peer.summary ? (
+            <Text numberOfLines={1} style={{ flex: 1, color: c.text, fontSize: 13.5, fontWeight: '600' }}>
+              {peer.summary}
+            </Text>
+          ) : null}
+        </Pressable>
+        {targetRef ? (
+          <Pressable
+            onPress={() => router.push(sessionHref(targetRef.workerId, targetRef.sessionId) as Href)}
+            hitSlop={6}
+          >
+            <Text style={{ color: c.tint, fontSize: 12, fontWeight: '600' }}>跳转</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {open && peer.message ? (
+        <View style={{ borderTopWidth: 1, borderTopColor: c.sep, paddingHorizontal: 12, paddingVertical: 8 }}>
+          <Markdown text={peer.message} workerId={workerId} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function MessageItemImpl({ item, workerId, actions }: { item: ViewItem; workerId: string; actions: MessageActions }) {
   const c = usePalette();
   const m = item.message;
-  if (m.role === 'user') return <UserMessage item={item} workerId={workerId} actions={actions} />;
+  if (m.role === 'user') {
+    const rawJoined = cleanUserText(m.blocks.map((b) => (b.type === 'text' ? b.text : '')).join('\n'));
+    const peer = parsePeerSessionMessage(rawJoined);
+    if (peer) return <PeerMessageCard peer={peer} workerId={workerId} />;
+    return <UserMessage item={item} workerId={workerId} actions={actions} />;
+  }
   const nv = noticeView(m);
   if (nv) return <NoticeCard v={nv} />;
   const text = m.blocks.map((b) => (b.type === 'text' ? b.text : '')).join('\n');

@@ -2,6 +2,11 @@
 // and folds consecutive tool calls of an assistant turn into a single collapsible group.
 // Files sent with send_file break the group and render as standalone cards.
 import type { Block } from '@nopear/protocol';
+import {
+  parseLinkedSessionToolCall,
+  sameLinkedSessionCard,
+  type LinkedSessionCardModel,
+} from './linkedSessions';
 import type { ViewItem } from './timeline';
 
 type ToolResult = Extract<Block, { type: 'tool_result' }>;
@@ -28,6 +33,8 @@ export type Segment =
   | { kind: 'image'; key: string; block: ImageBlock }
   /** A file the agent sent (send_file): always standalone, never folded into a tool group. */
   | { kind: 'file'; key: string; block: FileBlock }
+  /** An inline child session card / proposal card spawned via `session_start`: always standalone in chat. */
+  | { kind: 'linked_session'; key: string; card: LinkedSessionCardModel }
   | { kind: 'tools'; key: string; entries: GroupEntry[] }
   | { kind: 'error'; key: string; text: string }
   | { kind: 'typing'; key: string };
@@ -144,8 +151,15 @@ export function buildTurns(items: ViewItem[]): Turn[] {
           break;
         }
         case 'tool_call': {
+          const r = it.results[b.id];
+          const linkedCard = parseLinkedSessionToolCall(b.name, b.input, r?.text, r?.isError);
+          if (linkedCard) {
+            push({ kind: 'linked_session', key: `${key}:linked`, card: linkedCard });
+            it.resultFiles[b.id]?.forEach((f, j) => push({ kind: 'file', key: `${key}:file${j}`, block: f }));
+            break;
+          }
           const e: ToolEntry = { kind: 'tool', key, name: b.name, input: b.input, streaming };
-          const r = it.results[b.id]; if (r) e.result = r;
+          if (r) e.result = r;
           const p = it.progress[b.id]; if (p !== undefined) e.progress = p;
           const im = it.resultImages[b.id]; if (im?.length) e.images = im;
           addTool(e);
@@ -200,6 +214,7 @@ export function sameSegments(a: Segment[], b: Segment[]): boolean {
       case 'text': case 'error': return x.text === (y as typeof x).text;
       case 'thinking': return x.text === (y as typeof x).text && x.streaming === (y as typeof x).streaming;
       case 'image': case 'file': return x.block === (y as typeof x).block;
+      case 'linked_session': return sameLinkedSessionCard(x.card, (y as typeof x).card);
       case 'tools': return sameEntries(x.entries, (y as typeof x).entries);
       case 'typing': return true;
     }

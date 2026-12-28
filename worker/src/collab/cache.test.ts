@@ -205,3 +205,55 @@ test('projectsLoaded: false until the first good project_list; failures keep it 
   await pending;
   assert.equal(cache.projectsLoaded(), false);
 });
+
+test('linkedSessionsReminder returns undefined for standalone sessions and formats family radar with live local overlay', async () => {
+  const { link, cache } = setup([]);
+  let remoteSessions: SessionIndexEntry[] = [
+    {
+      workerId: 'w1',
+      sessionId: 's-top',
+      title: '顶层总控',
+      status: 'idle',
+      projectId: null,
+      cwd: '/repo',
+      createdAt: T,
+      lastActivityAt: T,
+      preview: '',
+    },
+  ];
+  const prevAnswer = link.answer;
+  link.answer = (name, args) => {
+    if (name === 'session_list') return { ok: true, result: { sessions: remoteSessions } };
+    return prevAnswer(name, args);
+  };
+
+  // Standalone -> undefined (zero prompt overhead)
+  assert.equal(await cache.linkedSessionsReminder({ id: 's-top' }, []), undefined);
+
+  // Add remote child session on w2 and invalidate cache
+  remoteSessions = [
+    ...remoteSessions,
+    {
+      workerId: 'w2',
+      sessionId: 's-child',
+      title: 'Studio 子卡',
+      status: 'running',
+      projectId: null,
+      cwd: '/repo-wt',
+      createdAt: T,
+      lastActivityAt: T,
+      preview: '',
+      parentWorkerId: 'w1',
+      parentSessionId: 's-top',
+      linkName: 'studio',
+      gitBranch: 'card/studio',
+      recap: '正在编译 PBR',
+    },
+  ];
+  cache.invalidateSessionIndex();
+  const reminder = await cache.linkedSessionsReminder({ id: 's-top' }, []);
+  assert.ok(reminder?.includes('<linked-sessions-reminder>'));
+  assert.ok(reminder?.includes('- studio [s-child]: "Studio 子卡"'));
+  assert.ok(reminder?.includes('branch: card/studio'));
+  assert.ok(reminder?.includes('正在编译 PBR'));
+});

@@ -3,7 +3,13 @@
   "version": "3.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./crypto": "./src/crypto.ts", "./asr": "./src/asr.ts", "./dot": "./src/dot.ts" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./crypto": "./src/crypto.ts",
+    "./asr": "./src/asr.ts",
+    "./dot": "./src/dot.ts",
+    "./linkedSessions": "./src/linkedSessions.ts"
+  },
   "scripts": {
     "typecheck": "tsc -p .",
     "test": "vitest run --passWithNoTests"

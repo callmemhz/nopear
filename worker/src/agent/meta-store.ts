@@ -19,6 +19,9 @@ export interface SessionMeta {
   projectId?: string;
   parentSessionId?: string;
   parentWorkerId?: string;
+  linkName?: string;
+  recap?: string;
+  gitBranch?: string;
   isDot?: boolean;
   title: string; cwd: string; sessionFile: string;
   createdAt: string; lastActivityAt: string; preview: string; pinned: boolean; starred: boolean; archived: boolean;

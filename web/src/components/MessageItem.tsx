@@ -1,10 +1,26 @@
 import { memo, useState } from 'react';
 import type { Block } from '@nopear/protocol';
-import { isLongText, noticeView, stripDotLiveRadar, type NoticeTone, type NoticeView, type ViewItem } from '@nopear/core';
+import {
+  isLongText,
+  noticeView,
+  parsePeerSessionMessage,
+  stripDotLiveRadar,
+  stripLinkedSessionsReminder,
+  type NoticeTone,
+  type NoticeView,
+  type PeerSessionMessageView,
+  type ViewItem,
+} from '@nopear/core';
 import { Markdown } from './Markdown';
 import { BlobImage } from './BlobImage';
 import { ImageGroup, ViewableImage } from './ImageViewer';
 import { Icon } from './Icons';
+import { isDesktopApp } from '../lib/desktop';
+import { useOpenLinkedSession } from './LinkedSessionCard';
+
+function cleanUserPromptText(raw: string): string {
+  return stripLinkedSessionsReminder(stripDotLiveRadar(raw));
+}
 
 type ImageBlock = Extract<Block, { type: 'image' }>;
 
@@ -36,7 +52,7 @@ export { isLongText };
 function UserBubble({ item, workerId }: { item: ViewItem; workerId: string }) {
   const m = item.message;
   const p = item.pending;
-  const text = stripDotLiveRadar(m.blocks.map((b) => (b.type === 'text' ? b.text : '')).join(''));
+  const text = cleanUserPromptText(m.blocks.map((b) => (b.type === 'text' ? b.text : '')).join(''));
   const long = isLongText(text);
   const [expanded, setExpanded] = useState(false);
   const collapsed = long && !expanded;
@@ -60,7 +76,7 @@ function UserBubble({ item, workerId }: { item: ViewItem; workerId: string }) {
                 </div>
               );
             }
-            return g.block.type === 'text' ? <span key={g.i}>{stripDotLiveRadar(g.block.text)}</span> : null;
+            return g.block.type === 'text' ? <span key={g.i}>{cleanUserPromptText(g.block.text)}</span> : null;
           })}
         </ImageGroup>
       </div>
@@ -97,10 +113,77 @@ function NoticeCard({ v, workerId }: { v: NoticeView; workerId: string }) {
   );
 }
 
+function PeerMessageCard({
+  peer,
+  workerId,
+}: {
+  peer: PeerSessionMessageView;
+  workerId: string;
+}) {
+  const [open, setOpen] = useState(true);
+  const desktop = isDesktopApp();
+  const openLinked = useOpenLinkedSession();
+  const targetRef = peer.fromSessionId
+    ? { workerId: peer.fromWorkerId || workerId, sessionId: peer.fromSessionId }
+    : null;
+  const senderLabel = peer.fromName ? `#${peer.fromName}` : peer.fromSessionId || '关联会话';
+
+  return (
+    <div data-testid="peer-session-message-card" className="my-2.5 rounded-xl border border-accent/30 bg-elev/70 text-[13px]">
+      <div className="flex flex-wrap items-center gap-1.5 px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          aria-expanded={open}
+        >
+          <Icon name="fork" size={13} className="shrink-0 text-accent" />
+          <span className="shrink-0 text-[11.5px] font-medium text-subtle">来自关联会话</span>
+          <span className="shrink-0 rounded bg-accent/12 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent">
+            {senderLabel}
+          </span>
+          {peer.summary && <span className="min-w-0 flex-1 truncate font-medium text-ink">· {peer.summary}</span>}
+          <Icon name="chevronRight" size={13} className={`shrink-0 text-subtle transition-transform ${open ? 'rotate-90' : ''}`} />
+        </button>
+        {targetRef && (
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => openLinked(targetRef)}
+              className="rounded-md px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-hover"
+            >
+              跳转源卡
+            </button>
+            {desktop && (
+              <button
+                type="button"
+                onClick={() => openLinked(targetRef, { split: 'horizontal' })}
+                className="rounded-md border border-line px-2 py-0.5 text-[11px] text-subtle hover:bg-hover hover:text-ink"
+              >
+                右侧分屏
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {open && peer.message && (
+        <div className="border-t border-line/70 px-3.5 py-2.5 text-[13.5px]">
+          <Markdown text={peer.message} workerId={workerId} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** User and system messages (assistant output is rendered per turn by AssistantTurn). */
 export const MessageItem = memo(function MessageItem({ item, workerId, actions }: { item: ViewItem; workerId: string; actions: MessageActions }) {
   const m = item.message;
   if (m.role === 'user') {
+    const rawJoined = cleanUserPromptText(m.blocks.map((b) => (b.type === 'text' ? b.text : '')).join('\n'));
+    const peer = parsePeerSessionMessage(rawJoined);
+    if (peer) {
+      return <PeerMessageCard peer={peer} workerId={workerId} />;
+    }
     const p = item.pending;
     const confirmed = !m.id.startsWith('local:');
     return (

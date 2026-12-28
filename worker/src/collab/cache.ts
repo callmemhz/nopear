@@ -2,10 +2,22 @@
 // global / project memories (for the synchronous systemPromptAppend hook). Filled via SaaS tools over the tunnel;
 // memory entries go stale after ttlMs — a stale read returns the old value and refreshes in the background.
 import { DOT_WAR_ROOM_SYSTEM_PROMPT, isDotSession } from '@nopear/core/dot';
-import { memoryKey, type MemoryDoc, type MemoryScope, type Project, type ToolName } from '@nopear/protocol';
+import { formatLinkedSessionsReminder } from '@nopear/core/linkedSessions';
+import {
+  memoryKey,
+  sessionIndexEntry,
+  type MemoryDoc,
+  type MemoryScope,
+  type Project,
+  type Session,
+  type SessionIndexEntry,
+  type ToolName,
+} from '@nopear/protocol';
 import type { CollabLink } from './link';
 
 const TTL_MS = 30_000;
+const LINKED_SESSIONS_TTL_MS = 4_000;
+const LINKED_SESSIONS_TIMEOUT_MS = 1_500;
 
 interface MemEntry { content: string; at: number }
 
@@ -15,6 +27,8 @@ export class CollabCache {
   private loaded = false;
   private memories = new Map<string, MemEntry>();
   private inflight = new Map<string, Promise<void>>();
+  private sessionIndexCache: { entries: SessionIndexEntry[]; at: number } | null = null;
+  private sessionIndexInflight: Promise<SessionIndexEntry[] | null> | null = null;
   /** Bumped by reset(): replies to requests started before it (e.g. the previous owner's) are dropped. */
   private epoch = 0;
   /** Latest project_list request; an older reply arriving after a newer one is not applied. */
@@ -52,6 +66,81 @@ export class CollabCache {
     this.loaded = false;
     this.memories = new Map();
     this.inflight = new Map();
+    this.sessionIndexCache = null;
+    this.sessionIndexInflight = null;
+  }
+
+  /** Force next turn's `<linked-sessions-reminder>` check to re-query SaaS `session_list`. */
+  invalidateSessionIndex(): void {
+    this.sessionIndexCache = null;
+  }
+
+  /**
+   * Builds the per-turn `<linked-sessions-reminder>` live radar for sessions belonging to a >= 2 node
+   * parent/child family tree across all online/indexed machines. Returns `undefined` for standalone sessions.
+   */
+  async linkedSessionsReminder(
+    meta: { id: string },
+    localSessions: readonly Session[],
+  ): Promise<string | undefined> {
+    const remote = await this.readSessionIndex();
+    const byKey = new Map<string, SessionIndexEntry>();
+    for (const e of remote) {
+      byKey.set(`${e.workerId}:${e.sessionId}`, e);
+    }
+    for (const s of localSessions) {
+      const entry = sessionIndexEntry(s);
+      byKey.set(`${entry.workerId}:${entry.sessionId}`, entry);
+    }
+    const workerLabels: Record<string, string> = {};
+    const reminder = formatLinkedSessionsReminder(
+      [...byKey.values()],
+      { workerId: this.o.workerId, sessionId: meta.id },
+      workerLabels,
+    );
+    return reminder || undefined;
+  }
+
+  private async readSessionIndex(): Promise<SessionIndexEntry[]> {
+    const cached = this.sessionIndexCache;
+    if (cached && this.now() - cached.at < LINKED_SESSIONS_TTL_MS) {
+      return cached.entries;
+    }
+    const link = this.o.link();
+    if (!link || !link.connected()) {
+      return cached?.entries ?? [];
+    }
+    let p = this.sessionIndexInflight;
+    if (!p) {
+      const epoch = this.epoch;
+      const started = (async (): Promise<SessionIndexEntry[] | null> => {
+        const res = await this.call('session_list', { limit: 200 });
+        if (res === undefined || epoch !== this.epoch) return null;
+        const raw = (res as { sessions?: unknown } | null)?.sessions;
+        if (!Array.isArray(raw)) return null;
+        const entries = raw.filter(isSessionIndexEntry);
+        this.sessionIndexCache = { entries, at: this.now() };
+        return entries;
+      })().finally(() => {
+        if (this.sessionIndexInflight === started) this.sessionIndexInflight = null;
+      });
+      this.sessionIndexInflight = started;
+      p = started;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const fresh = await Promise.race([
+        p,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), LINKED_SESSIONS_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+      return fresh ?? cached?.entries ?? [];
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   /** False until the first successful refreshProjects() (and again after reset()): an empty cache then means
@@ -148,4 +237,10 @@ function isProject(v: unknown): v is Project {
 
 function isMemoryDoc(v: unknown): v is MemoryDoc {
   return !!v && typeof v === 'object' && typeof (v as MemoryDoc).content === 'string';
+}
+
+function isSessionIndexEntry(v: unknown): v is SessionIndexEntry {
+  const s = v as SessionIndexEntry | null;
+  return !!s && typeof s === 'object' && typeof s.workerId === 'string' && typeof s.sessionId === 'string'
+    && typeof s.title === 'string' && typeof s.status === 'string';
 }

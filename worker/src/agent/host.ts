@@ -8,6 +8,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { readFile, unlink } from 'node:fs/promises';
 import { join, resolve as resolvePath, sep } from 'node:path';
+import { LINKED_SESSIONS_SYSTEM_GUIDE, sanitizeLinkName } from '@nopear/core/linkedSessions';
 import {
   AGENT_RUNTIMES,
   BTW_MAX_CHARS,
@@ -45,6 +46,7 @@ import { ensureAgentDirCredentials } from './agent-dir';
 import { createAskTool } from './ask';
 import { prepareAttachments } from './attachments';
 import type { BlobStore } from './blobs';
+import { prepareSessionWorktree } from './git-worktree';
 import { normalizeImageBlocks } from './image-normalize';
 import { entryToMessage, previewOf, subagentNotice } from './mapping';
 import type { MetaStore, SessionMeta } from './meta-store';
@@ -114,6 +116,8 @@ export interface HostDeps {
   workerId: string;
   extraTools?: (meta: SessionMeta) => ToolDefinition[];
   systemPromptAppend?: (meta: SessionMeta) => string | undefined;
+  /** Optional dynamic per-turn prefix (e.g. `<linked-sessions-reminder>`) prepended to outbound prompts without persisting in transcript. */
+  turnContextPrefix?: (meta: SessionMeta) => Promise<string | undefined>;
   /** Optional tool allowlist for a session; undefined = all built-in + custom tools. */
   toolsFor?: (meta: SessionMeta) => string[] | undefined;
   /** Async subagent run state dir (tests); default = subagentRunsDir(). */
@@ -267,6 +271,7 @@ export class SessionHost {
       autoProject: deps.autoProject,
       onTagged: deps.onTagged ? (pid) => this.tagged(pid) : undefined,
       systemPromptAppend: deps.systemPromptAppend,
+      turnContextPrefix: deps.turnContextPrefix,
       callTool: deps.callTool,
       sessionTools: (sessionId) => [
         createBrowserTool({
@@ -451,8 +456,22 @@ export class SessionHost {
     }
 
     const model = this.pickModel(args.model);
-    const cwd = opts.cwd ?? args.cwd ?? this.cfg.defaultCwd;
-    mkdirSync(cwd, { recursive: true });
+    const baseCwd = opts.cwd ?? args.cwd ?? this.cfg.defaultCwd;
+    mkdirSync(baseCwd, { recursive: true });
+    const cleanLinkName = sanitizeLinkName(args.linkName);
+    let cwd = baseCwd;
+    let gitBranch: string | undefined;
+    if (args.useWorktree) {
+      const wt = await prepareSessionWorktree({
+        baseCwd,
+        nopearHome: this.cfg.home,
+        branchName: args.branchName,
+        linkName: cleanLinkName,
+        sourceBranch: args.sourceBranch,
+      });
+      cwd = wt.cwd;
+      gitBranch = wt.gitBranch;
+    }
     const id = randomUUID();
     const sessionFile = join(this.cfg.sessionsDir, `${id}.jsonl`);
     const now = nowIso();
@@ -473,10 +492,12 @@ export class SessionHost {
       thinking: args.thinking ?? this.cfg.defaultThinking,
       titleSource: opts.title !== undefined || args.title !== undefined ? 'user' : 'prompt',
     };
-    const projectId = opts.projectId ?? args.projectId ?? this.deps.autoProject?.(cwd);
+    const projectId = opts.projectId ?? args.projectId ?? this.deps.autoProject?.(baseCwd);
     if (projectId) meta.projectId = projectId;
     if (args.parentSessionId) meta.parentSessionId = args.parentSessionId;
     if (args.parentWorkerId) meta.parentWorkerId = args.parentWorkerId;
+    if (cleanLinkName) meta.linkName = cleanLinkName;
+    if (gitBranch) meta.gitBranch = gitBranch;
     if (args.isDot) meta.isDot = true;
     await this.deps.meta.put(meta);
     await this.ensureLive(meta.id);
@@ -550,13 +571,31 @@ export class SessionHost {
       if (args[k] !== undefined) (patch as Record<string, unknown>)[k] = args[k];
     }
     if (args.title !== undefined) patch.titleSource = 'user';
+    const unsetKeys: Array<keyof SessionMeta> = [];
     const tag = args.projectId;
     if (tag !== undefined && tag !== null && (typeof tag !== 'string' || !tag)) {
       throw new OpError('bad_request', 'projectId must be a non-empty string or null');
     }
     if (tag) patch.projectId = tag;
+    else if (tag === null) unsetKeys.push('projectId');
 
-    await this.deps.meta.patch(cur.id, patch, tag === null ? ['projectId'] : []);
+    if (args.linkName !== undefined) {
+      const clean = args.linkName === null ? undefined : sanitizeLinkName(args.linkName);
+      if (clean) patch.linkName = clean;
+      else unsetKeys.push('linkName');
+    }
+    if (args.recap !== undefined) {
+      const clean = typeof args.recap === 'string' ? args.recap.trim().slice(0, 400) : '';
+      if (clean) patch.recap = clean;
+      else unsetKeys.push('recap');
+    }
+    if (args.gitBranch !== undefined) {
+      const clean = typeof args.gitBranch === 'string' ? args.gitBranch.trim().slice(0, 120) : '';
+      if (clean) patch.gitBranch = clean;
+      else unsetKeys.push('gitBranch');
+    }
+
+    await this.deps.meta.patch(cur.id, patch, unsetKeys);
     if (tag) await this.tagged(tag);
 
     const live = this.live.get(cur.id);
@@ -822,6 +861,7 @@ export class SessionHost {
 
   private async executeModelTurnSequence(live: Live, ac: AbortController): Promise<void> {
     const toolByName = new Map(live.tools.map((t) => [t.name, t]));
+    const turnPrefix = (await this.deps.turnContextPrefix?.(live.meta).catch(() => undefined))?.trim() ?? '';
 
     for (let step = 0; step < MAX_TOOL_TURNS; step++) {
       if (ac.signal.aborted || live.disposed) return;
@@ -833,6 +873,27 @@ export class SessionHost {
       const systemPrompt = this.buildSystemPrompt(live.meta, live.tools);
       const llmTools = this.toLlmTools(live.tools);
       const history = await buildLlmMessagesFromTranscript(live.messages, this.deps.blobs);
+      if (turnPrefix) {
+        for (let hi = history.length - 1; hi >= 0; hi--) {
+          const hm = history[hi]!;
+          if (hm.role === 'user') {
+            if (typeof hm.content === 'string') {
+              hm.content = hm.content ? `${turnPrefix}\n\n${hm.content}` : turnPrefix;
+            } else {
+              const parts = [...hm.content];
+              const firstTextIdx = parts.findIndex((p) => p.type === 'text');
+              if (firstTextIdx >= 0) {
+                const tp = parts[firstTextIdx] as { type: 'text'; text: string };
+                parts[firstTextIdx] = { type: 'text', text: `${turnPrefix}\n\n${tp.text}` };
+              } else {
+                parts.unshift({ type: 'text', text: turnPrefix });
+              }
+              hm.content = parts;
+            }
+            break;
+          }
+        }
+      }
       const level = live.meta.thinking;
 
       const liveId = `live:${++live.liveSeq}`;
@@ -1561,7 +1622,11 @@ export class SessionHost {
 
     const rewritten = rewriteSystemPrompt(base, this.cfg.persona) ?? base;
     const latestMeta = this.deps.meta.get(meta.id) ?? meta;
-    return appendOnce(rewritten, this.deps.systemPromptAppend?.(latestMeta)) ?? rewritten;
+    let out = appendOnce(rewritten, this.deps.systemPromptAppend?.(latestMeta)) ?? rewritten;
+    if (tools.some((t) => t.name === 'session_start')) {
+      out = appendOnce(out, LINKED_SESSIONS_SYSTEM_GUIDE) ?? out;
+    }
+    return out;
   }
 
   private toLlmTools(tools: readonly ToolDefinition[]): LlmToolSpec[] {
@@ -1635,6 +1700,9 @@ export class SessionHost {
     if (m.projectId) s.projectId = m.projectId;
     if (m.parentSessionId) s.parentSessionId = m.parentSessionId;
     if (m.parentWorkerId) s.parentWorkerId = m.parentWorkerId;
+    if (m.linkName) s.linkName = m.linkName;
+    if (m.recap) s.recap = m.recap;
+    if (m.gitBranch) s.gitBranch = m.gitBranch;
     if (m.isDot) s.isDot = true;
     return s;
   }

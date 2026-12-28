@@ -863,21 +863,6 @@ export function NewSessionView({
                 onChange={(pid) => switchProject(pid)}
               />
 
-              <button
-                type="button"
-                aria-pressed={Boolean(entry.isDot)}
-                title="设为常驻 War Room (Dot)：负责全局调度、记待办、读写 Verno 记忆与派生后台子任务"
-                onClick={() => patchEntry(draftKey, { isDot: !entry.isDot })}
-                className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11.5px] font-medium transition-colors ${
-                  entry.isDot
-                    ? 'bg-accent/15 text-accent ring-1 ring-accent/30'
-                    : 'text-subtle hover:bg-hover hover:text-ink'
-                }`}
-              >
-                <Icon name="target" size={12} />
-                <span>War Room</span>
-              </button>
-
               <span className="hidden text-faint sm:inline">·</span>
 
               <div className="flex min-w-0 basis-full items-center gap-1 sm:basis-auto sm:flex-1">

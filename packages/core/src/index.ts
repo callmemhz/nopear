@@ -68,4 +68,13 @@ export {
 export {
   CHAT_COLUMN_MIN_PX, CHAT_COLUMN_RATIO, CHAT_COLUMN_MAX_PX, computeChatColumnMaxWidth,
 } from './layout';
+export {
+  LINKED_SESSIONS_REMINDER_OPEN, LINKED_SESSIONS_REMINDER_CLOSE, PEER_MESSAGE_OPEN_PREFIX, PEER_MESSAGE_CLOSE,
+  LINKED_SESSIONS_SYSTEM_GUIDE,
+  sanitizeLinkName, stripLinkedSessionsReminder,
+  formatPeerSessionMessage, parsePeerSessionMessage, formatChildSessionPrompt,
+  resolveLinkedSessionFamily, resolveLinkedTarget, formatLinkedSessionsReminder,
+  buildSessionForest, parseLinkedSessionToolCall, sameLinkedSessionCard,
+  type PeerSessionMessageView, type LinkedSessionNode, type SessionTreeNode, type LinkedSessionCardModel,
+} from './linkedSessions';
 export { createNoPearEngine, type EngineNotice, type EngineState, type NoPearEngine, type MachineConn } from './engine';

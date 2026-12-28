@@ -10,6 +10,7 @@ import { ToolCard } from './ToolCard';
 import { BlobImage } from './BlobImage';
 import { FileCard } from './FileCard';
 import { Icon } from './Icon';
+import { LinkedSessionView } from './LinkedSessionCard';
 
 function GroupEntryView({ e, workerId, live }: { e: GroupEntry; workerId: string; live: boolean }) {
   if (e.kind === 'thinking') return <ThinkingCard text={e.text} streaming={e.streaming} />;
@@ -64,6 +65,14 @@ function AssistantTurnImpl({ segments, workerId, sessionId, live }: { segments: 
           case 'text': return <Markdown key={seg.key} text={seg.text} workerId={workerId} sessionId={sessionId} />;
           case 'thinking': return <ThinkingCard key={seg.key} text={seg.text} streaming={seg.streaming} />;
           case 'tools': return <ToolGroup key={seg.key} entries={seg.entries} workerId={workerId} live={live} />;
+          case 'linked_session': return (
+            <LinkedSessionView
+              key={seg.key}
+              card={seg.card}
+              parentWorkerId={workerId}
+              parentSessionId={sessionId}
+            />
+          );
           case 'image': return (
             <BlobImage key={seg.key} workerId={workerId} mediaType={seg.block.mediaType}
               {...(seg.block.blob.startsWith('data:') ? { uri: seg.block.blob } : { hash: seg.block.blob })} />

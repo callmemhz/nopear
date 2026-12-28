@@ -13,6 +13,7 @@ import { RightDockPane, type RightDockItem } from '../components/RightDockPane';
 import { ModelPicker } from '../components/ModelPicker';
 import { StatusDot } from '../components/SessionList';
 import { writeClipboard } from '../components/CopyButton';
+import { useOpenLinkedSession } from '../components/LinkedSessionCard';
 import { Icon, type IconName } from '../components/Icons';
 import { Popover } from '../components/Popover';
 import { SelectMenu, type SelectOption } from '../components/SelectMenu';
@@ -172,6 +173,22 @@ export function SessionView({
   const machine = useEngine((s) => s.machines[workerId]);
   const conn = useEngine((s) => s.machineConn[workerId]);
   const session = timeline.session ?? listed;
+  const openLinked = useOpenLinkedSession();
+  const parentWorkerId = session?.parentWorkerId ?? workerId;
+  const parentSessionId = session?.parentSessionId;
+  const parentLive = useEngine((s) =>
+    parentSessionId ? s.sessions[parentWorkerId]?.[parentSessionId] : undefined,
+  );
+  const parentIndexed = useEngine((s) =>
+    parentSessionId ? s.sessionIndex[sessionKey(parentWorkerId, parentSessionId)] : undefined,
+  );
+  const parentLabel = parentSessionId
+    ? parentLive?.linkName
+      ? `#${parentLive.linkName}`
+      : parentIndexed?.linkName
+        ? `#${parentIndexed.linkName}`
+        : (parentLive?.title || parentIndexed?.title || '父会话').slice(0, 20)
+    : null;
   const navigate = useNavigate();
   const isCompact = useIsCompact();
   const [internalPanel, setInternalPanel] = useState<SidePanelTab | null>(null);
@@ -469,6 +486,33 @@ export function SessionView({
                   textareaRef={composerTaRef}
                   header={session && (
                     <>
+                      {parentSessionId && parentLabel && (
+                        <>
+                          <button
+                            type="button"
+                            data-testid="jump-parent-session"
+                            title="点击跳转到父会话（⌘单击在右侧分屏打开）"
+                            onClick={(e) =>
+                              openLinked(
+                                { workerId: parentWorkerId, sessionId: parentSessionId },
+                                e.metaKey ? { split: 'horizontal' } : undefined,
+                              )
+                            }
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-accent/12 px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/20"
+                          >
+                            <span>↑ {parentLabel}</span>
+                          </button>
+                          <span className="text-faint">·</span>
+                        </>
+                      )}
+                      {session.linkName && (
+                        <>
+                          <span className="shrink-0 rounded bg-active px-1.5 py-0.5 font-mono text-[11px] text-subtle" title="当前会话短标识">
+                            #{session.linkName}
+                          </span>
+                          <span className="text-faint">·</span>
+                        </>
+                      )}
                       <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-ink/80" title={`执行机器：${machine?.label || workerId}`}>
                         <span className={`inline-block h-1.5 w-1.5 rounded-full ${offline ? 'bg-zinc-400' : 'bg-emerald-500'}`} />
                         <span className="max-w-28 truncate md:max-w-none">{machine?.label || workerId}</span>
@@ -491,6 +535,14 @@ export function SessionView({
                           })
                         }
                       />
+                      {session.gitBranch && (
+                        <>
+                          <span className="hidden text-faint sm:inline">·</span>
+                          <span className="hidden max-w-36 shrink-0 truncate rounded bg-active px-1.5 py-0.2 font-mono text-[10.5px] text-subtle sm:inline" title={`Git 分支：${session.gitBranch}`}>
+                            ⎇ {session.gitBranch}
+                          </span>
+                        </>
+                      )}
                       {session.cwd && (
                         <>
                           <span className="hidden text-faint sm:inline">·</span>
@@ -559,6 +611,28 @@ export function SessionView({
             <Composer workerId={workerId} sessionId={sessionId} running={running} disabled={offline}
               header={session && (
                 <>
+                  {parentSessionId && parentLabel && (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="jump-parent-session"
+                        title="点击跳转到父会话"
+                        onClick={() => openLinked({ workerId: parentWorkerId, sessionId: parentSessionId })}
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded bg-accent/12 px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/20"
+                      >
+                        <span>↑ {parentLabel}</span>
+                      </button>
+                      <span className="text-faint">·</span>
+                    </>
+                  )}
+                  {session.linkName && (
+                    <>
+                      <span className="shrink-0 rounded bg-active px-1.5 py-0.5 font-mono text-[11px] text-subtle" title="当前会话短标识">
+                        #{session.linkName}
+                      </span>
+                      <span className="text-faint">·</span>
+                    </>
+                  )}
                   <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-ink/80" title={`执行机器：${machine?.label || workerId}`}>
                     <span className={`inline-block h-1.5 w-1.5 rounded-full ${offline ? 'bg-zinc-400' : 'bg-emerald-500'}`} />
                     <span className="max-w-28 truncate md:max-w-none">{machine?.label || workerId}</span>
@@ -566,6 +640,14 @@ export function SessionView({
                   </span>
                   <span className="text-faint">·</span>
                   <ProjectTag workerId={workerId} sessionId={sessionId} projectId={session.projectId ?? null} />
+                  {session.gitBranch && (
+                    <>
+                      <span className="hidden text-faint sm:inline">·</span>
+                      <span className="hidden max-w-36 shrink-0 truncate rounded bg-active px-1.5 py-0.2 font-mono text-[10.5px] text-subtle sm:inline" title={`Git 分支：${session.gitBranch}`}>
+                        ⎇ {session.gitBranch}
+                      </span>
+                    </>
+                  )}
                   {session.cwd && (
                     <>
                       <span className="hidden text-faint sm:inline">·</span>

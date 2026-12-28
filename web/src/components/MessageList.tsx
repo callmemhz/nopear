@@ -52,6 +52,7 @@ export function MessageList({ workerId, sessionId, timeline, actions, bottomInse
               key={t.key}
               segments={t.segments}
               workerId={workerId}
+              sessionId={sessionId}
               live={live && i === turns.length - 1}
               onResume={!live && i === turns.length - 1 ? () => engine.resumeSession(workerId, sessionId).catch(reportError) : undefined}
             />)}

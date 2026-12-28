@@ -9,6 +9,7 @@ import { FileCard } from './FileCard';
 import { ImageGroup, ViewableImage } from './ImageViewer';
 import { Icon, Spinner } from './Icons';
 import { CopyButton } from './CopyButton';
+import { LinkedSessionView } from './LinkedSessionCard';
 
 type ImageBlock = Extract<Block, { type: 'image' }>;
 
@@ -86,9 +87,9 @@ function groupConsecutiveImages(segments: Segment[]): RenderItem[] {
   return out;
 }
 
-/** One assistant turn: plain markdown text, thinking one-liners, grouped tool calls, images, sent files, errors. */
-export function AssistantTurn({ segments, workerId, live, onResume }: {
-  segments: Segment[]; workerId: string; live: boolean; onResume?: () => Promise<void> | void;
+/** One assistant turn: plain markdown text, thinking one-liners, grouped tool calls, linked session cards, images, sent files, errors. */
+export function AssistantTurn({ segments, workerId, sessionId, live, onResume }: {
+  segments: Segment[]; workerId: string; sessionId?: string; live: boolean; onResume?: () => Promise<void> | void;
 }) {
   const [resuming, setResuming] = useState(false);
   const resume = async () => {
@@ -122,6 +123,15 @@ export function AssistantTurn({ segments, workerId, live, onResume }: {
             case 'text': return <Markdown key={seg.key} text={seg.text} workerId={workerId} />;
             case 'thinking': return <ThinkingCard key={seg.key} text={seg.text} streaming={seg.streaming} />;
             case 'tools': return <ToolGroup key={seg.key} entries={seg.entries} workerId={workerId} live={segLive} />;
+            case 'linked_session': return (
+              <LinkedSessionView
+                key={seg.key}
+                segKey={seg.key}
+                card={seg.card}
+                parentWorkerId={workerId}
+                parentSessionId={sessionId}
+              />
+            );
             case 'image': return <ImageSeg key={seg.key} block={seg.block} workerId={workerId} />;
             case 'file': return <FileCard key={seg.key} block={seg.block} workerId={workerId} />;
             case 'error': return (

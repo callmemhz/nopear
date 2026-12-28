@@ -113,6 +113,14 @@ CREATE TABLE hosted_apps (
 );
 CREATE INDEX hosted_apps_user ON hosted_apps(user_id, updated_at DESC);
 `,
+  // 10: Linked Sessions metadata in session_index (runtime, model, short handle link_name, recap, git_branch).
+  `
+ALTER TABLE session_index ADD COLUMN runtime TEXT;
+ALTER TABLE session_index ADD COLUMN model TEXT;
+ALTER TABLE session_index ADD COLUMN link_name TEXT;
+ALTER TABLE session_index ADD COLUMN recap TEXT;
+ALTER TABLE session_index ADD COLUMN git_branch TEXT;
+`,
 ];
 /** Target schema version = number of migrations applied. */
 export const MIGRATIONS_COUNT = MIGRATIONS.length;
@@ -205,8 +213,13 @@ function indexEntry(r: Row): SessionIndexEntry {
   return {
     workerId: String(r.worker_id), sessionId: String(r.session_id), title: String(r.title), preview: String(r.preview),
     status: String(r.status) as SessionStatus, projectId: (r.project_id as string | null) ?? null, cwd: String(r.cwd),
+    ...(r.runtime ? { runtime: String(r.runtime) as SessionIndexEntry['runtime'] } : {}),
+    ...(r.model ? { model: String(r.model) } : {}),
     ...(r.parent_session_id ? { parentSessionId: String(r.parent_session_id) } : {}),
     ...(r.parent_worker_id ? { parentWorkerId: String(r.parent_worker_id) } : {}),
+    ...(r.link_name ? { linkName: String(r.link_name) } : {}),
+    ...(r.recap ? { recap: String(r.recap) } : {}),
+    ...(r.git_branch ? { gitBranch: String(r.git_branch) } : {}),
     createdAt: String(r.created_at), lastActivityAt: String(r.last_activity_at),
   };
 }
@@ -556,17 +569,22 @@ export class SqliteSaasStore implements SaasStore {
 
   private upsertIndex(userId: string, entries: SessionIndexEntry[]): void {
     const stmt = this.db.prepare(
-      `INSERT INTO session_index (worker_id, session_id, user_id, title, preview, status, project_id, cwd, parent_session_id, parent_worker_id, created_at, last_activity_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO session_index (worker_id, session_id, user_id, title, preview, status, project_id, cwd, runtime, model, parent_session_id, parent_worker_id, link_name, recap, git_branch, created_at, last_activity_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(worker_id, session_id) DO UPDATE SET user_id = excluded.user_id, title = excluded.title,
          preview = excluded.preview, status = excluded.status, project_id = excluded.project_id, cwd = excluded.cwd,
+         runtime = excluded.runtime, model = excluded.model,
          parent_session_id = excluded.parent_session_id, parent_worker_id = excluded.parent_worker_id,
+         link_name = excluded.link_name, recap = excluded.recap, git_branch = excluded.git_branch,
          created_at = excluded.created_at, last_activity_at = excluded.last_activity_at`,
     );
     for (const e of entries) {
       stmt.run(
         e.workerId, e.sessionId, userId, e.title, e.preview, e.status, e.projectId, e.cwd,
-        e.parentSessionId ?? null, e.parentWorkerId ?? null, e.createdAt, e.lastActivityAt,
+        e.runtime ?? null, e.model ?? null,
+        e.parentSessionId ?? null, e.parentWorkerId ?? null,
+        e.linkName ?? null, e.recap ?? null, e.gitBranch ?? null,
+        e.createdAt, e.lastActivityAt,
       );
     }
   }
