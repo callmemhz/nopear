@@ -328,11 +328,14 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   let sinceIso = '2026-12-29T02:27:00Z';
   let dryRun = false;
+  let forceClean = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--since' && argv[i + 1]) {
       sinceIso = argv[++i]!;
     } else if (argv[i] === '--dry-run') {
       dryRun = true;
+    } else if (argv[i] === '--force') {
+      forceClean = true;
     }
   }
 
@@ -499,7 +502,7 @@ async function main(): Promise<void> {
       const rawContent = readFileSync(claudeJsonlPath, 'utf8');
       const cleanedContent = rewriteNopearRefsToCcd(rawContent, nopearToLocalId);
       if (cleanedContent !== rawContent) {
-        if (ageMs < 12_000) {
+        if (!forceClean && ageMs < 12_000) {
           console.log(
             `[SKIP-LIVE-JSONL] ${basename(claudeJsonlPath)} was written ${Math.round(ageMs / 1000)}s ago (turn still active); leaving open transcript untouched`,
           );
