@@ -2185,6 +2185,7 @@ export class AcpSessionHost {
                     mediaType: mt,
                     size: st.size,
                     blob: hash,
+                    path: abs,
                     ...(customTitle ? { title: customTitle } : {}),
                     ...(caption ? { note: caption } : {}),
                   });

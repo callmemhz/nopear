@@ -8,7 +8,8 @@ import {
   type FileKind,
 } from '@nopear/core';
 import { engine } from '../engine';
-import { isDesktopApp } from '../lib/desktop';
+import { getDesktopBridge, isDesktopApp } from '../lib/desktop';
+import { reportError } from '../routes/root';
 import {
   fileViewerTabMeta,
   fileViewerTargetKey,
@@ -31,9 +32,10 @@ const SAFE_NEW_TAB_KINDS: readonly FileKind[] = ['video', 'audio', 'image', 'pdf
 interface LoadedViewerData {
   name: string;
   size: number;
-  bytes: Uint8Array;
+  bytes: Uint8Array | null;
   fileKind: FileKind;
   blobUrl: string;
+  isDirectStream?: boolean;
   text: string | null;
   truncated: boolean;
 }
@@ -48,6 +50,12 @@ export function FileViewerPane({
   onFocusPane?: () => void;
 }) {
   const desktop = isDesktopApp();
+  const desktopFiles = getDesktopBridge()?.files;
+  const isLocalDesktopWorker = Boolean(desktopFiles?.isLocalWorker(target.workerId));
+  const targetSourcePath =
+    target.kind === 'path' ? target.path : target.sourcePath;
+  const targetBlobHash = target.kind === 'blob' ? target.blobHash : undefined;
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<LoadedViewerData | null>(null);
@@ -66,6 +74,47 @@ export function FileViewerPane({
   useEffect(() => {
     let alive = true;
     let createdUrl: string | null = null;
+
+    // Fast path on macOS Desktop: stream local video/audio/pdf/image directly from SSD via HTTP 206 Range in <2ms!
+    const preInferred = inferFileKindAndMime({
+      path: target.kind === 'path' ? target.path : target.name,
+      mediaType: target.kind === 'blob' ? target.mediaType : undefined,
+    });
+    const streamableBinary =
+      preInferred.kind === 'video' ||
+      preInferred.kind === 'audio' ||
+      preInferred.kind === 'pdf' ||
+      preInferred.kind === 'image';
+    const directUrl =
+      streamableBinary && desktopFiles
+        ? desktopFiles.getLocalMediaUrl({
+            workerId: target.workerId,
+            blobHash: targetBlobHash,
+            sourcePath: targetSourcePath,
+            mediaType: preInferred.mime,
+          })
+        : null;
+
+    if (directUrl) {
+      const displayName = target.kind === 'path' ? fileBaseName(target.path) : target.name;
+      setData((prev) => {
+        if (prev?.blobUrl && !prev.isDirectStream) URL.revokeObjectURL(prev.blobUrl);
+        return {
+          name: displayName,
+          size: target.kind === 'blob' ? target.size : 0,
+          bytes: null,
+          fileKind: preInferred.kind,
+          blobUrl: directUrl,
+          isDirectStream: true,
+          text: null,
+          truncated: false,
+        };
+      });
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     setError(null);
 
@@ -103,13 +152,14 @@ export function FileViewerPane({
           : null;
 
         setData((prev) => {
-          if (prev?.blobUrl) URL.revokeObjectURL(prev.blobUrl);
+          if (prev?.blobUrl && !prev.isDirectStream) URL.revokeObjectURL(prev.blobUrl);
           return {
             name,
             size: res.bytes.byteLength,
             bytes: res.bytes,
             fileKind: inferred.kind,
             blobUrl: createdUrl!,
+            isDirectStream: false,
             text,
             truncated,
           };
@@ -138,7 +188,7 @@ export function FileViewerPane({
 
   // Revoke latest blobUrl on unmount
   const latestUrlRef = useRef<string | null>(null);
-  latestUrlRef.current = data?.blobUrl ?? null;
+  latestUrlRef.current = data && !data.isDirectStream ? data.blobUrl : null;
   useEffect(() => {
     return () => {
       if (latestUrlRef.current) {
@@ -172,6 +222,22 @@ export function FileViewerPane({
 
   const download = useCallback(() => {
     if (!data) return;
+    if (desktopFiles && isLocalDesktopWorker) {
+      void desktopFiles
+        .saveFileAs({
+          workerId: target.workerId,
+          sourcePath: targetSourcePath,
+          blobHash: targetBlobHash,
+          name: data.name,
+        })
+        .then((res) => {
+          if (!res.ok && !res.canceled && res.error && res.error !== 'not_local') {
+            reportError(new Error(res.error));
+          }
+        });
+      return;
+    }
+    if (!data.bytes) return;
     const dlUrl = URL.createObjectURL(
       new Blob([data.bytes as BlobPart], { type: 'application/octet-stream' }),
     );
@@ -182,16 +248,31 @@ export function FileViewerPane({
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(dlUrl), 10_000);
-  }, [data]);
+  }, [data, desktopFiles, isLocalDesktopWorker, target.workerId, targetSourcePath, targetBlobHash]);
+
+  const revealInFinder = useCallback(() => {
+    if (!desktopFiles) return;
+    const fallbackName = target.kind === 'path' ? fileBaseName(target.path) : target.name;
+    void desktopFiles
+      .revealInFinder({
+        workerId: target.workerId,
+        sourcePath: targetSourcePath,
+        blobHash: targetBlobHash,
+        name: data?.name || fallbackName,
+      })
+      .then((res) => {
+        if (!res.ok && res.error) reportError(new Error(res.error));
+      });
+  }, [desktopFiles, target, targetSourcePath, targetBlobHash, data?.name]);
 
   const copyPath = useCallback(() => {
-    if (target.kind !== 'path') return;
-    void writeClipboard(target.path).then((ok) => {
+    if (!targetSourcePath) return;
+    void writeClipboard(targetSourcePath).then((ok) => {
       if (!ok) return;
       setCopiedKind('path');
       setTimeout(() => setCopiedKind((c) => (c === 'path' ? null : c)), 1400);
     });
-  }, [target]);
+  }, [targetSourcePath]);
 
   const copyText = useCallback(() => {
     if (!data?.text) return;
@@ -287,14 +368,25 @@ export function FileViewerPane({
           </button>
         )}
 
-        {target.kind === 'path' && (
+        {targetSourcePath && (
           <button
             type="button"
             onClick={copyPath}
-            title={target.path}
+            title={targetSourcePath}
             className="hidden rounded-md px-2 py-1 text-[11.5px] text-subtle transition-colors hover:bg-hover hover:text-ink sm:inline-flex"
           >
-            {copiedKind === 'path' ? '已复制路径' : '路径'}
+            {copiedKind === 'path' ? '已复制路径' : '复制路径'}
+          </button>
+        )}
+
+        {isLocalDesktopWorker && (
+          <button
+            type="button"
+            onClick={revealInFinder}
+            title={targetSourcePath ? `在访达中显示：${targetSourcePath}` : '导出并在访达中显示'}
+            className="rounded-md px-2 py-1 text-[11.5px] font-medium text-ink/85 transition-colors hover:bg-hover hover:text-ink"
+          >
+            在访达中显示
           </button>
         )}
 
@@ -302,10 +394,10 @@ export function FileViewerPane({
           <button
             type="button"
             onClick={download}
-            title="下载文件到本地"
+            title={isLocalDesktopWorker ? '另存为到指定位置' : '下载文件到本地'}
             className="rounded-md px-2 py-1 text-[11.5px] text-subtle transition-colors hover:bg-hover hover:text-ink"
           >
-            下载
+            {isLocalDesktopWorker ? '另存为' : '下载'}
           </button>
         )}
 

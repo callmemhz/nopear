@@ -168,4 +168,55 @@ describe('FileCard', () => {
     await openCard();
     expect(modal()!.textContent).toContain('加载失败');
   });
+
+  it('macOS Desktop local worker: streams video directly via nopear-app://__local_media with zero blobs.get RPC and reveals in Finder', async () => {
+    const revealSpy = vi.fn().mockResolvedValue({ ok: true, path: '/Users/zhaohe/out/demo.mp4' });
+    const saveAsSpy = vi.fn().mockResolvedValue({ ok: true, path: '/Users/zhaohe/Downloads/demo.mp4' });
+    (window as { nopearDesktop?: unknown }).nopearDesktop = {
+      isDesktop: true,
+      platform: 'darwin',
+      files: {
+        isLocalWorker: (wid: string) => wid === 'w_local',
+        getLocalMediaUrl: (o: { workerId: string; blobHash?: string; sourcePath?: string }) =>
+          o.workerId === 'w_local' ? `nopear-app://app/__local_media?workerId=w_local&path=${encodeURIComponent(o.sourcePath ?? '')}` : null,
+        revealInFinder: revealSpy,
+        saveFileAs: saveAsSpy,
+        openInSystemApp: vi.fn().mockResolvedValue({ ok: true }),
+      },
+    };
+    try {
+      const rpcSpy = vi.spyOn(engine, 'rpc');
+      await act(async () => {
+        root.render(
+          <FileCard
+            block={fb({ path: '/Users/zhaohe/out/demo.mp4', size: 94 * 1024 * 1024 })}
+            workerId="w_local"
+          />,
+        );
+      });
+      await flush();
+
+      // Zero blobs.get RPC even for a 94MB video!
+      expect(rpcSpy).not.toHaveBeenCalled();
+      const inlineCard = el.querySelector('[data-testid="inline-media-card"]')!;
+      const video = inlineCard.querySelector('video')!;
+      expect(video.getAttribute('src')).toContain('nopear-app://app/__local_media');
+
+      const revealBtn = Array.from(inlineCard.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('在访达中显示'),
+      )!;
+      expect(revealBtn).toBeTruthy();
+      await act(async () => {
+        revealBtn.click();
+      });
+      expect(revealSpy).toHaveBeenCalledWith({
+        workerId: 'w_local',
+        sourcePath: '/Users/zhaohe/out/demo.mp4',
+        blobHash: 'a'.repeat(64),
+        name: 'demo.mp4',
+      });
+    } finally {
+      delete (window as { nopearDesktop?: unknown }).nopearDesktop;
+    }
+  });
 });

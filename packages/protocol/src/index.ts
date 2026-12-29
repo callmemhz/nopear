@@ -111,7 +111,17 @@ export type Block =
   | { type: 'image'; mediaType: string; blob: string }
   | FileBlock;
 /** A file the agent delivered to the user (`send_file`); `blob` = BlobStore sha256 hex, fetched via `blobs.get`. */
-export interface FileBlock { type: 'file'; name: string; mediaType: string; size: number; blob: string; title?: string; note?: string }
+export interface FileBlock {
+  type: 'file';
+  name: string;
+  mediaType: string;
+  size: number;
+  blob: string;
+  title?: string;
+  note?: string;
+  /** Original absolute path on the worker machine when available (enables instant local streaming & Reveal in Finder). */
+  path?: string;
+}
 /** Name of the worker-native tool that delivers a file to the user as a `file` block. */
 export const SEND_FILE_TOOL = 'send_file';
 

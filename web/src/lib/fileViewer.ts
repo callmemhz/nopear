@@ -23,6 +23,7 @@ export type FileViewerTarget =
       mediaType: string;
       size: number;
       note?: string;
+      sourcePath?: string;
     };
 
 export function fileViewerTargetKey(target: FileViewerTarget): string {
@@ -51,7 +52,7 @@ export function fileViewerTabMeta(target: FileViewerTarget): {
   return {
     icon: FILE_ICONS[inferred.kind],
     title: target.title || target.name,
-    subtitle: target.note || (target.title ? target.name : undefined),
+    subtitle: target.sourcePath || target.note || (target.title ? target.name : undefined),
     fileKind: inferred.kind,
   };
 }

@@ -88,6 +88,33 @@ export interface NoPearDesktopBridge {
     localWorker?: LocalWorkerSnapshot;
   };
   openExternal(url: string): Promise<void>;
+  files?: {
+    isLocalWorker(workerId: string): boolean;
+    getLocalMediaUrl(opts: {
+      workerId: string;
+      blobHash?: string;
+      sourcePath?: string;
+      mediaType?: string;
+    }): string | null;
+    revealInFinder(opts: {
+      workerId: string;
+      sourcePath?: string;
+      blobHash?: string;
+      name?: string;
+    }): Promise<{ ok: boolean; path?: string; exported?: boolean; error?: string }>;
+    saveFileAs(opts: {
+      workerId: string;
+      sourcePath?: string;
+      blobHash?: string;
+      name?: string;
+    }): Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>;
+    openInSystemApp(opts: {
+      workerId: string;
+      sourcePath?: string;
+      blobHash?: string;
+      name?: string;
+    }): Promise<{ ok: boolean; path?: string; error?: string }>;
+  };
   updateTraySnapshot(payload: TrayStatusPayload): void;
   showNativeNotification(payload: { title: string; body: string; workerId?: string; sessionId?: string }): void;
   windowZoom(): void;

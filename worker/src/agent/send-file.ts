@@ -66,7 +66,7 @@ export function createSendFileTool(o: { cwd: string; blobs: BlobStore }): ToolDe
       const name = basename(abs);
       const mediaType = mediaTypeFor(name);
       const blob = await o.blobs.put(bytes, mediaType);
-      const nopearFile: NoPearFile = { name, mediaType, size: bytes.byteLength, blob };
+      const nopearFile: NoPearFile = { name, mediaType, size: bytes.byteLength, blob, path: abs };
       if (p.title) nopearFile.title = p.title;
       if (p.note) nopearFile.note = p.note;
       return { content: [{ type: 'text', text: `已发送文件 ${name}（${formatSize(bytes.byteLength)}）` }], details: { nopearFile } };

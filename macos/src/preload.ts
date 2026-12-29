@@ -39,7 +39,16 @@ export type DesktopMenuCommand =
   | { type: 'open-simulator'; udid?: string; split?: 'horizontal' | 'vertical' }
   | { type: 'deep-link'; parsed: unknown };
 
-const bootstrapSeed = ipcRenderer.sendSync('nopear:bootstrap-seed');
+const bootstrapSeed = ipcRenderer.sendSync('nopear:bootstrap-seed') as
+  | { localWorker?: { localWorkerId?: string | null } }
+  | undefined;
+
+let liveLocalWorkerId: string | null = bootstrapSeed?.localWorker?.localWorkerId ?? null;
+ipcRenderer.on('nopear:worker:changed', (_ev, state: { localWorkerId?: string | null } | undefined) => {
+  if (state && typeof state.localWorkerId === 'string') {
+    liveLocalWorkerId = state.localWorkerId;
+  }
+});
 
 const desktopBridge = {
   isDesktop: true as const,
@@ -48,6 +57,52 @@ const desktopBridge = {
 
   openExternal(url: string): Promise<void> {
     return ipcRenderer.invoke('nopear:open-external', url);
+  },
+
+  files: {
+    isLocalWorker(workerId: string): boolean {
+      return Boolean(workerId && liveLocalWorkerId && workerId === liveLocalWorkerId);
+    },
+    getLocalMediaUrl(opts: {
+      workerId: string;
+      blobHash?: string;
+      sourcePath?: string;
+      mediaType?: string;
+    }): string | null {
+      if (!opts.workerId || !liveLocalWorkerId || opts.workerId !== liveLocalWorkerId) {
+        return null;
+      }
+      if (!opts.blobHash && !opts.sourcePath) return null;
+      const q = new URLSearchParams({ workerId: opts.workerId });
+      if (opts.blobHash) q.set('blob', opts.blobHash);
+      if (opts.sourcePath) q.set('path', opts.sourcePath);
+      if (opts.mediaType) q.set('type', opts.mediaType);
+      return `nopear-app://app/__local_media?${q.toString()}`;
+    },
+    revealInFinder(opts: {
+      workerId: string;
+      sourcePath?: string;
+      blobHash?: string;
+      name?: string;
+    }): Promise<{ ok: boolean; path?: string; exported?: boolean; error?: string }> {
+      return ipcRenderer.invoke('nopear:files:reveal', opts);
+    },
+    saveFileAs(opts: {
+      workerId: string;
+      sourcePath?: string;
+      blobHash?: string;
+      name?: string;
+    }): Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }> {
+      return ipcRenderer.invoke('nopear:files:save-as', opts);
+    },
+    openInSystemApp(opts: {
+      workerId: string;
+      sourcePath?: string;
+      blobHash?: string;
+      name?: string;
+    }): Promise<{ ok: boolean; path?: string; error?: string }> {
+      return ipcRenderer.invoke('nopear:files:open-system', opts);
+    },
   },
 
   updateTraySnapshot(payload: TrayStatusPayload): void {

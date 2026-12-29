@@ -47,11 +47,12 @@ function fileBlockOf(details: unknown): FileBlock | null {
   const d = details as { nopearFile?: Record<string, unknown>; fleetFile?: Record<string, unknown> } | undefined;
   const f = d?.nopearFile ?? d?.fleetFile;
   if (!f || typeof f !== 'object') return null;
-  const { name, mediaType, size, blob, title, note } = f;
+  const { name, mediaType, size, blob, title, note, path } = f;
   if (typeof name !== 'string' || typeof mediaType !== 'string' || typeof size !== 'number' || typeof blob !== 'string' || !/^[0-9a-f]{64}$/.test(blob)) return null;
   const b: FileBlock = { type: 'file', name, mediaType, size, blob };
   if (typeof title === 'string' && title) b.title = title;
   if (typeof note === 'string' && note) b.note = note;
+  if (typeof path === 'string' && path) b.path = path;
   return b;
 }
 

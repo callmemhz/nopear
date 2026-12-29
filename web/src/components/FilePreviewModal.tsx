@@ -19,6 +19,7 @@ export interface OpenBlobPreviewSpec {
   mediaType: string;
   size: number;
   note?: string;
+  sourcePath?: string;
 }
 
 export interface FilePreviewCtx {
@@ -93,6 +94,7 @@ export function FilePreviewProvider({
         mediaType: spec.mediaType,
         size: spec.size,
         ...(spec.note ? { note: spec.note } : {}),
+        ...(spec.sourcePath ? { sourcePath: spec.sourcePath } : {}),
       });
     },
     [dispatchTarget, workerId, sessionId],

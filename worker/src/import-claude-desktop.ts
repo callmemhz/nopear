@@ -599,6 +599,7 @@ export async function importClaudeDesktopSessions(opts: {
                         mediaType: mt,
                         size: st.size,
                         blob: hash,
+                        path: abs,
                         ...(caption ? { note: caption } : {}),
                       });
                     }
