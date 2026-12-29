@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "tsx --env-file-if-exists=.env src/main.ts",
+    "import-agy": "tsx --env-file-if-exists=.env src/import-agy.ts",
     "import-claude": "tsx --env-file-if-exists=.env src/import-claude-desktop.ts",
     "import-pi": "tsx --env-file-if-exists=.env src/import-pi.ts",
     "migrate-pi": "tsx --env-file-if-exists=.env src/migrate-pi.ts",

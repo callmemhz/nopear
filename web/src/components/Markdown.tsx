@@ -12,7 +12,7 @@ const CJK_STOP_RE = /[（）【】「」『』《》〈〉，。、；：！？�
 function allowFileUrlTransform(url: string): string {
   if (/^file:\/\//i.test(url)) return url;
   if (url === '#nopear-browser' || /^nopear:\/\/browser\b/i.test(url)) return url;
-  if (/^#nopear-session:/i.test(url) || /^#local_[0-9a-f-]+$/i.test(url)) return url;
+  if (/^#nopear-session:/i.test(url) || /^#local_[0-9a-f-]+$/i.test(url) || /^conversation:\/\/[0-9a-f-]+$/i.test(url)) return url;
   return defaultUrlTransform(url);
 }
 
@@ -33,6 +33,10 @@ function parseLinkedSessionHref(
   const localMatch = /^#local_([0-9a-f-]+)$/i.exec(href);
   if (localMatch?.[1] && fallbackWorkerId) {
     return { workerId: fallbackWorkerId, sessionId: `cli_ccd_${localMatch[1]}` };
+  }
+  const agyMatch = /^conversation:\/\/([0-9a-f-]+)$/i.exec(href);
+  if (agyMatch?.[1] && fallbackWorkerId) {
+    return { workerId: fallbackWorkerId, sessionId: `cli_agy_${agyMatch[1]}` };
   }
   return null;
 }

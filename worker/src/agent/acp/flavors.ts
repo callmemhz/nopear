@@ -605,7 +605,7 @@ export function formatHandoffContext(
   messages: readonly Message[],
   opts: { sinceMsgId?: string; maxChars?: number } = {},
 ): string {
-  const maxChars = opts.maxChars ?? 24_000;
+  const maxChars = opts.maxChars ?? 48_000;
   let slice: readonly Message[] = messages;
   let isDelta = false;
 
@@ -617,8 +617,14 @@ export function formatHandoffContext(
     }
   }
 
+  // Only include verbose [ToolCall]/[ToolResult] entries for the recent tail (last 16 messages)
+  // so long multi-hundred-step research sessions never push earlier [User]/[Assistant] dialogue out of maxChars!
+  const toolCutoffIdx = Math.max(0, slice.length - 16);
+
   const lines: string[] = [];
-  for (const m of slice) {
+  for (let idx = 0; idx < slice.length; idx++) {
+    const m = slice[idx]!;
+    const includeTools = idx >= toolCutoffIdx;
     if (m.role === 'user') {
       const text = m.blocks
         .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
@@ -630,7 +636,7 @@ export function formatHandoffContext(
       const parts: string[] = [];
       for (const b of m.blocks) {
         if (b.type === 'text' && b.text.trim()) parts.push(b.text.trim());
-        else if (b.type === 'tool_call') {
+        else if (includeTools && b.type === 'tool_call') {
           const inp = typeof b.input === 'string' ? b.input : JSON.stringify(b.input ?? {});
           parts.push(`[ToolCall ${b.name}: ${inp.slice(0, 200)}]`);
         }
@@ -639,7 +645,7 @@ export function formatHandoffContext(
         const tag = m.runtime ? `Assistant (${m.runtime}${m.model ? `/${m.model}` : ''})` : 'Assistant';
         lines.push(`[${tag}]: ${parts.join('\n')}`);
       }
-    } else if (m.role === 'tool') {
+    } else if (includeTools && m.role === 'tool') {
       for (const b of m.blocks) {
         if (b.type === 'tool_result') {
           const preview = b.text.length > 400 ? `${b.text.slice(0, 400)}…` : b.text;
