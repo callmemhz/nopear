@@ -5,13 +5,36 @@ import { parseLoopbackUrl, type LoopbackTarget } from '@nopear/core';
 import { openRemoteBrowser, openRemotePreview } from '../lib/preview';
 import { CopyButton } from './CopyButton';
 import { useFilePreview } from './FilePreviewModal';
+import { useOpenLinkedSession } from './LinkedSessionCard';
 
 const CJK_STOP_RE = /[（）【】「」『』《》〈〉，。、；：！？“”‘’…—\u3000]/;
 
 function allowFileUrlTransform(url: string): string {
   if (/^file:\/\//i.test(url)) return url;
   if (url === '#nopear-browser' || /^nopear:\/\/browser\b/i.test(url)) return url;
+  if (/^#nopear-session:/i.test(url) || /^#local_[0-9a-f-]+$/i.test(url)) return url;
   return defaultUrlTransform(url);
+}
+
+function parseLinkedSessionHref(
+  href: string | undefined,
+  fallbackWorkerId?: string,
+): { workerId: string; sessionId: string } | null {
+  if (!href) return null;
+  if (href.startsWith('#nopear-session:')) {
+    const rest = href.slice('#nopear-session:'.length);
+    const slash = rest.indexOf('/');
+    if (slash > 0) {
+      const wid = decodeURIComponent(rest.slice(0, slash));
+      const sid = decodeURIComponent(rest.slice(slash + 1));
+      if (wid && sid) return { workerId: wid, sessionId: sid };
+    }
+  }
+  const localMatch = /^#local_([0-9a-f-]+)$/i.exec(href);
+  if (localMatch?.[1] && fallbackWorkerId) {
+    return { workerId: fallbackWorkerId, sessionId: `cli_ccd_${localMatch[1]}` };
+  }
+  return null;
 }
 
 function parseFileHref(href: string): { path: string; hash?: string } | null {
@@ -141,6 +164,7 @@ export const Markdown = memo(function Markdown({
   onOpenLoopback?: (target: LoopbackTarget) => void;
 }) {
   const filePreview = useFilePreview();
+  const openLinked = useOpenLinkedSession();
   return (
     <div className="prose-chat break-words">
       <ReactMarkdown
@@ -148,6 +172,24 @@ export const Markdown = memo(function Markdown({
         urlTransform={allowFileUrlTransform}
         components={{
           a: ({ node: _n, href, children, onClick, ...p }) => {
+            const linkedTarget = parseLinkedSessionHref(href, workerId);
+            if (linkedTarget) {
+              return (
+                <a
+                  {...p}
+                  href={href}
+                  title="点击跳转到关联会话（⌘单击在右侧分屏打开）"
+                  onClick={(e) => {
+                    onClick?.(e);
+                    e.preventDefault();
+                    openLinked(linkedTarget, e.metaKey ? { split: 'horizontal' } : undefined);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-accent/35 bg-accent/10 px-1.5 py-0.2 font-medium text-accent no-underline hover:bg-accent/20"
+                >
+                  {children}
+                </a>
+              );
+            }
             if (workerId && (href === '#nopear-browser' || (href && /^nopear:\/\/browser\b/i.test(href)))) {
               return (
                 <a

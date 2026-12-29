@@ -362,6 +362,21 @@ export class AcpClient {
     });
   }
 
+  /** Fast resume without replaying multi-hundred-MB historical JSONL transcripts over stdio (`claude-agent-acp`). */
+  resumeSession(params: {
+    sessionId: string;
+    cwd: string;
+    mcpServers?: AcpMcpServerSpec[];
+    _meta?: Record<string, unknown>;
+  }): Promise<AcpSessionResponse | null> {
+    return this.request<AcpSessionResponse | null>('session/resume', {
+      sessionId: params.sessionId,
+      cwd: params.cwd,
+      mcpServers: params.mcpServers ?? [],
+      ...(params._meta ? { _meta: params._meta } : {}),
+    });
+  }
+
   /** Prompts can run for minutes (multi-step tool use), so no fixed RPC timeout. */
   prompt(params: { sessionId: string; prompt: AcpContentBlock[] }): Promise<{ stopReason?: string }> {
     return this.request<{ stopReason?: string }>('session/prompt', params, null);

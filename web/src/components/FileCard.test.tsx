@@ -50,40 +50,48 @@ afterEach(async () => {
 });
 
 describe('FileCard', () => {
-  it('shows title / name / size / note and fetches nothing until opened', async () => {
-    await render(fb({ title: '演示视频', note: '最终版' }));
+  it('shows title / name / size / note and fetches nothing until opened for non-media files', async () => {
+    await render(fb({ name: 'report.pdf', mediaType: 'application/pdf', title: '报告文档', note: '最终版' }));
     const card = el.querySelector('[data-testid="file-card"]')!;
-    expect(card.textContent).toContain('演示视频');
-    expect(card.textContent).toContain('demo.mp4');
+    expect(card.textContent).toContain('报告文档');
+    expect(card.textContent).toContain('report.pdf');
     expect(card.textContent).toContain('2.0 KB');
     expect(card.textContent).toContain('最终版');
     expect(rpc).not.toHaveBeenCalled();
   });
 
-  it('video: lazily fetches via blobs.get, <video controls>, 下载 + 在新标签页打开; cached on reopen; revoked on unmount', async () => {
-    await render(fb());
-    await openCard();
+  it('video: renders inline <video controls> directly in chat with caption, download, right-open modal, and revokes URL on unmount', async () => {
+    await render(fb({ note: '摩托市区片第一版，40 秒' }));
+    await flush();
     expect(rpc).toHaveBeenCalledWith('w1', 'blobs.get', { hash: 'a'.repeat(64) });
-    const v = modal()!.querySelector('video')!;
+    const inlineCard = el.querySelector('[data-testid="inline-media-card"]')!;
+    expect(inlineCard.textContent).toContain('摩托市区片第一版，40 秒');
+    const v = inlineCard.querySelector('video')!;
     expect(v.hasAttribute('controls')).toBe(true);
     expect(v.getAttribute('src')).toBe('blob:u1');
     expect(created[0]!.type).toBe('video/mp4');
-    expect(link('下载')!.getAttribute('download')).toBe('demo.mp4');
-    expect(link('下载')!.getAttribute('href')).toBe('blob:u1');
+    const dl = inlineCard.querySelector('a[download]')!;
+    expect(dl.getAttribute('download')).toBe('demo.mp4');
+    expect(dl.getAttribute('href')).toBe('blob:u1');
+
+    // Clicking "右侧打开" falls back to modal when no FilePreviewProvider is mounted, reusing cached blob URL
+    const openBtn = Array.from(inlineCard.querySelectorAll('button')).find((b) => b.textContent === '右侧打开')!;
+    await act(async () => { openBtn.click(); });
     expect(link('在新标签页打开')!.getAttribute('target')).toBe('_blank');
+    expect(rpc).toHaveBeenCalledTimes(1);
     await act(async () => { (modal()!.querySelector('[aria-label="关闭"]') as HTMLButtonElement).click(); });
     expect(modal()).toBeNull();
-    await openCard();
-    expect(rpc).toHaveBeenCalledTimes(1);
+
     await act(async () => { root.unmount(); });
     root = createRoot(el);
     expect(revoked).toEqual(['blob:u1']);
   });
 
-  it('audio → <audio controls>', async () => {
+  it('audio → inline <audio controls> directly in chat', async () => {
     await render(fb({ name: 'a.mp3', mediaType: 'audio/mpeg' }));
-    await openCard();
-    expect(modal()!.querySelector('audio')!.hasAttribute('controls')).toBe(true);
+    await flush();
+    const inlineCard = el.querySelector('[data-testid="inline-media-card"]')!;
+    expect(inlineCard.querySelector('audio')!.hasAttribute('controls')).toBe(true);
   });
 
   it('html → iframe sandbox="allow-scripts" (no allow-same-origin), no new-tab link', async () => {
@@ -148,9 +156,15 @@ describe('FileCard', () => {
     expect(created[0]!.type).toBe('application/octet-stream');
   });
 
-  it('fetch failure shows an error', async () => {
+  it('fetch failure shows an error (both inline video and modal file)', async () => {
     vi.spyOn(engine, 'rpc').mockRejectedValue(new Error('offline'));
     await act(async () => { root.render(<FileCard block={fb()} workerId="w1" />); });
+    await flush();
+    expect(el.querySelector('[data-testid="inline-media-card"]')!.textContent).toContain('加载失败');
+
+    await act(async () => { root.unmount(); });
+    root = createRoot(el);
+    await act(async () => { root.render(<FileCard block={fb({ name: 'doc.pdf', mediaType: 'application/pdf' })} workerId="w1" />); });
     await openCard();
     expect(modal()!.textContent).toContain('加载失败');
   });

@@ -734,9 +734,11 @@ export const TOOL_CATALOG: readonly ToolDef[] = [
   },
   {
     name: 'session_recap',
-    description: '更新当前会话的一句话阶段结论（类似 wrap_up）：在完成一个里程碑或收尾时调用，父会话里的内联子会话卡和整棵关联树的实时状态雷达会立即同步显示这条结论；E2E 开启时不可用',
+    description: '更新当前会话的一句话阶段结论（类似 wrap_up）：在完成一个里程碑、收尾或等待用户拍板时调用，父会话里的内联子会话卡和整棵关联树的实时状态雷达会立即同步显示这条结论；若需用户点选下一步，可同时传 ask 与 actions 渲染快捷操作卡；E2E 开启时不可用',
     parameters: obj({
       recap: str('1-2 句大白话阶段进展或收尾结论（做了什么、推到哪个分支/commit、还有什么待用户拍板）'),
+      ask: str('可选：需要用户拍板确认的一句话问题'),
+      actions: strArray('可选：提供给用户一键点击发送的快捷回复按钮文案列表（如 ["换吧", "先不换"]），首项为推荐项'),
     }, ['recap']),
   },
   {
@@ -920,6 +922,24 @@ export interface AsrTranscribeResult {
   elapsedMs: number;
 }
 
+// ---------- Design Canvas ----------
+export interface DesignArtboard {
+  id: string;
+  title: string;
+  subtitle?: string;
+  width: number;
+  height: number;
+  html: string;
+  updatedAt: string;
+}
+
+export interface SessionDesignDoc {
+  sessionId: string;
+  title?: string;
+  artboards: DesignArtboard[];
+  updatedAt: string;
+}
+
 // ---------- RPC catalog ----------
 export type Empty = Record<string, never>;
 interface SessionRef { sessionId: string }
@@ -1001,6 +1021,14 @@ export interface RpcCatalog {
   'browser.clientResult': {
     args: { reqId: string; result: Record<string, unknown> };
     result: { ok: boolean };
+  };
+  'designs.get': {
+    args: SessionRef;
+    result: { doc: SessionDesignDoc };
+  };
+  'designs.put': {
+    args: SessionRef & { title?: string; artboards: DesignArtboard[] };
+    result: { doc: SessionDesignDoc };
   };
 }
 export type RpcOp = keyof RpcCatalog;

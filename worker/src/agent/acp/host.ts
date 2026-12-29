@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, extname, isAbsolute, join, resolve } from 'node:path';
 import { randomId } from '@nopear/core/crypto';
 import { DOT_WAR_ROOM_SYSTEM_PROMPT, isDotSession } from '@nopear/core/dot';
+import { DESIGN_CANVAS_SYSTEM_GUIDE } from '@nopear/core/designCanvas';
 import { LINKED_SESSIONS_SYSTEM_GUIDE, sanitizeLinkName } from '@nopear/core/linkedSessions';
 import {
   AGENT_RUNTIMES, PAGE_DEFAULT, PAGE_MAX, SNAPSHOT_PAGE, TOOL_PROGRESS_MAX_CHARS, VISION_MEDIA_TYPES,
@@ -18,6 +19,7 @@ import type { WorkerConfig } from '../../config';
 import { OpError } from '../../errors';
 import type { BlobStore } from '../blobs';
 import { prepareSessionWorktree } from '../git-worktree';
+import { mediaTypeFor } from '../send-file';
 import { toWebp } from '../image-normalize';
 import { previewOf } from '../mapping';
 import type { CliSessionRef, MetaStore, SessionMeta } from '../meta-store';
@@ -1630,8 +1632,13 @@ export class AcpSessionHost {
           '- 若目标网页需要用户手动登录或过验证码：直接调用 `browser`（`action: "navigate", url: "..."`），客户端右侧会自动弹出该页面供用户直接登录；也可在回复中附上 `[👉 点击聚焦内置浏览器](#nopear-browser)`，用户说登录完成后再调用 `browser`（`action: "snapshot"` 或 `"tabs"`）继续操作。',
         ].join('\n')
       : '';
+    const hasDesignTool = Boolean(
+      this.deps.extraTools?.some((t) => t.name === 'design_canvas') ||
+      this.deps.sessionTools?.(live.meta.id).some((t) => t.name === 'design_canvas'),
+    );
+    const designGuidance = hasDesignTool ? DESIGN_CANVAS_SYSTEM_GUIDE : '';
     const linkedGuidance = this.deps.callTool ? LINKED_SESSIONS_SYSTEM_GUIDE : '';
-    const sharedMemory = [baseMemory, browserGuidance, linkedGuidance].filter(Boolean).join('\n\n');
+    const sharedMemory = [baseMemory, browserGuidance, designGuidance, linkedGuidance].filter(Boolean).join('\n\n');
     const mcpServers = await this.mcpServersFor(live.meta.id);
 
     const spec = buildAcpLaunchSpec(runtime, this.deps.config, {
@@ -1664,6 +1671,8 @@ export class AcpSessionHost {
 
     const init = await client.initialize();
     const supportsLoad = Boolean(init.agentCapabilities?.loadSession);
+    const sessionCaps = (init.agentCapabilities as { sessionCapabilities?: { resume?: unknown } } | undefined)?.sessionCapabilities;
+    const supportsResume = Boolean(sessionCaps?.resume);
     const steeringMeta = init._meta?.steering as { supported?: boolean } | undefined;
     const supportsSteering = Boolean(steeringMeta?.supported);
 
@@ -1671,16 +1680,26 @@ export class AcpSessionHost {
     let resumed = false;
     let sessionResp: Awaited<ReturnType<AcpClient['newSession']>> | null = null;
 
-    if (savedRef?.id && supportsLoad) {
+    if (savedRef?.id && (supportsResume || supportsLoad)) {
       try {
         live.replayingLoad = true;
         try {
-          sessionResp = await client.loadSession({
+          const loadParams = {
             sessionId: savedRef.id,
             cwd: live.meta.cwd,
             mcpServers,
             _meta: spec.sessionMeta?.(init),
-          });
+          };
+          if (supportsResume) {
+            try {
+              sessionResp = await client.resumeSession(loadParams);
+            } catch {
+              if (!supportsLoad) throw new Error('resumeSession failed');
+              sessionResp = await client.loadSession(loadParams);
+            }
+          } else {
+            sessionResp = await client.loadSession(loadParams);
+          }
         } finally {
           live.replayingLoad = false;
         }
@@ -2124,13 +2143,64 @@ export class AcpSessionHost {
           const imageBlocks = isError
             ? []
             : await materializeAcpToolImages(images, live.meta.cwd, this.deps.blobs);
+          const fileBlocks: Block[] = [];
+          if (!isError && (toolName === 'SendUserFile' || /^(?:mcp__nopear__send_file|send_file|MCP Tool send_file)$/i.test(toolName.trim()))) {
+            // Find the matching tool_call input from the latest assistant message to materialize sent video/audio/files
+            let rawCallInput: Record<string, unknown> | null = null;
+            for (let mi = live.messages.length - 1; mi >= 0; mi--) {
+              const am = live.messages[mi]!;
+              if (am.role !== 'assistant') continue;
+              const hit = am.blocks.find((b) => b.type === 'tool_call' && b.id === toolCallId);
+              if (hit && hit.type === 'tool_call' && hit.input && typeof hit.input === 'object') {
+                rawCallInput = hit.input as Record<string, unknown>;
+                break;
+              }
+            }
+            const rawPaths: string[] = [];
+            if (Array.isArray(rawCallInput?.files)) {
+              for (const p of rawCallInput.files) if (typeof p === 'string' && p.trim()) rawPaths.push(p.trim());
+            } else if (typeof rawCallInput?.path === 'string' && rawCallInput.path.trim()) {
+              rawPaths.push(rawCallInput.path.trim());
+            }
+            const caption =
+              (typeof rawCallInput?.caption === 'string' && rawCallInput.caption.trim()) ||
+              (typeof rawCallInput?.note === 'string' && rawCallInput.note.trim()) ||
+              undefined;
+            const customTitle = typeof rawCallInput?.title === 'string' && rawCallInput.title.trim() ? rawCallInput.title.trim() : undefined;
+            for (const rp of rawPaths) {
+              try {
+                const abs = isAbsolute(rp) ? rp : resolve(live.meta.cwd, rp);
+                if (!existsSync(abs)) continue;
+                const st = await stat(abs);
+                if (!st.isFile() || st.size <= 0 || st.size > 100 * 1024 * 1024) continue;
+                const mt = mediaTypeFor(abs);
+                const bytes = await readFile(abs);
+                const hash = await this.deps.blobs.put(bytes, mt);
+                if (mt.startsWith('image/') && mt !== 'image/svg+xml') {
+                  imageBlocks.push({ type: 'image', mediaType: mt, blob: hash });
+                } else {
+                  fileBlocks.push({
+                    type: 'file',
+                    name: basename(abs),
+                    mediaType: mt,
+                    size: st.size,
+                    blob: hash,
+                    ...(customTitle ? { title: customTitle } : {}),
+                    ...(caption ? { note: caption } : {}),
+                  });
+                }
+              } catch {
+                // Skip unreadable local file
+              }
+            }
+          }
           const toolMsg: Message = {
             id: `t_${randomId(8)}`,
             sessionId: live.meta.id,
             role: 'tool',
             ts: nowIso(),
             status: 'complete',
-            blocks: [{ type: 'tool_result', toolCallId, toolName, text, isError }, ...imageBlocks],
+            blocks: [{ type: 'tool_result', toolCallId, toolName, text, isError }, ...imageBlocks, ...fileBlocks],
           };
           await this.persistMessage(live, toolMsg);
         }).catch(() => {});

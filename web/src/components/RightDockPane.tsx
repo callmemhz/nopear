@@ -1,6 +1,7 @@
 import { fileViewerTabMeta, type FileViewerTarget } from '../lib/fileViewer';
 import type { InlinePreviewTarget } from '../lib/preview';
 import { useResizable } from '../lib/useResizable';
+import { DesignPane } from './DesignPane';
 import { Drawer } from './Drawer';
 import { FileViewerPane } from './FileViewerPane';
 import { Icon } from './Icons';
@@ -8,12 +9,20 @@ import { PreviewPaneBody } from './PreviewPane';
 
 export type RightDockItem =
   | { id: string; kind: 'file'; target: FileViewerTarget }
-  | { id: string; kind: 'preview'; target: InlinePreviewTarget };
+  | { id: string; kind: 'preview'; target: InlinePreviewTarget }
+  | { id: string; kind: 'design'; target: { workerId: string; sessionId: string }; title?: string };
 
 function dockItemLabel(item: RightDockItem): { icon: string; title: string; subtitle?: string } {
   if (item.kind === 'file') {
     const m = fileViewerTabMeta(item.target);
     return { icon: m.icon, title: m.title, subtitle: m.subtitle };
+  }
+  if (item.kind === 'design') {
+    return {
+      icon: '🎨',
+      title: item.title ? `Design · ${item.title}` : 'Design 画布',
+      subtitle: '无限对比画布 · 圈选局部修改',
+    };
   }
   return {
     icon: '🌐',
@@ -106,6 +115,12 @@ function RightDockContent({
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         {active.kind === 'file' ? (
           <FileViewerPane key={active.id} target={active.target} />
+        ) : active.kind === 'design' ? (
+          <DesignPane
+            key={active.id}
+            workerId={active.target.workerId}
+            sessionId={active.target.sessionId}
+          />
         ) : (
           <PreviewPaneBody key={active.id} target={active.target} dragging={dragging} />
         )}

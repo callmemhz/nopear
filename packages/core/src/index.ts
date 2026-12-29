@@ -75,6 +75,14 @@ export {
   formatPeerSessionMessage, parsePeerSessionMessage, formatChildSessionPrompt,
   resolveLinkedSessionFamily, resolveLinkedTarget, formatLinkedSessionsReminder,
   buildSessionForest, parseLinkedSessionToolCall, sameLinkedSessionCard,
+  parseWrapUpToolCall, sameWrapUpBox,
   type PeerSessionMessageView, type LinkedSessionNode, type SessionTreeNode, type LinkedSessionCardModel,
+  type WrapUpAction, type WrapUpBoxModel,
 } from './linkedSessions';
+export {
+  DESIGN_CANVAS_SYSTEM_GUIDE,
+  extractDesignToolAction, isDesignOpenTrigger, buildDesignIframeSrcDoc,
+  formatDesignAnnotationsPrompt, formatDesignAdoptPrompt,
+  type DesignSelectionRect, type DesignSelectionPayload, type DesignPinAnnotation,
+} from './designCanvas';
 export { createNoPearEngine, type EngineNotice, type EngineState, type NoPearEngine, type MachineConn } from './engine';

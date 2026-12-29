@@ -4,8 +4,11 @@
 import type { Block } from '@nopear/protocol';
 import {
   parseLinkedSessionToolCall,
+  parseWrapUpToolCall,
   sameLinkedSessionCard,
+  sameWrapUpBox,
   type LinkedSessionCardModel,
+  type WrapUpBoxModel,
 } from './linkedSessions';
 import type { ViewItem } from './timeline';
 
@@ -35,6 +38,8 @@ export type Segment =
   | { kind: 'file'; key: string; block: FileBlock }
   /** An inline child session card / proposal card spawned via `session_start`: always standalone in chat. */
   | { kind: 'linked_session'; key: string; card: LinkedSessionCardModel }
+  /** Turn wrap-up summary + quick-reply option buttons (`[换吧]` / `[先不换]`), rendered at the bottom of the turn. */
+  | { kind: 'wrap_up'; key: string; box: WrapUpBoxModel }
   | { kind: 'tools'; key: string; entries: GroupEntry[] }
   | { kind: 'error'; key: string; text: string }
   | { kind: 'typing'; key: string };
@@ -114,11 +119,19 @@ export function buildTurns(items: ViewItem[]): Turn[] {
   let turn: Extract<Turn, { kind: 'assistant' }> | null = null;
   let group: Extract<Segment, { kind: 'tools' }> | null = null;
   let held: ThinkingEntry[] = []; // thinking seen after a tool call: folded into the group if another tool call follows
+  let pendingWrapUp: { key: string; box: WrapUpBoxModel } | null = null;
 
   const close = () => {
     if (turn) for (const t of held) turn.segments.push({ kind: 'thinking', key: t.key, text: t.text, streaming: t.streaming });
     held = [];
     group = null;
+  };
+  const finishTurn = () => {
+    close();
+    if (turn && pendingWrapUp) {
+      turn.segments.push({ kind: 'wrap_up', key: pendingWrapUp.key, box: pendingWrapUp.box });
+      pendingWrapUp = null;
+    }
   };
   const push = (s: Segment) => { close(); turn!.segments.push(s); };
   const addTool = (e: ToolEntry) => {
@@ -131,7 +144,7 @@ export function buildTurns(items: ViewItem[]): Turn[] {
   for (const it of items) {
     const m = it.message;
     if (m.role === 'user' || m.role === 'system') {
-      close();
+      finishTurn();
       turn = null;
       turns.push({ kind: 'message', key: m.id, item: it });
       continue;
@@ -152,10 +165,22 @@ export function buildTurns(items: ViewItem[]): Turn[] {
         }
         case 'tool_call': {
           const r = it.results[b.id];
+          const wrapUpBox = parseWrapUpToolCall(b.name, b.input, r?.isError);
+          if (wrapUpBox) {
+            pendingWrapUp = { key: `${key}:wrapup`, box: wrapUpBox };
+            break;
+          }
           const linkedCard = parseLinkedSessionToolCall(b.name, b.input, r?.text, r?.isError);
           if (linkedCard) {
             push({ kind: 'linked_session', key: `${key}:linked`, card: linkedCard });
             it.resultFiles[b.id]?.forEach((f, j) => push({ kind: 'file', key: `${key}:file${j}`, block: f }));
+            break;
+          }
+          const filesForCall = it.resultFiles[b.id];
+          const imgsForCall = it.resultImages[b.id];
+          if (b.name === 'SendUserFile' && !r?.isError && ((filesForCall && filesForCall.length > 0) || (imgsForCall && imgsForCall.length > 0))) {
+            imgsForCall?.forEach((img, j) => push({ kind: 'image', key: `${key}:img${j}`, block: img }));
+            filesForCall?.forEach((f, j) => push({ kind: 'file', key: `${key}:file${j}`, block: f }));
             break;
           }
           const e: ToolEntry = { kind: 'tool', key, name: b.name, input: b.input, streaming };
@@ -180,7 +205,7 @@ export function buildTurns(items: ViewItem[]): Turn[] {
     if (m.status === 'error') push({ kind: 'error', key: `${m.id}:error`, text: m.errorText || '本轮出错' });
     else if (streaming && m.blocks.length === 0) push({ kind: 'typing', key: `${m.id}:typing` });
   }
-  close();
+  finishTurn();
   return turns;
 }
 
@@ -215,6 +240,7 @@ export function sameSegments(a: Segment[], b: Segment[]): boolean {
       case 'thinking': return x.text === (y as typeof x).text && x.streaming === (y as typeof x).streaming;
       case 'image': case 'file': return x.block === (y as typeof x).block;
       case 'linked_session': return sameLinkedSessionCard(x.card, (y as typeof x).card);
+      case 'wrap_up': return sameWrapUpBox(x.box, (y as typeof x).box);
       case 'tools': return sameEntries(x.entries, (y as typeof x).entries);
       case 'typing': return true;
     }

@@ -8,7 +8,8 @@
     "./crypto": "./src/crypto.ts",
     "./asr": "./src/asr.ts",
     "./dot": "./src/dot.ts",
-    "./linkedSessions": "./src/linkedSessions.ts"
+    "./linkedSessions": "./src/linkedSessions.ts",
+    "./designCanvas": "./src/designCanvas.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",

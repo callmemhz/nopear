@@ -73,6 +73,35 @@ function AssistantTurnImpl({ segments, workerId, sessionId, live }: { segments: 
               parentSessionId={sessionId}
             />
           );
+          case 'wrap_up': return (
+            <View key={seg.key} style={{ marginVertical: 6, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: c.sep, backgroundColor: c.card, gap: 8 }}>
+              {seg.box.recap ? <Text style={{ color: c.sub, fontSize: 13.5, lineHeight: 20 }}>{seg.box.recap}</Text> : null}
+              {seg.box.actions.length > 0 && sessionId ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  {seg.box.actions.map((act, idx) => (
+                    <Pressable
+                      key={`${idx}:${act.label}`}
+                      disabled={live}
+                      onPress={() => {
+                        import('../engine').then(({ engine }) => {
+                          void engine.send(workerId, sessionId, act.prompt || act.label);
+                        });
+                      }}
+                      style={({ pressed }) => ({
+                        paddingHorizontal: 12,
+                        paddingVertical: 7,
+                        borderRadius: 8,
+                        backgroundColor: idx === 0 ? c.tint : c.hover,
+                        opacity: live || pressed ? 0.7 : 1,
+                      })}
+                    >
+                      <Text style={{ color: idx === 0 ? c.tintText : c.text, fontSize: 13, fontWeight: '600' }}>{act.label}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          );
           case 'image': return (
             <BlobImage key={seg.key} workerId={workerId} mediaType={seg.block.mediaType}
               {...(seg.block.blob.startsWith('data:') ? { uri: seg.block.blob } : { hash: seg.block.blob })} />

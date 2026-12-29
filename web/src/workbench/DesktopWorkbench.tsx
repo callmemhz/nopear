@@ -5,6 +5,7 @@ import { sessionKey, type Session } from '@nopear/protocol';
 import { engine, useEngine } from '../engine';
 import { FilePreviewProvider } from '../components/FilePreviewModal';
 import { FileViewerPane, fileViewerTabMeta } from '../components/FileViewerPane';
+import { DesignPane } from '../components/DesignPane';
 import { Icon } from '../components/Icons';
 import { Popover } from '../components/Popover';
 import type { SidePanelTab } from '../components/SidePanel';
@@ -415,6 +416,7 @@ function WorkspaceGroupBar({
   const addSessionBrowserTab = useWorkbench((s) => s.addSessionBrowserTab);
   const closeSessionBrowserTab = useWorkbench((s) => s.closeSessionBrowserTab);
   const setSessionBrowserRatio = useWorkbench((s) => s.setSessionBrowserRatio);
+  const openDesignCanvas = useWorkbench((s) => s.openDesignCanvas);
   const openSimulator = useWorkbench((s) => s.openSimulator);
 
   const sessions = useEngine((s) => s.sessions);
@@ -915,6 +917,7 @@ function PaneGroupContainer({
   const addSessionBrowserTab = useWorkbench((s) => s.addSessionBrowserTab);
   const closeSessionBrowserTab = useWorkbench((s) => s.closeSessionBrowserTab);
   const setSessionBrowserRatio = useWorkbench((s) => s.setSessionBrowserRatio);
+  const openDesignCanvas = useWorkbench((s) => s.openDesignCanvas);
   const openSimulator = useWorkbench((s) => s.openSimulator);
   const closeTab = useWorkbench((s) => s.closeTab);
   const closeOtherTabs = useWorkbench((s) => s.closeOtherTabs);
@@ -1268,6 +1271,28 @@ function PaneGroupContainer({
             {embeddedBrowserCount > 0 && <span className="tabular-nums">{embeddedBrowserCount}</span>}
           </button>
 
+          {/* Quick Open Pure Design Canvas in Right Panel */}
+          {activeRef && (
+            <button
+              type="button"
+              onClick={() =>
+                openDesignCanvas(activeRef, {
+                  targetPaneId: leaf.id,
+                  split: 'horizontal',
+                })
+              }
+              title="在右侧打开 Design 无限对比画布（多方案预览 · 圈选局部修改）"
+              className="grid h-6 w-6 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 3a9 9 0 0 0 0 18c1.3 0 2.2-.9 2.2-2.1 0-.6-.2-1.1-.6-1.5-.3-.4-.5-.8-.5-1.3 0-1.1.9-2.1 2.1-2.1H17a4 4 0 0 0 4-4c0-3.9-4-7-9-7z" />
+                <circle cx="8" cy="10" r="1" fill="currentColor" />
+                <circle cx="12" cy="7.5" r="1" fill="currentColor" />
+                <circle cx="16" cy="10" r="1" fill="currentColor" />
+              </svg>
+            </button>
+          )}
+
           {/* Quick Open iOS Simulator in Right Panel */}
           <button
             type="button"
@@ -1345,6 +1370,19 @@ function PaneGroupContainer({
                 <span>{embeddedBrowserExpanded ? '收起本会话浏览器' : '展开本会话浏览器'}</span>
                 <span className="text-[11px] text-faint">⌘⇧B</span>
               </button>
+              {activeRef && (
+                <button
+                  type="button"
+                  className="flex w-full items-center justify-between rounded-md px-2 py-1.5 hover:bg-hover"
+                  onClick={() => {
+                    setLayoutMenuOpen(false);
+                    openDesignCanvas(activeRef, { targetPaneId: leaf.id, split: 'horizontal' });
+                  }}
+                >
+                  <span>打开 Design 对比画布</span>
+                  <span className="text-[11px] text-faint">🎨</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="flex w-full items-center justify-between rounded-md px-2 py-1.5 hover:bg-hover"
@@ -1467,6 +1505,15 @@ function PaneGroupContainer({
               }}
             />
           </FilePreviewProvider>
+        ) : activeTab.design ? (
+          <DesignPane
+            key={activeTab.id}
+            workerId={activeTab.design.target.workerId}
+            sessionId={activeTab.design.target.sessionId}
+            onFocusPane={() => {
+              if (!isFocused) focusPane(leaf.id);
+            }}
+          />
         ) : activeTab.simulator ? (
           <SimulatorPane
             key={activeTab.id}
@@ -1765,6 +1812,12 @@ function GroupTabItem({
   const browserMachine = useEngine((s) =>
     tab.browser?.workerId ? s.machines[tab.browser.workerId] : undefined,
   );
+  const designSession = useEngine((s) =>
+    tab.design
+      ? s.timelines[refKey(tab.design.target)]?.session ??
+        s.sessions[tab.design.target.workerId]?.[tab.design.target.sessionId]
+      : undefined,
+  );
   const saasUrl = useEngine((s) => s.saasUrl);
   const unreadMap = useUnreadMap();
   const hasUnread = Boolean(!isActive && ref && unreadMap[sessionKey(ref.workerId, ref.sessionId)]);
@@ -1807,6 +1860,7 @@ function GroupTabItem({
 
   const browserInfo = tab.browser;
   const fileMeta = tab.file ? fileViewerTabMeta(tab.file.target) : null;
+  const designInfo = tab.design;
   const simInfo = tab.simulator;
   const browserHost = browserInfo
     ? (() => {
@@ -1829,13 +1883,15 @@ function GroupTabItem({
     ? browserHost
     : fileMeta
       ? fileMeta.title
-      : simInfo
-        ? simInfo.deviceName || 'iOS 模拟器'
-        : session
-          ? session.title || '未命名会话'
-          : ref
-            ? ref.sessionId.slice(0, 8)
-            : '新会话';
+      : designInfo
+        ? `Design · ${designSession?.title || '画布'}`
+        : simInfo
+          ? simInfo.deviceName || 'iOS 模拟器'
+          : session
+            ? session.title || '未命名会话'
+            : ref
+              ? ref.sessionId.slice(0, 8)
+              : '新会话';
   const canShowClose = tabCount > 1 || isMultiPane || ref !== null || isAuxiliaryTab(tab);
 
   return (
@@ -1929,6 +1985,8 @@ function GroupTabItem({
         <span className={`text-[11px] ${isActive ? 'text-accent' : 'text-subtle'}`}>🌐</span>
       ) : fileMeta ? (
         <span className="shrink-0 text-[11.5px] leading-none">{fileMeta.icon}</span>
+      ) : designInfo ? (
+        <span className="shrink-0 text-[11.5px] leading-none">🎨</span>
       ) : simInfo ? (
         <span className="shrink-0 text-[11.5px] leading-none">📱</span>
       ) : session ? (

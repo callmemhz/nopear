@@ -90,13 +90,21 @@ function PreviewModal({ kind, block, state, onClose }: { kind: FileKind; block: 
  * A file the agent sent (send_file): icon, title/name, size, note. Click opens an in-page preview; the bytes are fetched
  * lazily through the (E2E) `blobs.get` RPC on first open and kept as one object URL until the card unmounts.
  */
+const INLINE_VIDEO_MAX_BYTES = 100 * 1024 * 1024;
+const INLINE_AUDIO_MAX_BYTES = 50 * 1024 * 1024;
+
 export const FileCard = memo(function FileCard({ block, workerId }: { block: FileBlock; workerId: string }) {
   const kind = fileKind(block.mediaType);
   const filePreview = useFilePreview();
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<LoadState>({ status: 'idle' });
   const urlRef = useRef<string | null>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
+  const inlineMedia =
+    (kind === 'video' && block.size <= INLINE_VIDEO_MAX_BYTES) ||
+    (kind === 'audio' && block.size <= INLINE_AUDIO_MAX_BYTES);
+
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -105,45 +113,126 @@ export const FileCard = memo(function FileCard({ block, workerId }: { block: Fil
     };
   }, []);
 
-  const load = () => {
-    if (state.status === 'loading' || state.status === 'ready') return;
-    setState({ status: 'loading' });
-    engine.rpc(workerId, 'blobs.get', { hash: block.blob }).then((r) => {
-      if (!alive.current) return;
-      const bytes = r.bytes;
-      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: fileBlobType(kind, block.mediaType) }));
-      urlRef.current = url;
-      const data: Loaded = { url };
-      if (kind === 'text' || kind === 'markdown') {
-        data.truncated = bytes.byteLength > TEXT_PREVIEW_MAX_BYTES;
-        data.text = new TextDecoder().decode(bytes.subarray(0, TEXT_PREVIEW_MAX_BYTES));
-      }
-      setState({ status: 'ready', data });
-    }, (e: unknown) => {
-      if (alive.current) setState({ status: 'error', error: e instanceof Error ? e.message : String(e) });
+  const load = useCallback(() => {
+    setState((cur) => {
+      if (cur.status === 'loading' || cur.status === 'ready') return cur;
+      engine.rpc(workerId, 'blobs.get', { hash: block.blob }).then((r) => {
+        if (!alive.current) return;
+        const bytes = r.bytes;
+        const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: fileBlobType(kind, block.mediaType) }));
+        urlRef.current = url;
+        const data: Loaded = { url };
+        if (kind === 'text' || kind === 'markdown') {
+          data.truncated = bytes.byteLength > TEXT_PREVIEW_MAX_BYTES;
+          data.text = new TextDecoder().decode(bytes.subarray(0, TEXT_PREVIEW_MAX_BYTES));
+        }
+        setState({ status: 'ready', data });
+      }, (e: unknown) => {
+        if (alive.current) setState({ status: 'error', error: e instanceof Error ? e.message : String(e) });
+      });
+      return { status: 'loading' };
     });
-  };
+  }, [workerId, block.blob, block.mediaType, kind]);
+
+  useEffect(() => {
+    if (!inlineMedia) return;
+    if (typeof IntersectionObserver === 'undefined' || !cardRef.current) {
+      load();
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          io.disconnect();
+          load();
+        }
+      },
+      { rootMargin: '320px' },
+    );
+    io.observe(cardRef.current);
+    return () => io.disconnect();
+  }, [inlineMedia, load]);
+
   const close = useCallback(() => setOpen(false), []);
+
+  const openInRightDockOrModal = () => {
+    if (filePreview) {
+      filePreview.openBlob({
+        blobHash: block.blob,
+        name: block.name,
+        title: block.title,
+        mediaType: block.mediaType,
+        size: block.size,
+        note: block.note,
+      });
+      return;
+    }
+    setOpen(true);
+    load();
+  };
+
+  if (inlineMedia) {
+    const mediaUrl = state.status === 'ready' ? state.data.url : null;
+    return (
+      <div ref={cardRef} data-testid="inline-media-card" className="my-2 max-w-2xl space-y-1.5">
+        {block.note && (
+          <div className="text-[14.5px] leading-relaxed text-ink">{block.note}</div>
+        )}
+        <div className="overflow-hidden rounded-xl border border-line bg-elev/50 shadow-xs">
+          {mediaUrl ? (
+            kind === 'video' ? (
+              <video
+                controls
+                playsInline
+                preload="metadata"
+                src={mediaUrl}
+                className="max-h-[440px] w-full bg-black object-contain"
+              />
+            ) : (
+              <div className="p-3">
+                <audio controls src={mediaUrl} className="w-full" />
+              </div>
+            )
+          ) : state.status === 'error' ? (
+            <div className="px-3.5 py-6 text-center text-[13px] text-red-500">媒体加载失败：{state.error}</div>
+          ) : (
+            <button
+              type="button"
+              onClick={load}
+              className="flex h-44 w-full items-center justify-center gap-2 bg-black/85 text-[13px] text-white/80"
+            >
+              <Spinner className="text-accent" />
+              <span>正在加载{kind === 'video' ? '视频' : '音频'}（{formatBytes(block.size)}）…</span>
+            </button>
+          )}
+          <div className="flex items-center gap-2 border-t border-line/70 px-3 py-1.5 text-[12px] text-subtle">
+            <span aria-hidden>{FILE_ICONS[kind]}</span>
+            <span className="min-w-0 flex-1 truncate font-medium text-ink/85">{block.title || block.name}</span>
+            <span className="shrink-0 text-faint">{formatBytes(block.size)}</span>
+            {mediaUrl && (
+              <a href={mediaUrl} download={block.name} className="shrink-0 rounded px-1.5 py-0.5 hover:bg-hover hover:text-ink">
+                下载
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={openInRightDockOrModal}
+              className="shrink-0 rounded px-1.5 py-0.5 hover:bg-hover hover:text-ink"
+            >
+              右侧打开
+            </button>
+          </div>
+        </div>
+        {open && <PreviewModal kind={kind} block={block} state={state} onClose={close} />}
+      </div>
+    );
+  }
 
   return (
     <>
       <button
         data-testid="file-card"
-        onClick={() => {
-          if (filePreview) {
-            filePreview.openBlob({
-              blobHash: block.blob,
-              name: block.name,
-              title: block.title,
-              mediaType: block.mediaType,
-              size: block.size,
-              note: block.note,
-            });
-            return;
-          }
-          setOpen(true);
-          load();
-        }}
+        onClick={openInRightDockOrModal}
         title="在右侧面板预览"
         className="flex w-full max-w-md items-center gap-3 rounded-xl border px-3 py-2.5 text-left panel hover:bg-hover"
       >

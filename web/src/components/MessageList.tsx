@@ -54,6 +54,7 @@ export function MessageList({ workerId, sessionId, timeline, actions, bottomInse
               workerId={workerId}
               sessionId={sessionId}
               live={live && i === turns.length - 1}
+              isLatestTurn={i === turns.length - 1}
               onResume={!live && i === turns.length - 1 ? () => engine.resumeSession(workerId, sessionId).catch(reportError) : undefined}
             />)}
       </div>

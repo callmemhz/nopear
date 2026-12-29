@@ -52,10 +52,10 @@ export function draftBrowserKey(tabId: string): string {
   return `draft:${tabId}`;
 }
 
-export function browserOwnerKeyForTab(tab: Pick<PaneTab, 'id' | 'session' | 'browser' | 'file' | 'simulator'> | undefined): string | null {
+export function browserOwnerKeyForTab(tab: Pick<PaneTab, 'id' | 'session' | 'browser' | 'file' | 'simulator' | 'design'> | undefined): string | null {
   if (!tab) return null;
   if (tab.session) return refKey(tab.session);
-  if (tab.browser || tab.file || tab.simulator) return null;
+  if (tab.browser || tab.file || tab.simulator || tab.design) return null;
   return draftBrowserKey(tab.id);
 }
 
@@ -75,6 +75,10 @@ export interface SimulatorTabState {
   deviceName?: string;
 }
 
+export interface DesignTabState {
+  target: SessionRef;
+}
+
 export interface PaneTab {
   id: string;
   session: SessionRef | null;
@@ -82,11 +86,12 @@ export interface PaneTab {
   browser?: BrowserTabState;
   file?: FileViewerTabState;
   simulator?: SimulatorTabState;
+  design?: DesignTabState;
 }
 
-/** True when a tab is a right-side / auxiliary viewer tab (Browser, File/Media/Markdown/PDF preview, or iOS Simulator). */
+/** True when a tab is a right-side / auxiliary viewer tab (Browser, File/Media/Markdown/PDF preview, iOS Simulator, or Design Canvas). */
 export function isAuxiliaryTab(tab: PaneTab | undefined): boolean {
-  return Boolean(tab && (tab.browser || tab.file || tab.simulator));
+  return Boolean(tab && (tab.browser || tab.file || tab.simulator || tab.design));
 }
 
 export function isBlankDraftTab(tab: PaneTab | undefined): boolean {
@@ -164,6 +169,10 @@ export function createFileViewerTab(target: FileViewerTarget): PaneTab {
 
 export function createSimulatorTab(udid?: string): PaneTab {
   return { id: makeId('tab'), session: null, simulator: { ...(udid ? { udid } : {}) } };
+}
+
+export function createDesignTab(target: SessionRef): PaneTab {
+  return { id: makeId('tab'), session: null, design: { target } };
 }
 
 export function createLeaf(opts?: { id?: string; tabs?: PaneTab[]; activeTabId?: string; session?: SessionRef | null; prefill?: DraftPrefill }): PaneLeaf {
@@ -1046,6 +1055,7 @@ export interface WorkbenchState {
   closeAllSessionBrowserTabs(ownerKey: string): void;
   setSessionBrowserRatio(ownerKey: string, ratio: number): void;
   openFileViewer(target: FileViewerTarget, opts?: { split?: SplitDirection; targetPaneId?: string }): void;
+  openDesignCanvas(target: SessionRef, opts?: { split?: SplitDirection; targetPaneId?: string; preserveFocus?: boolean }): void;
   openSimulator(udid?: string, opts?: { split?: SplitDirection; targetPaneId?: string; reuseExisting?: boolean }): void;
   updateSimulatorTab(tabId: string, patch: Partial<SimulatorTabState>): void;
   replaceTabWithSession(paneId: string, tabId: string, ref: SessionRef): void;
@@ -2016,6 +2026,55 @@ export const useWorkbench = create<WorkbenchState>((set, get) => {
       const newLeaf = createLeaf({ tabs: [tab], activeTabId: tab.id });
       const next = splitPaneNode(st.root, baseLeaf.id, opts?.split ?? 'horizontal', newLeaf);
       commit(next, newLeaf.id, { zoomedPaneId: null });
+    },
+
+    openDesignCanvas(target, opts) {
+      const st = get();
+
+      // 1) Reuse existing Design Canvas tab for this session if already open in the active Group
+      for (const leaf of collectLeaves(st.root)) {
+        const hit = leaf.tabs.find((t) => t.design && sameRef(t.design.target, target));
+        if (hit) {
+          const next = modifyLeaf(st.root, leaf.id, (l) => ({
+            ...l,
+            activeTabId: hit.id,
+          }));
+          commit(next, opts?.preserveFocus ? st.focusedPaneId : leaf.id, { zoomedPaneId: null });
+          return;
+        }
+      }
+
+      // 2) Explicit targetPaneId without split -> append tab directly into that pane
+      if (opts?.targetPaneId && !opts.split && findLeaf(st.root, opts.targetPaneId)) {
+        const tab = createDesignTab(target);
+        const next = modifyLeaf(st.root, opts.targetPaneId, (l) => insertTabsIntoLeaf(l, [tab]));
+        commit(next, opts?.preserveFocus ? st.focusedPaneId : opts.targetPaneId, { zoomedPaneId: null });
+        return;
+      }
+
+      // 3) Dock into existing right-side auxiliary viewer panel if present
+      const auxLeaf = findAuxiliaryLeaf(st.root);
+      if (auxLeaf) {
+        const tab = createDesignTab(target);
+        const next = modifyLeaf(st.root, auxLeaf.id, (l) => ({
+          ...l,
+          tabs: [...l.tabs, tab],
+          activeTabId: tab.id,
+        }));
+        commit(next, opts?.preserveFocus ? st.focusedPaneId : auxLeaf.id, { zoomedPaneId: null });
+        return;
+      }
+
+      // 4) Otherwise split open a right-side panel beside the session's chat pane
+      const sessionLeaf = collectLeaves(st.root).find((l) => l.tabs.some((t) => sameRef(t.session, target)));
+      const baseLeaf =
+        (opts?.targetPaneId ? findLeaf(st.root, opts.targetPaneId) : undefined) ??
+        sessionLeaf ??
+        resolveChatTargetLeaf(st.root, st.focusedPaneId, st.lastChatPaneId);
+      const tab = createDesignTab(target);
+      const newLeaf = createLeaf({ tabs: [tab], activeTabId: tab.id });
+      const next = splitPaneNode(st.root, baseLeaf.id, opts?.split ?? 'horizontal', newLeaf);
+      commit(next, opts?.preserveFocus ? st.focusedPaneId : newLeaf.id, { zoomedPaneId: null });
     },
 
     openSimulator(udid, opts) {

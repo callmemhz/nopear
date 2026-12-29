@@ -4,8 +4,10 @@ import { sessionKey, type AgentRuntime } from '@nopear/protocol';
 import {
   formatChildSessionPrompt,
   sameLinkedSessionCard,
+  sameWrapUpBox,
   sanitizeLinkName,
   type LinkedSessionCardModel,
+  type WrapUpBoxModel,
 } from '@nopear/core';
 import { engine, useEngine } from '../engine';
 import { isDesktopApp } from '../lib/desktop';
@@ -559,4 +561,75 @@ export const LinkedSessionView = memo(
     p.parentSessionId === n.parentSessionId &&
     p.segKey === n.segKey &&
     sameLinkedSessionCard(p.card, n.card),
+);
+
+export const WrapUpView = memo(
+  function WrapUpView({
+    box,
+    workerId,
+    sessionId,
+    canAct,
+  }: {
+    box: WrapUpBoxModel;
+    workerId: string;
+    sessionId?: string;
+    canAct: boolean;
+  }) {
+    const [sendingIdx, setSendingIdx] = useState<number | null>(null);
+
+    const triggerAction = async (idx: number, text: string) => {
+      if (!sessionId || sendingIdx !== null) return;
+      setSendingIdx(idx);
+      try {
+        await engine.send(workerId, sessionId, text);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setSendingIdx(null);
+      }
+    };
+
+    return (
+      <div
+        data-testid="wrap-up-card"
+        className="my-2.5 rounded-xl border border-line bg-elev/70 px-4 py-3 text-[13.5px] leading-relaxed"
+      >
+        {box.recap && <div className="text-subtle">{box.recap}</div>}
+        {box.ask && !box.recap && <div className="font-medium text-ink">{box.ask}</div>}
+        {box.actions.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {box.actions.map((act, idx) => {
+              const primary = idx === 0;
+              const disabled = !sessionId || !canAct || sendingIdx !== null;
+              return (
+                <button
+                  key={`${idx}:${act.label}`}
+                  type="button"
+                  data-testid={`wrap-up-action-${idx}`}
+                  disabled={disabled}
+                  onClick={() => void triggerAction(idx, act.prompt || act.label)}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[13px] font-medium transition-colors disabled:opacity-55 ${
+                    primary
+                      ? 'bg-ink text-app hover:opacity-90'
+                      : 'border border-line bg-app/80 text-ink hover:bg-hover'
+                  }`}
+                >
+                  {sendingIdx === idx && <Spinner className={primary ? 'text-app' : 'text-accent'} />}
+                  <span>{act.label}</span>
+                  {primary && canAct && (
+                    <span className="ml-0.5 rounded bg-app/20 px-1 py-0.2 text-[10.5px] opacity-80">⌘↩</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  },
+  (p, n) =>
+    p.workerId === n.workerId &&
+    p.sessionId === n.sessionId &&
+    p.canAct === n.canAct &&
+    sameWrapUpBox(p.box, n.box),
 );

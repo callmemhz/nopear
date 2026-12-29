@@ -506,11 +506,11 @@ export function parseLinkedSessionToolCall(
   const isDirect =
     trimmed === 'session_start' ||
     trimmed === 'MCP Tool session_start' ||
-    /^(?:mcp__nopear__session_start|nopear[:/.]session_start)$/i.test(trimmed);
+    /^(?:mcp__nopear__session_start|nopear[:/.]session_start|mcp__ccd_session__start_session|start_session)$/i.test(trimmed);
   const isWrapped =
     rec !== null &&
-    rec.ToolName === 'session_start' &&
-    (!rec.ServerName || rec.ServerName === 'nopear');
+    (rec.ToolName === 'session_start' || rec.ToolName === 'start_session') &&
+    (!rec.ServerName || rec.ServerName === 'nopear' || rec.ServerName === 'ccd_session');
 
   if (!isDirect && !isWrapped) return null;
 
@@ -520,7 +520,8 @@ export function parseLinkedSessionToolCall(
       : rec ?? {};
 
   const strOf = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
-  const initiation: 'user_asked' | 'offer' = args.initiation === 'offer' ? 'offer' : 'user_asked';
+  const initiation: 'user_asked' | 'offer' =
+    args.initiation === 'offer' || args.initiation === 'own_initiative' ? 'offer' : 'user_asked';
   const prompt = strOf(args.prompt) ?? '';
   const background = strOf(args.background);
   const rawTitle = strOf(args.title) ?? (prompt.split('\n')[0]?.trim().slice(0, 48) || '关联子会话');
@@ -528,9 +529,10 @@ export function parseLinkedSessionToolCall(
   const workerId = strOf(args.workerId);
   const projectId = strOf(args.projectId);
   const cwd = strOf(args.cwd);
-  const useWorktree = typeof args.useWorktree === 'boolean' ? args.useWorktree : undefined;
-  const branchName = strOf(args.branchName);
-  const sourceBranch = strOf(args.sourceBranch);
+  const rawUseWt = args.useWorktree ?? args.use_worktree;
+  const useWorktree = typeof rawUseWt === 'boolean' ? rawUseWt : undefined;
+  const branchName = strOf(args.branchName) ?? strOf(args.branch_name);
+  const sourceBranch = strOf(args.sourceBranch) ?? strOf(args.source_branch);
   const runtime = strOf(args.runtime) as AgentRuntime | undefined;
   const model = strOf(args.model);
   const approvalMode = strOf(args.approvalMode) as ApprovalMode | undefined;
@@ -588,7 +590,13 @@ export function parseLinkedSessionToolCall(
     };
   }
 
-  const spawnedSid = strOf(parsedRes?.sessionId);
+  let spawnedSid = strOf(parsedRes?.sessionId);
+  if (!spawnedSid && typeof resultText === 'string') {
+    const localHit = /\blocal_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i.exec(resultText);
+    if (localHit?.[1]) spawnedSid = `cli_ccd_${localHit[1]}`;
+  } else if (spawnedSid?.startsWith('local_')) {
+    spawnedSid = `cli_ccd_${spawnedSid.slice('local_'.length)}`;
+  }
   const spawnedWid = strOf(parsedRes?.workerId) ?? workerId;
   if (spawnedSid) {
     return {
@@ -643,4 +651,81 @@ export function sameLinkedSessionCard(a: LinkedSessionCardModel, b: LinkedSessio
     a.model === b.model &&
     a.errorMessage === b.errorMessage
   );
+}
+
+// ---------- Turn Wrap-Up / Next-Step Quick-Action Box ----------
+
+export interface WrapUpAction {
+  label: string;
+  prompt?: string;
+}
+
+export interface WrapUpBoxModel {
+  recap: string;
+  ask?: string;
+  actions: WrapUpAction[];
+  blocked?: boolean;
+}
+
+/**
+ * Recognizes Claude Desktop `mcp__ccd_turn__wrap_up` AND NoPear `session_recap` (when `ask` or `actions` is provided)
+ * so pending decision cards (`[换吧 ⌘↩]` `[先不换]`) render as clickable quick-reply boxes at the bottom of the turn.
+ */
+export function parseWrapUpToolCall(
+  toolName: string,
+  rawInput: unknown,
+  isError?: boolean,
+): WrapUpBoxModel | null {
+  if (isError) return null;
+  const rec = rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
+    ? (rawInput as Record<string, unknown>)
+    : null;
+  const trimmed = toolName.trim();
+  const isCcdWrapUp = /^(?:mcp__ccd_turn__wrap_up|wrap_up)$/i.test(trimmed);
+  const isRecap =
+    trimmed === 'session_recap' ||
+    trimmed === 'MCP Tool session_recap' ||
+    /^(?:mcp__nopear__session_recap|nopear[:/.]session_recap)$/i.test(trimmed) ||
+    (rec !== null && rec.ToolName === 'session_recap' && (!rec.ServerName || rec.ServerName === 'nopear'));
+
+  if (!isCcdWrapUp && !isRecap) return null;
+
+  const args =
+    rec && rec.Arguments && typeof rec.Arguments === 'object' && !Array.isArray(rec.Arguments)
+      ? (rec.Arguments as Record<string, unknown>)
+      : rec ?? {};
+
+  const recap = typeof args.recap === 'string' ? args.recap.trim() : '';
+  const ask = typeof args.ask === 'string' && args.ask.trim() ? args.ask.trim() : undefined;
+  const rawActions = Array.isArray(args.actions) ? args.actions : [];
+  const actions: WrapUpAction[] = [];
+  for (const item of rawActions) {
+    if (typeof item === 'string' && item.trim()) {
+      actions.push({ label: item.trim() });
+    } else if (item && typeof item === 'object' && typeof (item as { label?: unknown }).label === 'string') {
+      const label = ((item as { label: string }).label).trim();
+      if (!label) continue;
+      const prompt = typeof (item as { prompt?: unknown }).prompt === 'string' && (item as { prompt: string }).prompt.trim()
+        ? (item as { prompt: string }).prompt.trim()
+        : undefined;
+      actions.push(prompt ? { label, prompt } : { label });
+    }
+  }
+
+  // Plain `session_recap` with no `ask` and no `actions` stays a quiet milestone metadata update, not a prompt box
+  if (isRecap && !ask && actions.length === 0) return null;
+  if (!recap && !ask && actions.length === 0) return null;
+
+  return {
+    recap,
+    ...(ask ? { ask } : {}),
+    actions,
+    ...(typeof args.blocked === 'boolean' ? { blocked: args.blocked } : {}),
+  };
+}
+
+export function sameWrapUpBox(a: WrapUpBoxModel, b: WrapUpBoxModel): boolean {
+  if (a.recap !== b.recap || a.ask !== b.ask || a.blocked !== b.blocked) return false;
+  if (a.actions.length !== b.actions.length) return false;
+  return a.actions.every((act, i) => act.label === b.actions[i]?.label && act.prompt === b.actions[i]?.prompt);
 }

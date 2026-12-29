@@ -8,6 +8,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { readFile, unlink } from 'node:fs/promises';
 import { join, resolve as resolvePath, sep } from 'node:path';
+import { DESIGN_CANVAS_SYSTEM_GUIDE } from '@nopear/core/designCanvas';
 import { LINKED_SESSIONS_SYSTEM_GUIDE, sanitizeLinkName } from '@nopear/core/linkedSessions';
 import {
   AGENT_RUNTIMES,
@@ -72,6 +73,8 @@ import {
 import { newEpoch, SyncLog, type Uncursored } from './synclog';
 import { createEventBus, readRunStatus, subagentRunsDir, TaskTracker, taskState, type EventBus } from './tasks';
 import { createBrowserTool, disposeSharedHeadlessBrowser } from './tools/browser';
+import { createDesignCanvasTool } from './tools/design';
+import { createSendFileTool } from './send-file';
 import type { ClientBrowserRelay } from '../client-browser-relay';
 import { createCoreCodingTools } from './tools/builtin';
 import { SubagentCoordinator } from './tools/subagent';
@@ -273,15 +276,26 @@ export class SessionHost {
       systemPromptAppend: deps.systemPromptAppend,
       turnContextPrefix: deps.turnContextPrefix,
       callTool: deps.callTool,
-      sessionTools: (sessionId) => [
-        createBrowserTool({
-          nopearHome: deps.config.home,
-          ensureSharedCdpPort: deps.ensureSharedCdpPort,
-          clientBrowser: deps.clientBrowser,
-          workerId: deps.workerId,
-          sessionId,
-        }),
-      ],
+      sessionTools: (sessionId) => {
+        const sMeta = sessionId ? deps.meta.get(sessionId) : undefined;
+        return [
+          createBrowserTool({
+            nopearHome: deps.config.home,
+            ensureSharedCdpPort: deps.ensureSharedCdpPort,
+            clientBrowser: deps.clientBrowser,
+            workerId: deps.workerId,
+            sessionId,
+          }),
+          createSendFileTool({
+            cwd: sMeta?.cwd || deps.config.defaultCwd,
+            blobs: deps.blobs,
+          }),
+          createDesignCanvasTool({
+            nopearHome: deps.config.home,
+            sessionId,
+          }),
+        ];
+      },
     });
   }
 
@@ -1626,6 +1640,9 @@ export class SessionHost {
     if (tools.some((t) => t.name === 'session_start')) {
       out = appendOnce(out, LINKED_SESSIONS_SYSTEM_GUIDE) ?? out;
     }
+    if (tools.some((t) => t.name === 'design_canvas')) {
+      out = appendOnce(out, DESIGN_CANVAS_SYSTEM_GUIDE) ?? out;
+    }
     return out;
   }
 
@@ -1907,6 +1924,10 @@ export class SessionHost {
         ensureSharedCdpPort: this.deps.ensureSharedCdpPort,
         clientBrowser: this.deps.clientBrowser,
         workerId: this.deps.workerId,
+        sessionId: meta.id,
+      }),
+      createDesignCanvasTool({
+        nopearHome: this.cfg.home,
         sessionId: meta.id,
       }),
       subagents.createTool(),

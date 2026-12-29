@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { activeTaskCount, buildSessionUrl, emptyTimeline, type GroupSessionSeed } from '@nopear/core';
+import { activeTaskCount, buildSessionUrl, emptyTimeline, isDesignOpenTrigger, type GroupSessionSeed } from '@nopear/core';
 import { sessionKey, type ListeningPort, type PreviewEntry, type Session } from '@nopear/protocol';
 import { engine, saasClient, useEngine } from '../engine';
 import { MessageList } from '../components/MessageList';
@@ -10,6 +10,7 @@ import { Composer } from '../components/Composer';
 import { AskCard } from '../components/AskCard';
 import { SidePanel, type SidePanelTab } from '../components/SidePanel';
 import { RightDockPane, type RightDockItem } from '../components/RightDockPane';
+import { emitDesignCanvasUpdated, OPEN_DESIGN_CANVAS_EVENT } from '../components/DesignPane';
 import { ModelPicker } from '../components/ModelPicker';
 import { StatusDot } from '../components/SessionList';
 import { writeClipboard } from '../components/CopyButton';
@@ -22,6 +23,7 @@ import { fileViewerTargetKey, type FileViewerTarget } from '../lib/fileViewer';
 import { useIsCompact } from '../lib/useMediaQuery';
 import { registerInlinePreviewHandler } from '../lib/preview';
 import { clearActiveSession, setActiveSession } from '../lib/notifications';
+import { useWorkbench } from '../workbench/splitTree';
 import { reportError } from './root';
 
 const EMPTY = emptyTimeline();
@@ -227,6 +229,84 @@ export function SessionView({
     setActiveDockId(itemId);
   }, []);
 
+  const openSessionDesignCanvas = useCallback((preserveFocus = false) => {
+    if (embedded) {
+      useWorkbench.getState().openDesignCanvas({ workerId, sessionId }, { preserveFocus });
+      return;
+    }
+    const itemId = `design:${workerId}/${sessionId}`;
+    setDockItems((prev) => {
+      const idx = prev.findIndex((i) => i.id === itemId);
+      const item: RightDockItem = {
+        id: itemId,
+        kind: 'design',
+        target: { workerId, sessionId },
+        title: session?.title,
+      };
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = item;
+        return copy;
+      }
+      return [...prev, item];
+    });
+    setActiveDockId(itemId);
+    setPanel(null);
+  }, [embedded, workerId, sessionId, session?.title, setPanel]);
+
+  useEffect(() => {
+    const onOpenReq = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ workerId?: string; sessionId?: string }>).detail;
+      if (detail?.workerId === workerId && detail?.sessionId === sessionId) {
+        openSessionDesignCanvas(false);
+      }
+    };
+    window.addEventListener(OPEN_DESIGN_CANVAS_EVENT, onOpenReq);
+    return () => window.removeEventListener(OPEN_DESIGN_CANVAS_EVENT, onOpenReq);
+  }, [workerId, sessionId, openSessionDesignCanvas]);
+
+  const designActivity = useMemo(() => {
+    const callIds = new Set<string>();
+    let resultCount = 0;
+    for (const msg of timeline.messages) {
+      for (const b of msg.blocks) {
+        if (b.type === 'tool_call' && isDesignOpenTrigger(b.name, b.input)) {
+          callIds.add(b.id);
+        } else if (b.type === 'tool_result' && callIds.has(b.toolCallId) && !b.isError) {
+          resultCount += 1;
+        }
+      }
+    }
+    return { callCount: callIds.size, resultCount };
+  }, [timeline.messages]);
+
+  const designSeenRef = useRef<{ initialized: boolean; callCount: number; resultCount: number }>({
+    initialized: false,
+    callCount: 0,
+    resultCount: 0,
+  });
+  useEffect(() => {
+    if (!designSeenRef.current.initialized) {
+      if (!timeline.session && timeline.messages.length === 0) return;
+      designSeenRef.current = {
+        initialized: true,
+        callCount: designActivity.callCount,
+        resultCount: designActivity.resultCount,
+      };
+      return;
+    }
+    const prev = designSeenRef.current;
+    if (designActivity.callCount > prev.callCount || designActivity.resultCount > prev.resultCount) {
+      designSeenRef.current = {
+        initialized: true,
+        callCount: designActivity.callCount,
+        resultCount: designActivity.resultCount,
+      };
+      openSessionDesignCanvas(true);
+      emitDesignCanvasUpdated(workerId, sessionId);
+    }
+  }, [timeline.session, timeline.messages.length, designActivity, openSessionDesignCanvas, workerId, sessionId]);
+
   const closeDockItem = useCallback((id: string) => {
     setDockItems((prev) => {
       const idx = prev.findIndex((i) => i.id === id);
@@ -394,6 +474,21 @@ export function SessionView({
               </button>
             )}
             <div className="flex-1" />
+            <button
+              type="button"
+              className={`btn-icon ${
+                dockItems.some((i) => i.kind === 'design')
+                  ? 'bg-active text-ink'
+                  : designActivity.callCount > 0
+                    ? 'text-accent'
+                    : ''
+              }`}
+              title="打开 Design 对比画布（多方案预览 · 圈选局部修改）"
+              aria-label="Design 画布"
+              onClick={() => openSessionDesignCanvas(false)}
+            >
+              <span aria-hidden className="text-[15px] leading-none">🎨</span>
+            </button>
             <button className={`btn-icon ${panel === 'files' ? 'bg-active text-ink' : ''}`} title="文件" aria-label="文件" aria-pressed={panel === 'files'} onClick={() => togglePanel('files')}>
               <Icon name="folder" size={17} />
             </button>

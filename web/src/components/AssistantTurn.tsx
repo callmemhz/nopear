@@ -1,6 +1,6 @@
 import { memo, useState } from 'react';
 import type { Block } from '@nopear/protocol';
-import { entryState, sameEntries, summarizeTools, type GroupEntry, type Segment } from '@nopear/core';
+import { entryState, isDesignOpenTrigger, sameEntries, summarizeTools, type GroupEntry, type Segment } from '@nopear/core';
 import { Markdown } from './Markdown';
 import { ThinkingCard } from './ThinkingCard';
 import { ToolCard } from './ToolCard';
@@ -9,7 +9,8 @@ import { FileCard } from './FileCard';
 import { ImageGroup, ViewableImage } from './ImageViewer';
 import { Icon, Spinner } from './Icons';
 import { CopyButton } from './CopyButton';
-import { LinkedSessionView } from './LinkedSessionCard';
+import { requestOpenDesignCanvas } from './DesignPane';
+import { LinkedSessionView, WrapUpView } from './LinkedSessionCard';
 
 type ImageBlock = Extract<Block, { type: 'image' }>;
 
@@ -23,7 +24,7 @@ function GroupEntryView({ e, workerId, live }: { e: GroupEntry; workerId: string
  * Consecutive tool calls as one summary line 「运行了 4 条命令（1 条失败）›」; click expands the ToolCard list.
  * While a tool runs: spinner + the last running card is shown even when collapsed.
  */
-export const ToolGroup = memo(function ToolGroup({ entries, workerId, live }: { entries: GroupEntry[]; workerId: string; live: boolean }) {
+export const ToolGroup = memo(function ToolGroup({ entries, workerId, sessionId, live }: { entries: GroupEntry[]; workerId: string; sessionId?: string; live: boolean }) {
   const [open, setOpen] = useState(false);
   const s = summarizeTools(entries, live);
   let active = -1;
@@ -31,15 +32,30 @@ export const ToolGroup = memo(function ToolGroup({ entries, workerId, live }: { 
     const e = entries[i]!;
     if (e.kind === 'tool' && entryState(e, live) === 'running') { active = i; break; }
   }
+  const hasDesign = Boolean(
+    sessionId && entries.some((e) => e.kind === 'tool' && isDesignOpenTrigger(e.name, e.input)),
+  );
   const images: ImageBlock[] = open ? [] : entries.flatMap((e) => (e.kind === 'tool' && e.images) || []);
   return (
     <div data-testid="tool-group" className="text-[14px]">
-      <button className="inline-flex max-w-full items-center gap-1.5 rounded-md text-left text-subtle hover:text-ink"
-        aria-expanded={open} onClick={() => setOpen(!open)}>
-        {s.running && <Spinner className="text-accent" />}
-        <span className="truncate">{s.text || '调用了工具'}</span>
-        <Icon name="chevronRight" size={14} className={`transition-transform ${open ? 'rotate-90' : ''}`} />
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <button className="inline-flex max-w-full items-center gap-1.5 rounded-md text-left text-subtle hover:text-ink"
+          aria-expanded={open} onClick={() => setOpen(!open)}>
+          {s.running && <Spinner className="text-accent" />}
+          <span className="truncate">{s.text || '调用了工具'}</span>
+          <Icon name="chevronRight" size={14} className={`transition-transform ${open ? 'rotate-90' : ''}`} />
+        </button>
+        {hasDesign && sessionId && (
+          <button
+            type="button"
+            onClick={() => requestOpenDesignCanvas(workerId, sessionId)}
+            className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-2.5 py-0.5 text-[12px] font-medium text-accent hover:bg-accent/18"
+          >
+            <span>🎨</span>
+            <span>打开 Design 画布</span>
+          </button>
+        )}
+      </div>
       {open ? (
         <div className="mt-2 space-y-1.5 border-l-2 border-line pl-3">
           {entries.map((e) => <GroupEntryView key={e.key} e={e} workerId={workerId} live={live} />)}
@@ -56,7 +72,7 @@ export const ToolGroup = memo(function ToolGroup({ entries, workerId, live }: { 
       )}
     </div>
   );
-}, (p, n) => p.workerId === n.workerId && p.live === n.live && sameEntries(p.entries, n.entries));
+}, (p, n) => p.workerId === n.workerId && p.sessionId === n.sessionId && p.live === n.live && sameEntries(p.entries, n.entries));
 
 const ImageSeg = memo(function ImageSeg({ block, workerId }: { block: ImageBlock; workerId: string }) {
   return block.blob.startsWith('data:')
@@ -87,9 +103,9 @@ function groupConsecutiveImages(segments: Segment[]): RenderItem[] {
   return out;
 }
 
-/** One assistant turn: plain markdown text, thinking one-liners, grouped tool calls, linked session cards, images, sent files, errors. */
-export function AssistantTurn({ segments, workerId, sessionId, live, onResume }: {
-  segments: Segment[]; workerId: string; sessionId?: string; live: boolean; onResume?: () => Promise<void> | void;
+/** One assistant turn: plain markdown text, thinking one-liners, grouped tool calls, linked session cards, wrap-up option boxes, images, sent files, errors. */
+export function AssistantTurn({ segments, workerId, sessionId, live, isLatestTurn = false, onResume }: {
+  segments: Segment[]; workerId: string; sessionId?: string; live: boolean; isLatestTurn?: boolean; onResume?: () => Promise<void> | void;
 }) {
   const [resuming, setResuming] = useState(false);
   const resume = async () => {
@@ -122,7 +138,7 @@ export function AssistantTurn({ segments, workerId, sessionId, live, onResume }:
           switch (seg.kind) {
             case 'text': return <Markdown key={seg.key} text={seg.text} workerId={workerId} />;
             case 'thinking': return <ThinkingCard key={seg.key} text={seg.text} streaming={seg.streaming} />;
-            case 'tools': return <ToolGroup key={seg.key} entries={seg.entries} workerId={workerId} live={segLive} />;
+            case 'tools': return <ToolGroup key={seg.key} entries={seg.entries} workerId={workerId} sessionId={sessionId} live={segLive} />;
             case 'linked_session': return (
               <LinkedSessionView
                 key={seg.key}
@@ -130,6 +146,15 @@ export function AssistantTurn({ segments, workerId, sessionId, live, onResume }:
                 card={seg.card}
                 parentWorkerId={workerId}
                 parentSessionId={sessionId}
+              />
+            );
+            case 'wrap_up': return (
+              <WrapUpView
+                key={seg.key}
+                box={seg.box}
+                workerId={workerId}
+                sessionId={sessionId}
+                canAct={isLatestTurn && !live}
               />
             );
             case 'image': return <ImageSeg key={seg.key} block={seg.block} workerId={workerId} />;

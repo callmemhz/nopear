@@ -13,6 +13,7 @@ import { getWorkerUsage } from './agent/usage';
 import { syncCliAccountModels } from './agent/acp/flavors';
 import { defaultSenseVoiceService } from './asr/sensevoice';
 import type { ClientBrowserRelay } from './client-browser-relay';
+import { readSessionDesignDoc, writeSessionDesignDoc } from './agent/tools/design';
 
 export interface OpsDeps {
   config: WorkerConfig;
@@ -97,6 +98,23 @@ export function createOps(deps: OpsDeps): { ops: OpHandlers; watches: WatchHandl
       }
       const ok = clientBrowser ? clientBrowser.resolveResult(a.reqId, a.result) : false;
       return { ok };
+    },
+    'designs.get': async (a) => {
+      if (!a || typeof a.sessionId !== 'string' || !a.sessionId) {
+        throw new OpError('bad_request', 'sessionId is required');
+      }
+      const doc = await readSessionDesignDoc(config.home, a.sessionId);
+      return { doc };
+    },
+    'designs.put': async (a) => {
+      if (!a || typeof a.sessionId !== 'string' || !a.sessionId || !Array.isArray(a.artboards)) {
+        throw new OpError('bad_request', 'sessionId and artboards are required');
+      }
+      const doc = await writeSessionDesignDoc(config.home, a.sessionId, {
+        title: a.title,
+        artboards: a.artboards,
+      });
+      return { doc };
     },
   };
 
