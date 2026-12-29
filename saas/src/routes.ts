@@ -4,7 +4,7 @@ import {
   BINARY_RPC_TIMEOUT_MS, HEADER_CLIENT, HEADER_PLAIN, INSTALL_CODE_TTL_MS, PLAINTEXT_DISABLED_MESSAGE, SAAS_TOKEN_TTL_MS, SSE_PING_MS,
   type AllowlistEntry, type AllowlistRole, type AppLogLevel, type CardPatch, type CardState, type HostedAppDeployInput, type HostedAppPatch,
   type InstallCodeResult, type Machine, type MachineUpdate, type MeResult,
-  type MemoryScope, type SaasEvent, type User,
+  type MemoryScope, type RoutineCreateInput, type RoutinePatch, type SaasEvent, type User,
   type AdminMachine, type AdminOverview, type AdminUser,
 } from '@nopear/protocol';
 import { accountUsable, isValidEmail, loginAllowed, normalizeEmail } from './allowlist';
@@ -15,6 +15,7 @@ import type { SaasConfigEnv } from './config';
 import { workerAcceptsPlaintext, type WorkerHub } from './hub';
 import { requestBaseUrl, shq } from './install';
 import { PreviewError, type PreviewGateway } from './preview';
+import type { RoutinesManager } from './routines';
 import type { AllowlistRow, SaasStore, UserRow, WorkerRow } from './store';
 import { executeTool, TOOL_HTTP_STATUS } from './tools';
 
@@ -28,6 +29,7 @@ export interface RouteDeps {
   collab: Collab;
   preview?: PreviewGateway;
   apps?: HostedAppsManager;
+  routines?: RoutinesManager;
   signingPub: string;
 }
 
@@ -533,6 +535,63 @@ export function registerRoutes(app: FastifyInstance, d: RouteDeps): void {
     const url = await collab.mintHostedAppOpenUrl(u.id, idParam(req), u.email, next);
     return { url };
   }));
+
+  // ---------- routines / automations (24/7 Cron + Webhook + Linked Daily Iteration) ----------
+  app.get('/api/routines', api(async (u) => ({ routines: await collab.listRoutines(u.id) })));
+  app.post('/api/routines', api(async (u, req) => {
+    const b = pick(bodyOf(req), [
+      'name', 'prompt', 'workerId', 'enabled', 'cronExpr', 'timezone', 'projectId', 'cwd',
+      'runtime', 'model', 'thinking', 'approvalMode', 'sessionMode', 'anchorSessionId',
+      'useWorktree', 'catchUpOffline',
+    ] as const);
+    return { routine: await collab.createRoutine(u.id, b as unknown as RoutineCreateInput) };
+  }));
+  app.patch('/api/routines/:id', api(async (u, req) => {
+    const patch = pick(bodyOf(req), [
+      'name', 'prompt', 'workerId', 'enabled', 'cronExpr', 'timezone', 'projectId', 'cwd',
+      'runtime', 'model', 'thinking', 'approvalMode', 'sessionMode', 'anchorSessionId',
+      'useWorktree', 'catchUpOffline',
+    ] as const) as RoutinePatch;
+    return { routine: await collab.updateRoutine(u.id, idParam(req), patch) };
+  }));
+  app.delete('/api/routines/:id', api(async (u, req) => {
+    await collab.deleteRoutine(u.id, idParam(req));
+    return { ok: true };
+  }));
+  app.get('/api/routines/:id/runs', api(async (u, req) => {
+    const q = queryOf(req);
+    const limit = q.limit === undefined || q.limit === '' ? undefined : Number(q.limit);
+    return { runs: await collab.listRoutineRuns(u.id, idParam(req), limit) };
+  }));
+  app.post('/api/routines/:id/run', api(async (u, req) => {
+    const b = bodyOf(req);
+    const payload = typeof b.payload === 'string' ? b.payload : b.payload !== undefined ? JSON.stringify(b.payload) : undefined;
+    return collab.runRoutineNow(u.id, idParam(req), payload);
+  }));
+  app.post('/api/routines/:id/rotate-webhook', api(async (u, req) => ({
+    routine: await collab.rotateRoutineWebhook(u.id, idParam(req)),
+  })));
+  app.post('/api/routines/webhook/:webhookToken', async (req, reply) => {
+    if (!d.routines) return fail(reply, 404, 'not_found', 'routines service disabled');
+    const token = String((req.params as { webhookToken?: string }).webhookToken ?? '').trim();
+    if (!token) return fail(reply, 400, 'bad_request', 'webhookToken required');
+    let payloadStr: string | undefined;
+    if (typeof req.body === 'string' && req.body.trim()) {
+      payloadStr = req.body.trim().slice(0, 16000);
+    } else if (req.body && typeof req.body === 'object') {
+      const keys = Object.keys(req.body as Record<string, unknown>);
+      if (keys.length > 0) payloadStr = JSON.stringify(req.body, null, 2).slice(0, 16000);
+    }
+    try {
+      const out = await d.routines.triggerByWebhook(token, payloadStr);
+      return { ok: true, routineId: out.routine.id, run: out.run };
+    } catch (err) {
+      if (err instanceof CollabError) {
+        return fail(reply, TOOL_HTTP_STATUS[err.code] ?? 400, err.code, err.message);
+      }
+      return fail(reply, 500, 'internal', 'internal error');
+    }
+  });
 
   app.get('/api/projects', api(async (u) => ({ projects: await collab.listProjects(u.id) })));
   app.post('/api/projects', api(async (u, req) => {

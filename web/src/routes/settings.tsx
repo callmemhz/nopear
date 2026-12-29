@@ -345,7 +345,7 @@ function BrowserNotifications() {
 }
 
 function WorkspaceTile({ to, icon, label, hint, badge }: {
-  to: '/board' | '/projects' | '/memory' | '/machines' | '/apps' | '/admin';
+  to: '/board' | '/projects' | '/memory' | '/machines' | '/apps' | '/routines' | '/admin';
   icon: IconName; label: string; hint: string; badge?: number;
 }) {
   return (
@@ -375,6 +375,7 @@ function WorkspaceSection() {
   const conn = useEngine((s) => s.machineConn);
   const projects = useEngine((s) => s.projects);
   const apps = useEngine((s) => s.apps);
+  const routines = useEngine((s) => s.routines);
   const access = useEngine((s) => s.access);
   const [quickOpen, setQuickOpen] = useState(false);
 
@@ -382,6 +383,8 @@ function WorkspaceSection() {
   const online = allMachines.filter((m) => m.online && conn[m.workerId] !== 'offline').length;
   const projectCount = Object.keys(projects).length;
   const appCount = Object.keys(apps).length;
+  const allRoutines = Object.values(routines);
+  const activeRoutineCount = allRoutines.filter((r) => r.enabled).length;
   const isAdmin = !!access?.allowlistEnabled && access.role === 'admin';
 
   return (
@@ -399,6 +402,16 @@ function WorkspaceSection() {
       )}
       <div className="grid gap-2 sm:grid-cols-2">
         <WorkspaceTile to="/board" icon="board" label="看板" hint="管理待办卡片并派发给机器" />
+        <WorkspaceTile
+          to="/routines"
+          icon="clock"
+          label="例行任务"
+          hint={
+            allRoutines.length > 0
+              ? `${activeRoutineCount} / ${allRoutines.length} 个启用中`
+              : '定时巡检、每日实验迭代与 Webhook 触发'
+          }
+        />
         <WorkspaceTile to="/projects" icon="folder" label="项目" hint={projectCount ? `共 ${projectCount} 个项目` : '跨机器项目与路径配置'} />
         <WorkspaceTile to="/apps" icon="globe" label="应用" hint={appCount ? `已托管 ${appCount} 个小程序` : '免运维托管小程序与内置鉴权'} />
         <WorkspaceTile to="/memory" icon="book" label="记忆" hint="全局记忆与机器 AGENTS.md" />

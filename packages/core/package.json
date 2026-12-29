@@ -9,7 +9,8 @@
     "./asr": "./src/asr.ts",
     "./dot": "./src/dot.ts",
     "./linkedSessions": "./src/linkedSessions.ts",
-    "./designCanvas": "./src/designCanvas.ts"
+    "./designCanvas": "./src/designCanvas.ts",
+    "./routines": "./src/routines.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",

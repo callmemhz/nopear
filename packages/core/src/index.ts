@@ -85,4 +85,12 @@ export {
   formatDesignAnnotationsPrompt, formatDesignAdoptPrompt,
   type DesignSelectionRect, type DesignSelectionPayload, type DesignPinAnnotation,
 } from './designCanvas';
+export {
+  ROUTINE_SESSION_MODE_LABELS,
+  splitCronAndTz, parseCronExpression, validateCronExpression,
+  isValidTimeZone, detectLocalTimeZone, nextCronRunAt,
+  describeCronSchedule, buildCronFromPreset, parsePresetFromCron,
+  formatRoutineDateParts, renderRoutinePrompt,
+  type CronCadencePreset, type ParsedCron,
+} from './routines';
 export { createNoPearEngine, type EngineNotice, type EngineState, type NoPearEngine, type MachineConn } from './engine';

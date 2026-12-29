@@ -305,6 +305,7 @@ function WorkspaceSection() {
   const projects = useEngine((s) => s.projects);
   const cards = useEngine((s) => s.cards);
   const apps = useEngine((s) => s.apps);
+  const routines = useEngine((s) => s.routines);
   const [quickOpen, setQuickOpen] = useState(false);
 
   const allMachines = Object.values(machines);
@@ -312,6 +313,8 @@ function WorkspaceSection() {
   const projectCount = Object.keys(projects).length;
   const cardCount = Object.keys(cards).length;
   const appCount = Object.keys(apps).length;
+  const allRoutines = Object.values(routines);
+  const activeRoutineCount = allRoutines.filter((r) => r.enabled).length;
 
   return (
     <View>
@@ -370,6 +373,16 @@ function WorkspaceSection() {
           icon="board"
           label="看板"
           hint={cardCount > 0 ? `${cardCount} 张待办与任务卡` : '管理待办并派发给机器'}
+        />
+        <WorkspaceTile
+          href={'/routines' as Href}
+          icon="clock"
+          label="例行任务"
+          hint={
+            allRoutines.length > 0
+              ? `${activeRoutineCount} / ${allRoutines.length} 个启用中`
+              : '每日实验迭代与定时巡检'
+          }
         />
         <WorkspaceTile
           href="/projects"

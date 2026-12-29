@@ -2,7 +2,7 @@
 import { SSE_STALL_MS } from '@nopear/protocol';
 import type {
   AccessRequest, AccountApiProviderPatch, AccountSettings, AdminMachine, AdminOverview, AdminUser, AllowlistEntry, AllowlistRole, ApiTokenInfo, AppLogLevel, AutoCompactSettings, BrowserStatus, Card, CardPatch, CardState, Client, HostedApp, HostedAppDeployInput, HostedAppLogEntry, HostedAppPatch, InstallCodeResult, Machine, MemoryDoc, MemoryScope,
-  MeResult, PreviewListResult, PreviewSessionResult, Project, SaasConfig, SaasEvent, SessionIndexEntry, User,
+  MeResult, PreviewListResult, PreviewSessionResult, Project, Routine, RoutineCreateInput, RoutinePatch, RoutineRun, SaasConfig, SaasEvent, SessionIndexEntry, User,
 } from '@nopear/protocol';
 import type { Platform } from './platform';
 import { readSse, stallWatchdog } from './sse';
@@ -142,6 +142,25 @@ export class SaasClient {
   }
   openApp(id: string, next = '/'): Promise<{ url: string }> {
     return this.json('POST', `/api/apps/${encodeURIComponent(id)}/open`, { next });
+  }
+  routines(): Promise<{ routines: Routine[] }> { return this.json('GET', '/api/routines'); }
+  createRoutine(input: RoutineCreateInput): Promise<{ routine: Routine }> {
+    return this.json('POST', '/api/routines', input);
+  }
+  updateRoutine(id: string, patch: RoutinePatch): Promise<{ routine: Routine }> {
+    return this.json('PATCH', `/api/routines/${encodeURIComponent(id)}`, patch);
+  }
+  async deleteRoutine(id: string): Promise<void> {
+    await this.json('DELETE', `/api/routines/${encodeURIComponent(id)}`);
+  }
+  routineRuns(id: string, limit?: number): Promise<{ runs: RoutineRun[] }> {
+    return this.json('GET', `/api/routines/${encodeURIComponent(id)}/runs${query({ limit })}`);
+  }
+  runRoutine(id: string, payload?: string): Promise<{ routine: Routine; run: RoutineRun }> {
+    return this.json('POST', `/api/routines/${encodeURIComponent(id)}/run`, payload !== undefined ? { payload } : {});
+  }
+  rotateRoutineWebhook(id: string): Promise<{ routine: Routine }> {
+    return this.json('POST', `/api/routines/${encodeURIComponent(id)}/rotate-webhook`, {});
   }
   projects(): Promise<{ projects: Project[] }> { return this.json('GET', '/api/projects'); }
   project(id: string): Promise<{ project: Project }> { return this.json('GET', `/api/projects/${encodeURIComponent(id)}`); }

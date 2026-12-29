@@ -43,12 +43,13 @@ describe('collab contract', () => {
     expect(CARD_STATES).toEqual(['inbox', 'queued', 'running', 'review', 'done']);
     expect(CARD_MOVE_STATES).toEqual(['inbox', 'queued', 'done']);
   });
-  it('catalog has the 25 spec tools in order', () => {
+  it('catalog has the 30 spec tools in order', () => {
     expect(TOOL_CATALOG.map((t) => t.name)).toEqual([
       'project_list', 'project_get', 'project_create', 'project_update', 'card_list', 'card_create', 'card_update',
       'card_move', 'memory_get', 'memory_update', 'machine_list', 'session_list', 'session_history',
       'session_start', 'session_send', 'session_message', 'session_recap', 'session_stop', 'session_wait', 'session_tag',
       'app_list', 'app_deploy', 'app_update', 'app_logs', 'app_delete',
+      'routine_list', 'routine_create', 'routine_update', 'routine_run', 'routine_delete',
     ]);
     expect(SESSION_CLASS_TOOLS).toEqual([
       'session_history', 'session_start', 'session_send', 'session_message', 'session_recap', 'session_stop', 'session_wait', 'session_tag',

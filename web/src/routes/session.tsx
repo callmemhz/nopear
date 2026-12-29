@@ -133,6 +133,18 @@ export function SessionMoreMenu({
           </>
         )}
         <MenuItem icon="fork" label="分叉" title="从当前末尾分叉出新会话" onClick={() => { setOpen(false); onFork(); }} />
+        {resolvedSessionId && (
+          <Link
+            role="menuitem"
+            to="/routines"
+            search={{ fromWorker: workerId, fromSession: resolvedSessionId }}
+            onClick={() => setOpen(false)}
+            title="以此会话为主线创建每日/定时例行任务（自动派生每日迭代子卡）"
+            className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13px] hover:bg-hover"
+          >
+            <Icon name="clock" size={15} className="text-subtle" />设为例行任务…
+          </Link>
+        )}
         <Link role="menuitem" to="/memory/$workerId" params={{ workerId }} title="编辑这台机器的 AGENTS.md 记忆"
           className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13px] hover:bg-hover">
           <Icon name="book" size={15} className="text-subtle" />机器记忆

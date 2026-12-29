@@ -9,8 +9,8 @@ import {
 import { randomId } from '@nopear/core/crypto';
 import {
   CARD_STATES, SESSION_CLASS_TOOLS, validateToolArgs,
-  type AppLogLevel, type AppVisibility, type Block, type CardMoveState, type CardPatch, type CardState, type MemoryScope, type Message, type QueueDelivery, type RpcOp,
-  type Session, type SessionIndexEntry, type ToolErrorCode, type ToolName, type ToolOutcome,
+  type AgentRuntime, type AppLogLevel, type ApprovalMode, type AppVisibility, type Block, type CardMoveState, type CardPatch, type CardState, type MemoryScope, type Message, type QueueDelivery, type RoutineSessionMode, type RpcOp,
+  type Session, type SessionIndexEntry, type ThinkingLevel, type ToolErrorCode, type ToolName, type ToolOutcome,
 } from '@nopear/protocol';
 import { CollabError, type Collab, type ToolCaller } from './collab';
 import { workerAcceptsPlaintext } from './hub';
@@ -604,6 +604,84 @@ const HANDLERS: Record<ToolName, Handler> = {
   },
   async app_delete(c, caller, a) {
     return c.deleteHostedApp(caller.userId, a.slug as string);
+  },
+  async routine_list(c, caller, a) {
+    const routines = await c.listRoutines(caller.userId);
+    const routineId = opt<string>(a.routineId)?.trim();
+    if (routineId) {
+      const runs = await c.listRoutineRuns(caller.userId, routineId, 20);
+      return { routines, runs };
+    }
+    return { routines };
+  },
+  async routine_create(c, caller, a) {
+    const workerId = opt<string>(a.workerId)?.trim() || caller.workerId || '';
+    if (!workerId) {
+      throw new CollabError('bad_request', 'workerId is required when creating a routine from outside a machine session');
+    }
+    const sessionMode = opt<RoutineSessionMode>(a.sessionMode) ?? 'spawn_child';
+    let anchorSessionId = a.anchorSessionId !== undefined ? (a.anchorSessionId as string | null) : undefined;
+    if (
+      sessionMode === 'spawn_child' &&
+      anchorSessionId === undefined &&
+      caller.sessionId &&
+      caller.workerId === workerId
+    ) {
+      anchorSessionId = caller.sessionId;
+    }
+    let cwd = opt<string>(a.cwd)?.trim();
+    if (!cwd && caller.sessionId && caller.workerId === workerId) {
+      const all = await c.querySessions(caller.userId, { workerId, limit: 200 });
+      const curSess = all.find((s) => s.sessionId === caller.sessionId);
+      if (curSess?.cwd) cwd = curSess.cwd;
+    }
+    const routine = await c.createRoutine(caller.userId, {
+      name: a.name as string,
+      prompt: a.prompt as string,
+      workerId,
+      cronExpr: a.cronExpr !== undefined ? (a.cronExpr as string | null) : '0 9 * * *',
+      timezone: opt<string>(a.timezone),
+      enabled: opt<boolean>(a.enabled),
+      sessionMode,
+      anchorSessionId: anchorSessionId ?? null,
+      projectId: opt<string | null>(a.projectId),
+      cwd,
+      runtime: opt<AgentRuntime>(a.runtime),
+      model: opt<string>(a.model),
+      thinking: opt<ThinkingLevel>(a.thinking),
+      approvalMode: opt<ApprovalMode>(a.approvalMode),
+      useWorktree: opt<boolean>(a.useWorktree),
+      catchUpOffline: opt<boolean>(a.catchUpOffline),
+    });
+    return { routine };
+  },
+  async routine_update(c, caller, a) {
+    const routine = await c.updateRoutine(caller.userId, a.routineId as string, {
+      name: opt<string>(a.name),
+      prompt: opt<string>(a.prompt),
+      workerId: opt<string>(a.workerId),
+      cronExpr: a.cronExpr !== undefined ? (a.cronExpr as string | null) : undefined,
+      timezone: opt<string>(a.timezone),
+      enabled: opt<boolean>(a.enabled),
+      sessionMode: opt<RoutineSessionMode>(a.sessionMode),
+      anchorSessionId: a.anchorSessionId !== undefined ? (a.anchorSessionId as string | null) : undefined,
+      projectId: a.projectId !== undefined ? (a.projectId as string | null) : undefined,
+      cwd: opt<string>(a.cwd),
+      runtime: opt<AgentRuntime>(a.runtime),
+      model: opt<string>(a.model),
+      thinking: opt<ThinkingLevel>(a.thinking),
+      approvalMode: opt<ApprovalMode>(a.approvalMode),
+      useWorktree: opt<boolean>(a.useWorktree),
+      catchUpOffline: opt<boolean>(a.catchUpOffline),
+    });
+    return { routine };
+  },
+  async routine_run(c, caller, a) {
+    return c.runRoutineNow(caller.userId, a.routineId as string, opt<string>(a.payload));
+  },
+  async routine_delete(c, caller, a) {
+    await c.deleteRoutine(caller.userId, a.routineId as string);
+    return { ok: true };
   },
 };
 

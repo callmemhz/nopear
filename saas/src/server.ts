@@ -12,6 +12,7 @@ import { WorkerHub } from './hub';
 import { registerInstall } from './install';
 import { registerMcp } from './mcp';
 import { parsePreviewHost, PreviewGateway } from './preview';
+import { RoutinesManager } from './routines';
 import { EventsBus, registerRoutes, toMachine } from './routes';
 import { registerStatic } from './static';
 import type { SaasStore } from './store';
@@ -52,8 +53,15 @@ export async function buildServer(opts: { config: SaasConfigEnv; store: SaasStor
     appsDomain: previewDomain,
     sessionSecret: config.sessionSecret,
   });
+  const routines = new RoutinesManager({
+    store,
+    hub,
+    events,
+    publicUrl: config.publicUrl,
+  });
+  routines.start();
   // Collab needs the hub and the hub dispatches tunnel frames to collab: wire the cycle after both exist.
-  const collab = new Collab({ store, hub, events, apps });
+  const collab = new Collab({ store, hub, events, apps, routines });
   hub.setHandlers(collab);
   const preview = new PreviewGateway({
     store,
@@ -95,7 +103,7 @@ export async function buildServer(opts: { config: SaasConfigEnv; store: SaasStor
       : status >= 500 ? 'internal' : status === 404 ? 'not_found' : 'bad_request';
     void reply.code(status).send({ error: { code, message: status >= 500 ? 'internal error' : (err.message || code) } });
   });
-  registerRoutes(app, { config, store, hub, events, collab, preview, apps, signingPub: signingPublicKey(config.signingSeed) });
+  registerRoutes(app, { config, store, hub, events, collab, preview, apps, routines, signingPub: signingPublicKey(config.signingSeed) });
   // MCP + install routes must precede registerStatic (its not-found handler is the SPA fallback).
   registerMcp(app, {
     authenticate: async (token) => {
@@ -146,6 +154,7 @@ export async function buildServer(opts: { config: SaasConfigEnv; store: SaasStor
 
   // hub + SSE streams are torn down in registerRoutes' preClose hook; here only the tunnel sockets.
   app.addHook('preClose', async () => {
+    routines.stop();
     preview.close();
     for (const c of wss.clients) c.terminate();
     wss.close();

@@ -559,6 +559,101 @@ export interface HostedAppDeployInput {
   note?: string;
 }
 
+// ---------- NoPear Routines / Automations (24/7 Cloud Cron + Webhook + Linked Iteration Runs) ----------
+export const ROUTINE_SESSION_MODES = ['spawn_child', 'new_session', 'reuse_session'] as const;
+export type RoutineSessionMode = (typeof ROUTINE_SESSION_MODES)[number];
+export const ROUTINE_TRIGGER_KINDS = ['schedule', 'manual', 'webhook'] as const;
+export type RoutineTriggerKind = (typeof ROUTINE_TRIGGER_KINDS)[number];
+export const ROUTINE_RUN_STATUSES = ['queued_offline', 'running', 'completed', 'failed'] as const;
+export type RoutineRunStatus = (typeof ROUTINE_RUN_STATUSES)[number];
+
+export interface Routine {
+  id: string;
+  name: string;
+  prompt: string;
+  enabled: boolean;
+  /** Standard 5-field cron expression in `timezone` (e.g. `"0 9 * * *"`), or `null` for manual/webhook-only routines. */
+  cronExpr: string | null;
+  /** IANA timezone name (e.g. `"Asia/Shanghai"`). */
+  timezone: string;
+  workerId: string;
+  projectId: string | null;
+  cwd: string;
+  runtime: AgentRuntime;
+  model: string;
+  thinking: ThinkingLevel;
+  approvalMode: ApprovalMode;
+  sessionMode: RoutineSessionMode;
+  /** Anchor parent session ID on `workerId` when `sessionMode === 'spawn_child'`. */
+  anchorSessionId: string | null;
+  /** Most recent session ID created/reused by this routine. */
+  lastSessionId: string | null;
+  useWorktree: boolean;
+  /** When true (default), if `workerId` is offline at scheduled time, dispatches 1 catch-up run once it comes online. */
+  catchUpOffline: boolean;
+  /** Secret webhook URL (`POST <publicUrl>/api/routines/webhook/<token>`). */
+  webhookUrl: string;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastRunStatus: RoutineRunStatus | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RoutineRun {
+  id: string;
+  routineId: string;
+  trigger: RoutineTriggerKind;
+  status: RoutineRunStatus;
+  workerId: string;
+  sessionId: string | null;
+  sessionTitle: string | null;
+  summary: string | null;
+  error: string | null;
+  triggeredAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface RoutineCreateInput {
+  name: string;
+  prompt: string;
+  workerId: string;
+  enabled?: boolean;
+  cronExpr?: string | null;
+  timezone?: string;
+  projectId?: string | null;
+  cwd?: string;
+  runtime?: AgentRuntime;
+  model?: string;
+  thinking?: ThinkingLevel;
+  approvalMode?: ApprovalMode;
+  sessionMode?: RoutineSessionMode;
+  anchorSessionId?: string | null;
+  useWorktree?: boolean;
+  catchUpOffline?: boolean;
+}
+
+export interface RoutinePatch {
+  name?: string;
+  prompt?: string;
+  workerId?: string;
+  enabled?: boolean;
+  cronExpr?: string | null;
+  timezone?: string;
+  projectId?: string | null;
+  cwd?: string;
+  runtime?: AgentRuntime;
+  model?: string;
+  thinking?: ThinkingLevel;
+  approvalMode?: ApprovalMode;
+  sessionMode?: RoutineSessionMode;
+  anchorSessionId?: string | null;
+  useWorktree?: boolean;
+  catchUpOffline?: boolean;
+}
+
 export interface AccountSettings {
   e2e: boolean;
   autoCompact: AutoCompactSettings;
@@ -599,7 +694,8 @@ export type ToolName =
   | 'card_list' | 'card_create' | 'card_update' | 'card_move'
   | 'memory_get' | 'memory_update' | 'machine_list'
   | 'session_list' | 'session_history' | 'session_start' | 'session_send' | 'session_message' | 'session_recap' | 'session_stop' | 'session_wait' | 'session_tag'
-  | 'app_list' | 'app_deploy' | 'app_update' | 'app_logs' | 'app_delete';
+  | 'app_list' | 'app_deploy' | 'app_update' | 'app_logs' | 'app_delete'
+  | 'routine_list' | 'routine_create' | 'routine_update' | 'routine_run' | 'routine_delete';
 /** Tools that need SaaS to read/write worker session data; unavailable while E2E is on. */
 export const SESSION_CLASS_TOOLS: readonly ToolName[] = [
   'session_history', 'session_start', 'session_send', 'session_message', 'session_recap', 'session_stop', 'session_wait', 'session_tag',
@@ -814,6 +910,73 @@ export const TOOL_CATALOG: readonly ToolDef[] = [
     parameters: obj({
       slug: str('应用短标识'),
     }, ['slug']),
+  },
+  {
+    name: 'routine_list',
+    description: '列出当前账号的所有例行任务（Automations / Routines），含定时 Cron、下次执行时间、执行机器/引擎、会话组织模式、Webhook 触发地址及最近运行记录',
+    parameters: obj({
+      routineId: str('可选：传具体 routineId 则同时返回该例行任务最近的运行历史 runs'),
+    }),
+  },
+  {
+    name: 'routine_create',
+    description: '创建云端 24/7 调度的例行任务（Automation / Routine）：支持按 5 段 Cron 表达式定时运行和外部 Webhook 触发。三种会话组织模式：1) sessionMode="spawn_child"（推荐每日迭代/实验巡检）：每次运行作为指定母会话（anchorSessionId，未传时若从会话内调用默认绑定当前会话）的关联子卡启动，天然在侧栏树聚合且跨天共享 <linked-sessions-reminder> 阶段结论；2) "new_session"：每次新建独立会话；3) "reuse_session"：每次在同一会话追加新一轮消息连续对比上下文',
+    parameters: obj({
+      name: str('例行任务名称（如 "搜推每日实验评估与配方迭代"）'),
+      prompt: str('每次运行发给 Agent 的自包含任务指令（支持 {{date}}、{{datetime}}、{{trigger}}、{{payload}} 变量）'),
+      workerId: str('执行机器 ID；从机器会话内调用时缺省为当前机器'),
+      cronExpr: nullableStr('5 段 Cron 表达式（如每天早 9 点传 "0 9 * * *"，工作日 8:30 传 "30 8 * * 1-5"；仅手动或 Webhook 触发传 null）'),
+      timezone: str('IANA 时区名（如 "Asia/Shanghai"，缺省为 Asia/Shanghai）'),
+      enabled: bool('是否立即启用定时调度（默认 true）'),
+      sessionMode: { type: 'string', enum: ROUTINE_SESSION_MODES, description: 'spawn_child=挂在母会话下派生每日子卡；new_session=每次新建独立会话；reuse_session=复用同一会话连续对话' },
+      anchorSessionId: nullableStr('sessionMode="spawn_child" 时绑定的母会话 ID（缺省绑定当前调用会话或首跑自动建主线会话）'),
+      projectId: nullableStr('关联项目 ID'),
+      cwd: str('机器上的工作目录绝对路径（缺省取项目路径或当前会话 cwd）'),
+      runtime: { type: 'string', enum: AGENT_RUNTIMES, description: '执行引擎（claude / codex / agy / pi / grok）' },
+      model: str('指定模型 ID（缺省走该引擎默认模型）'),
+      thinking: { type: 'string', enum: THINKING_LEVELS },
+      approvalMode: { type: 'string', enum: APPROVAL_MODES, description: '无人值守建议默认 yolo 或 autoEdits' },
+      useWorktree: bool('每次建新会话/子卡时是否自动切独立 git worktree 防冲突'),
+      catchUpOffline: bool('机器离线错过定时点时，上线后是否自动补跑一次（默认 true）'),
+    }, ['name', 'prompt']),
+  },
+  {
+    name: 'routine_update',
+    description: '修改已有例行任务的名称、提示词、Cron 定时规则、启停开关、执行机器/模型或会话模式',
+    parameters: obj({
+      routineId: str('例行任务 ID'),
+      name: str(),
+      prompt: str(),
+      workerId: str(),
+      cronExpr: nullableStr(),
+      timezone: str(),
+      enabled: bool(),
+      sessionMode: { type: 'string', enum: ROUTINE_SESSION_MODES },
+      anchorSessionId: nullableStr(),
+      projectId: nullableStr(),
+      cwd: str(),
+      runtime: { type: 'string', enum: AGENT_RUNTIMES },
+      model: str(),
+      thinking: { type: 'string', enum: THINKING_LEVELS },
+      approvalMode: { type: 'string', enum: APPROVAL_MODES },
+      useWorktree: bool(),
+      catchUpOffline: bool(),
+    }, ['routineId']),
+  },
+  {
+    name: 'routine_run',
+    description: '立即手动触发一次例行任务运行（试跑验证或临时加跑一轮），返回本次创建的 run 与目标 sessionId',
+    parameters: obj({
+      routineId: str('例行任务 ID'),
+      payload: str('可选：注入到本次运行 {{payload}} 的附加说明或实验参数 JSON'),
+    }, ['routineId']),
+  },
+  {
+    name: 'routine_delete',
+    description: '删除指定的例行任务（已生成的历史会话保留不删）',
+    parameters: obj({
+      routineId: str('例行任务 ID'),
+    }, ['routineId']),
   },
 ];
 
@@ -1154,7 +1317,9 @@ export type SaasEvent =
   | { type: 'session.indexed'; workerId: string; full: boolean; sessions: SessionIndexEntry[]; removed: string[] }
   | { type: 'settings.updated'; settings: AccountSettings }
   | { type: 'app.updated'; app: HostedApp }
-  | { type: 'app.removed'; appId: string };
+  | { type: 'app.removed'; appId: string }
+  | { type: 'routine.updated'; routine: Routine }
+  | { type: 'routine.removed'; routineId: string };
 export interface SaasErrorBody { error: { code: string; message: string } }
 
 // ---------- worker <-> SaaS tunnel frames (JSON text frames) ----------

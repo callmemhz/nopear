@@ -21,7 +21,8 @@ export const LINKED_SESSIONS_SYSTEM_GUIDE = [
   '1. **直接开卡（`session_start`, `initiation: "user_asked"`）**：当用户说“开个卡…”、“新开个子会话…”或要求把某项任务拆到独立子会话并行推进时，立即调用 `session_start`（填好清晰的 `title`、简短英文代号 `name` 如 `"studio"` / `"feed-video"`、自包含的 `prompt` 以及从当前对话提炼的 `background`；若多张卡同时修改同一 Git 仓库代码，传 `useWorktree: true` 自动建独立分支目录防冲突），开完用一句话告知用户并结束当前支线动作，不要在本会话重复执行子卡的任务。',
   '2. **主动提案开卡（`session_start`, `initiation: "offer"`）**：当讨论中衍生出一个适合拆出去独立跟进的支线话题，而用户尚未明确拍板开卡时，可调用 `session_start` 并设 `initiation: "offer"`，聊天界面会渲染一张可配置机器/引擎/Worktree 的提案卡供用户一键启动。',
   '3. **跨卡点对点捎话（`session_message`）**：当用户在当前会话做出了影响其他关联卡的决定（如改技术方案、暂停某功能、接口变更），直接调 `session_message`（`to` 填对方的短代号 `name` 或 `sessionId`）把背景与要求同步过去。',
-  '4. **阶段小结回传（`session_recap`）**：如果你本身是被派生的子会话，在完成一个关键阶段或收尾时调用 `session_recap` 写 1-2 句大白话结论，父会话卡片与整棵关联树会实时显示你的最新进展。',
+  '4. **阶段小结回传（`session_recap`）**：如果你本身是被派生的子会话，在完成一个关键阶段或收尾时调用 `session_recap` 写 1-2 句大白话结论（如需用户一键点选下一步，可同时传 `ask` 与 `actions` 选项数组），父会话卡片与整棵关联树会实时显示你的最新进展。',
+  '5. **云端定时例行任务（`routine_create` / `routine_list` / `routine_update` / `routine_run` / `routine_delete`）**：当用户希望把某项工作（如推荐系统每日实验评估、线上数据巡检、数仓归档触发跑分）设为每天/每周定时自动运行或由 Webhook 触发时，直接调用 `routine_create`（推荐 `sessionMode: "spawn_child"` 挂在主会话下每日自动派生子卡，跨天自动感知前序结论）。',
 ].join('\n');
 
 /** Sanitize or derive a short kebab-case handle (`linkName`) for a linked session card. */

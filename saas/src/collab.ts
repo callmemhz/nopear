@@ -4,10 +4,12 @@ import {
   applyApiProviderPatches, CARD_MOVE_STATES, CARD_STATES, MEMORY_MAX_BYTES,
   type AccountApiProviderPatch, type AccountSettings, type AppLogLevel, type AutoCompactSettings, type Card, type CardPatch, type CardState,
   type HostedApp, type HostedAppDeployInput, type HostedAppLogEntry, type HostedAppPatch, type MemoryDoc, type MemoryScope, type Project,
+  type Routine, type RoutineCreateInput, type RoutinePatch, type RoutineRun,
   type RpcOp, type SaasEvent, type SaasToWorker, type SessionIndexEntry, type ToolErrorCode, type ToolOutcome,
   type WorkerToSaas,
 } from '@nopear/protocol';
 import type { HostedAppsManager } from './apps';
+import type { RoutinesManager } from './routines';
 import type { SaasStore, WorkerRow } from './store';
 import { executeTool } from './tools';
 
@@ -49,18 +51,25 @@ export class Collab {
   readonly store: SaasStore;
   readonly hub: CollabHub;
   readonly apps?: HostedAppsManager;
+  readonly routines?: RoutinesManager;
   private events: CollabEvents;
 
-  constructor(opts: { store: SaasStore; hub: CollabHub; events: CollabEvents; apps?: HostedAppsManager }) {
+  constructor(opts: { store: SaasStore; hub: CollabHub; events: CollabEvents; apps?: HostedAppsManager; routines?: RoutinesManager }) {
     this.store = opts.store;
     this.hub = opts.hub;
     this.events = opts.events;
     this.apps = opts.apps;
+    this.routines = opts.routines;
   }
 
   private requireApps(): HostedAppsManager {
     if (!this.apps) throw new CollabError('internal', 'Hosted apps service is not initialized on this server');
     return this.apps;
+  }
+
+  private requireRoutines(): RoutinesManager {
+    if (!this.routines) throw new CollabError('internal', 'Routines service is not initialized on this server');
+    return this.routines;
   }
 
   // ---------- helpers ----------
@@ -366,6 +375,39 @@ export class Collab {
     });
   }
 
+  // ---------- routines / automations ----------
+  listRoutines(userId: string): Promise<Routine[]> {
+    return this.requireRoutines().list(userId);
+  }
+
+  getRoutine(userId: string, id: string): Promise<Routine> {
+    return this.requireRoutines().get(userId, id);
+  }
+
+  listRoutineRuns(userId: string, routineId: string, limit?: number): Promise<RoutineRun[]> {
+    return this.requireRoutines().listRuns(userId, routineId, limit);
+  }
+
+  createRoutine(userId: string, input: RoutineCreateInput): Promise<Routine> {
+    return this.requireRoutines().create(userId, input);
+  }
+
+  updateRoutine(userId: string, id: string, patch: RoutinePatch): Promise<Routine> {
+    return this.requireRoutines().update(userId, id, patch);
+  }
+
+  rotateRoutineWebhook(userId: string, id: string): Promise<Routine> {
+    return this.requireRoutines().rotateWebhook(userId, id);
+  }
+
+  runRoutineNow(userId: string, id: string, payload?: string): Promise<{ routine: Routine; run: RoutineRun }> {
+    return this.requireRoutines().runNow(userId, id, { payload });
+  }
+
+  deleteRoutine(userId: string, id: string): Promise<void> {
+    return this.requireRoutines().delete(userId, id);
+  }
+
   // ---------- sessions index / machines ----------
   async querySessions(userId: string, f: { projectId?: string; workerId?: string; q?: string; limit?: number }): Promise<SessionIndexEntry[]> {
     checkOptString('projectId', f.projectId);
@@ -407,6 +449,9 @@ export class Collab {
   async onHello(workerId: string): Promise<void> {
     if (!(await this.claimedOwner(workerId))) return;
     await this.dispatch(workerId);
+    if (this.routines) {
+      void this.routines.onWorkerOnline(workerId).catch(() => {});
+    }
   }
 
   async onIndex(workerId: string, f: Extract<WorkerToSaas, { t: 'index' }>): Promise<void> {
@@ -421,6 +466,9 @@ export class Collab {
       if (removed.length) await this.store.sessionIndex.remove(workerId, removed);
     }
     this.events.emit(userId, { type: 'session.indexed', workerId, full: !!f.full, sessions, removed });
+    if (this.routines && sessions.length > 0) {
+      void this.routines.onSessionIndexUpdated(userId, workerId, sessions).catch(() => {});
+    }
   }
 
   /** accept running only from this worker's queued; review from its running (or queued with an error). */

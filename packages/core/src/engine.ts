@@ -4,7 +4,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import {
   memoryKey, sessionKey,
   type AccessRequest, type AccountApiProviderPatch, type AccountApiProviderView, type AccountSettings, type AdminMachine, type AdminOverview, type AdminUser, type AppLogLevel, type AutoCompactSettings, type AllowlistEntry, type AllowlistRole, type ApiTokenInfo, type Attachment, type Card, type CardPatch, type HostedApp, type HostedAppDeployInput, type HostedAppLogEntry, type HostedAppPatch, type InstallCodeResult, type Machine,
-  type MachineEvent, type MemoryDoc, type MemoryScope, type Message, type Project, type RpcArgs, type RpcOp, type RpcResult, type SaasEvent,
+  type MachineEvent, type MemoryDoc, type MemoryScope, type Message, type Project, type Routine, type RoutineCreateInput, type RoutinePatch, type RoutineRun, type RpcArgs, type RpcOp, type RpcResult, type SaasEvent,
   type Session, type SessionEvent, type SessionIndexEntry, type TaskTranscriptRef, type User, type WatchArgs, type WorkerInfo, type WorkerUsageResult,
   SSE_PING_MS, SSE_STALL_MS,
 } from '@nopear/protocol';
@@ -33,6 +33,7 @@ export interface EngineState {
   projects: Record<string, Project>;                 // by project id
   cards: Record<string, Card>;                       // by card id
   apps: Record<string, HostedApp>;                   // by app id
+  routines: Record<string, Routine>;                 // by routine id
   memories: Record<string, MemoryDoc>;               // by memoryKey(scope, projectId)
   sessionIndex: Record<string, SessionIndexEntry>;   // by sessionKey(workerId, sessionId)
   settings: AccountSettings | null;                  // null until loaded
@@ -94,6 +95,13 @@ export interface NoPearEngine {
   getAppLogs(id: string, opts?: { limit?: number; level?: AppLogLevel }): Promise<HostedAppLogEntry[]>;
   openAppUrl(id: string, next?: string): Promise<string>;
   setSpaceSlug(spaceSlug: string): Promise<AccountSettings>;
+  refreshRoutines(): Promise<Routine[]>;
+  createRoutine(input: RoutineCreateInput): Promise<Routine>;
+  updateRoutine(id: string, patch: RoutinePatch): Promise<Routine>;
+  deleteRoutine(id: string): Promise<void>;
+  listRoutineRuns(id: string, limit?: number): Promise<RoutineRun[]>;
+  runRoutine(id: string, payload?: string): Promise<{ routine: Routine; run: RoutineRun }>;
+  rotateRoutineWebhook(id: string): Promise<Routine>;
   loadMemory(scope: MemoryScope, projectId: string | null): Promise<MemoryDoc>;
   saveMemory(scope: MemoryScope, projectId: string | null, content: string): Promise<MemoryDoc>;
   setE2e(on: boolean): Promise<void>;
@@ -190,7 +198,7 @@ const BACKOFF_MIN = 500;
 const BACKOFF_MAX = 15_000;
 const PAGE = 100;
 const INDEX_LIMIT = 500;
-const COLLAB_EMPTY = { projects: {}, cards: {}, apps: {}, memories: {}, sessionIndex: {}, settings: null } satisfies Partial<EngineState>;
+const COLLAB_EMPTY = { projects: {}, cards: {}, apps: {}, routines: {}, memories: {}, sessionIndex: {}, settings: null } satisfies Partial<EngineState>;
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
   if (signal.aborted) return resolve();
@@ -525,7 +533,7 @@ export function createNoPearEngine(opts: {
   /** Non-null while a full load is in flight: collab events seen meanwhile, replayed over the snapshot. */
   let collabBuffer: CollabEvent[] | null = null;
   let collabGen = 0;
-  const upsert = <K extends 'projects' | 'cards' | 'apps'>(k: K, id: string, v: EngineState[K][string]) =>
+  const upsert = <K extends 'projects' | 'cards' | 'apps' | 'routines'>(k: K, id: string, v: EngineState[K][string]) =>
     set((st) => ({ [k]: { ...st[k], [id]: v } }) as Partial<EngineState>);
   function applyCollab(e: CollabEvent) {
     switch (e.type) {
@@ -544,6 +552,8 @@ export function createNoPearEngine(opts: {
       case 'card.removed': set((st) => { const cards = { ...st.cards }; delete cards[e.cardId]; return { cards }; }); break;
       case 'app.updated': upsert('apps', e.app.id, e.app); break;
       case 'app.removed': set((st) => { const apps = { ...st.apps }; delete apps[e.appId]; return { apps }; }); break;
+      case 'routine.updated': upsert('routines', e.routine.id, e.routine); break;
+      case 'routine.removed': set((st) => { const routines = { ...st.routines }; delete routines[e.routineId]; return { routines }; }); break;
       case 'memory.updated':
         set((st) => ({ memories: { ...st.memories, [memoryKey(e.memory.scope, e.memory.projectId)]: e.memory } }));
         break;
@@ -572,17 +582,19 @@ export function createNoPearEngine(opts: {
     const buffer: CollabEvent[] = [];
     collabBuffer = buffer;
     try {
-      const [{ settings }, { projects }, { cards }, { sessions }, { memory }, appsRes] = await Promise.all([
+      const [{ settings }, { projects }, { cards }, { sessions }, { memory }, appsRes, routinesRes] = await Promise.all([
         saas.settings(),
         saas.projects(),
         saas.cards(),
         saas.sessionIndex({ limit: INDEX_LIMIT }),
         saas.memory('global', null),
         saas.apps().catch(() => undefined),
+        saas.routines().catch(() => undefined),
       ]);
       if (signal.aborted || gen !== collabGen) return;
       const prev = settingsLive ? get().settings : null;
       const loadedApps = Array.isArray(appsRes?.apps) ? appsRes!.apps : [];
+      const loadedRoutines = Array.isArray(routinesRes?.routines) ? routinesRes!.routines : [];
       const mergedSettings: AccountSettings =
         appsRes?.spaceSlug && !settings.spaceSlug
           ? { ...settings, spaceSlug: appsRes.spaceSlug }
@@ -595,6 +607,7 @@ export function createNoPearEngine(opts: {
           projects: Object.fromEntries(projects.map((p) => [p.id, p])),
           cards: Object.fromEntries(cards.map((c) => [c.id, c])),
           apps: Object.fromEntries(loadedApps.map((a) => [a.id, a])),
+          routines: Object.fromEntries(loadedRoutines.map((r) => [r.id, r])),
           sessionIndex: Object.fromEntries(sessions.map((s) => [sessionKey(s.workerId, s.sessionId), s])),
           memories: { [memoryKey('global', null)]: memory }, // project memories are reloaded on demand
         });
@@ -1294,6 +1307,39 @@ export function createNoPearEngine(opts: {
       applySettings(settings);
       await engine.refreshApps().catch(() => {});
       return settings;
+    },
+    async refreshRoutines() {
+      const { routines } = await saas.routines();
+      set({ routines: Object.fromEntries(routines.map((r) => [r.id, r])) });
+      return routines;
+    },
+    async createRoutine(input) {
+      const { routine } = await saas.createRoutine(input);
+      onCollabEvent({ type: 'routine.updated', routine });
+      return routine;
+    },
+    async updateRoutine(id, patch) {
+      const { routine } = await saas.updateRoutine(id, patch);
+      onCollabEvent({ type: 'routine.updated', routine });
+      return routine;
+    },
+    async deleteRoutine(id) {
+      await saas.deleteRoutine(id);
+      onCollabEvent({ type: 'routine.removed', routineId: id });
+    },
+    async listRoutineRuns(id, limit) {
+      const { runs } = await saas.routineRuns(id, limit);
+      return runs;
+    },
+    async runRoutine(id, payload) {
+      const out = await saas.runRoutine(id, payload);
+      onCollabEvent({ type: 'routine.updated', routine: out.routine });
+      return out;
+    },
+    async rotateRoutineWebhook(id) {
+      const { routine } = await saas.rotateRoutineWebhook(id);
+      onCollabEvent({ type: 'routine.updated', routine });
+      return routine;
     },
     async loadMemory(scope, projectId) {
       const { memory } = await saas.memory(scope, projectId);

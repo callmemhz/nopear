@@ -4,10 +4,15 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type {
   AccessRequest, AccessRequestStatus, AccountApiProviderSecret, AccountApiProviderView,
-  AccountSettings, AllowlistRole, AppVisibility, Card, CardState, HostedAppRelease, MemoryDoc, MemoryScope, Project, SessionIndexEntry, SessionStatus,
+  AccountSettings, AgentRuntime, AllowlistRole, ApprovalMode, AppVisibility, Card, CardState, HostedAppRelease,
+  MemoryDoc, MemoryScope, Project, RoutineRunStatus, RoutineSessionMode, RoutineTriggerKind,
+  SessionIndexEntry, SessionStatus, ThinkingLevel,
 } from '@nopear/protocol';
 import { DEFAULT_AUTO_COMPACT, normalizeAutoCompact, toApiProviderView } from '@nopear/protocol';
-import type { AllowlistRow, ApiTokenRow, ClientRow, HostedAppRow, InstallCodeRow, RegisterWithCodeResult, SaasStore, UserRow, WorkerRow } from './store';
+import type {
+  AllowlistRow, ApiTokenRow, ClientRow, HostedAppRow, InstallCodeRow, RegisterWithCodeResult,
+  RoutineRow, RoutineRunRow, SaasStore, UserRow, WorkerRow,
+} from './store';
 
 type Row = Record<string, unknown>;
 const now = (): string => new Date().toISOString();
@@ -121,6 +126,57 @@ ALTER TABLE session_index ADD COLUMN link_name TEXT;
 ALTER TABLE session_index ADD COLUMN recap TEXT;
 ALTER TABLE session_index ADD COLUMN git_branch TEXT;
 `,
+  // 11: NoPear Routines / Automations (24/7 Cloud Cron + Webhook + Linked Daily Iteration Runs).
+  `
+CREATE TABLE routines (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  cron_expr TEXT,
+  timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+  worker_id TEXT NOT NULL,
+  project_id TEXT,
+  cwd TEXT NOT NULL DEFAULT '',
+  runtime TEXT NOT NULL DEFAULT 'claude',
+  model TEXT NOT NULL DEFAULT '',
+  thinking TEXT NOT NULL DEFAULT 'medium',
+  approval_mode TEXT NOT NULL DEFAULT 'yolo',
+  session_mode TEXT NOT NULL DEFAULT 'spawn_child',
+  anchor_session_id TEXT,
+  last_session_id TEXT,
+  use_worktree INTEGER NOT NULL DEFAULT 0,
+  catch_up_offline INTEGER NOT NULL DEFAULT 1,
+  webhook_token TEXT NOT NULL UNIQUE,
+  next_run_at TEXT,
+  last_run_at TEXT,
+  last_run_status TEXT,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX routines_user ON routines(user_id, updated_at DESC);
+CREATE INDEX routines_due ON routines(enabled, next_run_at);
+CREATE TABLE routine_runs (
+  id TEXT PRIMARY KEY,
+  routine_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  trigger_kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  worker_id TEXT NOT NULL,
+  session_id TEXT,
+  session_title TEXT,
+  summary TEXT,
+  error TEXT,
+  payload TEXT,
+  triggered_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT
+);
+CREATE INDEX routine_runs_routine ON routine_runs(routine_id, triggered_at DESC);
+CREATE INDEX routine_runs_active ON routine_runs(worker_id, status);
+`,
 ];
 /** Target schema version = number of migrations applied. */
 export const MIGRATIONS_COUNT = MIGRATIONS.length;
@@ -155,6 +211,56 @@ function hostedApp(r: Row): HostedAppRow {
     storageBytes: Number(r.storage_bytes ?? 0),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
+  };
+}
+
+function routineRow(r: Row): RoutineRow {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    name: String(r.name),
+    prompt: String(r.prompt),
+    enabled: Number(r.enabled) !== 0,
+    cronExpr: (r.cron_expr as string | null) ?? null,
+    timezone: String(r.timezone || 'Asia/Shanghai'),
+    workerId: String(r.worker_id),
+    projectId: (r.project_id as string | null) ?? null,
+    cwd: String(r.cwd ?? ''),
+    runtime: String(r.runtime || 'claude') as AgentRuntime,
+    model: String(r.model ?? ''),
+    thinking: String(r.thinking || 'medium') as ThinkingLevel,
+    approvalMode: String(r.approval_mode || 'yolo') as ApprovalMode,
+    sessionMode: String(r.session_mode || 'spawn_child') as RoutineSessionMode,
+    anchorSessionId: (r.anchor_session_id as string | null) ?? null,
+    lastSessionId: (r.last_session_id as string | null) ?? null,
+    useWorktree: Number(r.use_worktree) !== 0,
+    catchUpOffline: Number(r.catch_up_offline) !== 0,
+    webhookToken: String(r.webhook_token),
+    nextRunAt: (r.next_run_at as string | null) ?? null,
+    lastRunAt: (r.last_run_at as string | null) ?? null,
+    lastRunStatus: ((r.last_run_status as string | null) ?? null) as RoutineRunStatus | null,
+    lastError: (r.last_error as string | null) ?? null,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function routineRunRow(r: Row): RoutineRunRow {
+  return {
+    id: String(r.id),
+    routineId: String(r.routine_id),
+    userId: String(r.user_id),
+    trigger: String(r.trigger_kind || 'schedule') as RoutineTriggerKind,
+    status: String(r.status || 'running') as RoutineRunStatus,
+    workerId: String(r.worker_id),
+    sessionId: (r.session_id as string | null) ?? null,
+    sessionTitle: (r.session_title as string | null) ?? null,
+    summary: (r.summary as string | null) ?? null,
+    error: (r.error as string | null) ?? null,
+    payload: (r.payload as string | null) ?? null,
+    triggeredAt: String(r.triggered_at),
+    startedAt: (r.started_at as string | null) ?? null,
+    finishedAt: (r.finished_at as string | null) ?? null,
   };
 }
 
@@ -940,6 +1046,190 @@ export class SqliteSaasStore implements SaasStore {
 
     delete: async (userId: string, id: string): Promise<boolean> =>
       this.run('DELETE FROM hosted_apps WHERE user_id = ? AND id = ?', userId, id) > 0,
+  };
+
+  routines: SaasStore['routines'] = {
+    listByUser: async (userId: string): Promise<RoutineRow[]> =>
+      this.all('SELECT * FROM routines WHERE user_id = ? ORDER BY created_at DESC', userId).map(routineRow),
+
+    getById: async (userId: string, id: string): Promise<RoutineRow | null> => {
+      const r = this.one('SELECT * FROM routines WHERE user_id = ? AND id = ?', userId, id);
+      return r ? routineRow(r) : null;
+    },
+
+    getByWebhookToken: async (webhookToken: string): Promise<RoutineRow | null> => {
+      const r = this.one('SELECT * FROM routines WHERE webhook_token = ?', webhookToken);
+      return r ? routineRow(r) : null;
+    },
+
+    listDue: async (nowIso: string): Promise<RoutineRow[]> =>
+      this.all(
+        'SELECT * FROM routines WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC',
+        nowIso,
+      ).map(routineRow),
+
+    create: async (userId, input): Promise<RoutineRow> =>
+      this.tx(() => {
+        const id = shortId('rtn');
+        const t = now();
+        this.run(
+          `INSERT INTO routines (
+            id, user_id, name, prompt, enabled, cron_expr, timezone, worker_id, project_id,
+            cwd, runtime, model, thinking, approval_mode, session_mode, anchor_session_id,
+            last_session_id, use_worktree, catch_up_offline, webhook_token, next_run_at,
+            last_run_at, last_run_status, last_error, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id,
+          userId,
+          input.name,
+          input.prompt,
+          input.enabled ? 1 : 0,
+          input.cronExpr,
+          input.timezone,
+          input.workerId,
+          input.projectId,
+          input.cwd,
+          input.runtime,
+          input.model,
+          input.thinking,
+          input.approvalMode,
+          input.sessionMode,
+          input.anchorSessionId,
+          input.lastSessionId,
+          input.useWorktree ? 1 : 0,
+          input.catchUpOffline ? 1 : 0,
+          input.webhookToken,
+          input.nextRunAt,
+          input.lastRunAt,
+          input.lastRunStatus,
+          input.lastError,
+          t,
+          t,
+        );
+        return routineRow(this.one('SELECT * FROM routines WHERE id = ?', id)!);
+      }),
+
+    update: async (userId, id, patch): Promise<RoutineRow | null> =>
+      this.tx(() => {
+        const curRow = this.one('SELECT * FROM routines WHERE user_id = ? AND id = ?', userId, id);
+        if (!curRow) return null;
+        const cur = routineRow(curRow);
+        const t = now();
+        this.run(
+          `UPDATE routines SET
+            name = ?, prompt = ?, enabled = ?, cron_expr = ?, timezone = ?, worker_id = ?,
+            project_id = ?, cwd = ?, runtime = ?, model = ?, thinking = ?, approval_mode = ?,
+            session_mode = ?, anchor_session_id = ?, last_session_id = ?, use_worktree = ?,
+            catch_up_offline = ?, webhook_token = ?, next_run_at = ?, last_run_at = ?,
+            last_run_status = ?, last_error = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`,
+          patch.name ?? cur.name,
+          patch.prompt ?? cur.prompt,
+          (patch.enabled ?? cur.enabled) ? 1 : 0,
+          patch.cronExpr !== undefined ? patch.cronExpr : cur.cronExpr,
+          patch.timezone ?? cur.timezone,
+          patch.workerId ?? cur.workerId,
+          patch.projectId !== undefined ? patch.projectId : cur.projectId,
+          patch.cwd ?? cur.cwd,
+          patch.runtime ?? cur.runtime,
+          patch.model ?? cur.model,
+          patch.thinking ?? cur.thinking,
+          patch.approvalMode ?? cur.approvalMode,
+          patch.sessionMode ?? cur.sessionMode,
+          patch.anchorSessionId !== undefined ? patch.anchorSessionId : cur.anchorSessionId,
+          patch.lastSessionId !== undefined ? patch.lastSessionId : cur.lastSessionId,
+          (patch.useWorktree ?? cur.useWorktree) ? 1 : 0,
+          (patch.catchUpOffline ?? cur.catchUpOffline) ? 1 : 0,
+          patch.webhookToken ?? cur.webhookToken,
+          patch.nextRunAt !== undefined ? patch.nextRunAt : cur.nextRunAt,
+          patch.lastRunAt !== undefined ? patch.lastRunAt : cur.lastRunAt,
+          patch.lastRunStatus !== undefined ? patch.lastRunStatus : cur.lastRunStatus,
+          patch.lastError !== undefined ? patch.lastError : cur.lastError,
+          t,
+          id,
+          userId,
+        );
+        return routineRow(this.one('SELECT * FROM routines WHERE id = ?', id)!);
+      }),
+
+    delete: async (userId: string, id: string): Promise<boolean> =>
+      this.tx(() => {
+        const deleted = this.run('DELETE FROM routines WHERE user_id = ? AND id = ?', userId, id) > 0;
+        if (deleted) {
+          this.run('DELETE FROM routine_runs WHERE routine_id = ? AND user_id = ?', id, userId);
+        }
+        return deleted;
+      }),
+
+    createRun: async (input): Promise<RoutineRunRow> =>
+      this.tx(() => {
+        const id = shortId('rrun');
+        this.run(
+          `INSERT INTO routine_runs (
+            id, routine_id, user_id, trigger_kind, status, worker_id, session_id, session_title,
+            summary, error, payload, triggered_at, started_at, finished_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id,
+          input.routineId,
+          input.userId,
+          input.trigger,
+          input.status,
+          input.workerId,
+          input.sessionId,
+          input.sessionTitle,
+          input.summary,
+          input.error,
+          input.payload,
+          input.triggeredAt,
+          input.startedAt,
+          input.finishedAt,
+        );
+        return routineRunRow(this.one('SELECT * FROM routine_runs WHERE id = ?', id)!);
+      }),
+
+    updateRun: async (id, patch): Promise<RoutineRunRow | null> =>
+      this.tx(() => {
+        const curRow = this.one('SELECT * FROM routine_runs WHERE id = ?', id);
+        if (!curRow) return null;
+        const cur = routineRunRow(curRow);
+        this.run(
+          `UPDATE routine_runs SET
+            status = ?, session_id = ?, session_title = ?, summary = ?, error = ?,
+            payload = ?, triggered_at = ?, started_at = ?, finished_at = ?
+           WHERE id = ?`,
+          patch.status ?? cur.status,
+          patch.sessionId !== undefined ? patch.sessionId : cur.sessionId,
+          patch.sessionTitle !== undefined ? patch.sessionTitle : cur.sessionTitle,
+          patch.summary !== undefined ? patch.summary : cur.summary,
+          patch.error !== undefined ? patch.error : cur.error,
+          patch.payload !== undefined ? patch.payload : cur.payload,
+          patch.triggeredAt ?? cur.triggeredAt,
+          patch.startedAt !== undefined ? patch.startedAt : cur.startedAt,
+          patch.finishedAt !== undefined ? patch.finishedAt : cur.finishedAt,
+          id,
+        );
+        return routineRunRow(this.one('SELECT * FROM routine_runs WHERE id = ?', id)!);
+      }),
+
+    listRuns: async (userId: string, routineId: string, limit = 30): Promise<RoutineRunRow[]> =>
+      this.all(
+        'SELECT * FROM routine_runs WHERE user_id = ? AND routine_id = ? ORDER BY triggered_at DESC LIMIT ?',
+        userId,
+        routineId,
+        Math.max(1, Math.min(200, limit)),
+      ).map(routineRunRow),
+
+    listOfflineRunsForWorker: async (workerId: string): Promise<RoutineRunRow[]> =>
+      this.all(
+        "SELECT * FROM routine_runs WHERE worker_id = ? AND status = 'queued_offline' ORDER BY triggered_at ASC",
+        workerId,
+      ).map(routineRunRow),
+
+    listRunningRunsForWorker: async (workerId: string): Promise<RoutineRunRow[]> =>
+      this.all(
+        "SELECT * FROM routine_runs WHERE worker_id = ? AND status = 'running' ORDER BY triggered_at DESC",
+        workerId,
+      ).map(routineRunRow),
   };
 
   async close(): Promise<void> {

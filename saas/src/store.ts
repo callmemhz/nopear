@@ -1,7 +1,8 @@
 // SaasStore — abstract storage interface (Postgres can implement the same later).
 import type {
   AccessRequest, AccessRequestStatus, AccountApiProviderSecret, AccountApiProviderView, AccountSettings,
-  AllowlistRole, AppVisibility, Card, CardState, HostedAppRelease, MemoryDoc, MemoryScope, Project, SessionIndexEntry,
+  AgentRuntime, AllowlistRole, ApprovalMode, AppVisibility, Card, CardState, HostedAppRelease, MemoryDoc, MemoryScope,
+  Project, RoutineRun, RoutineRunStatus, RoutineSessionMode, RoutineTriggerKind, SessionIndexEntry, ThinkingLevel,
 } from '@nopear/protocol';
 
 export interface UserRow {
@@ -29,6 +30,38 @@ export interface HostedAppRow {
   storageBytes: number;
   createdAt: string;
   updatedAt: string;
+}
+export interface RoutineRow {
+  id: string;
+  userId: string;
+  name: string;
+  prompt: string;
+  enabled: boolean;
+  cronExpr: string | null;
+  timezone: string;
+  workerId: string;
+  projectId: string | null;
+  cwd: string;
+  runtime: AgentRuntime;
+  model: string;
+  thinking: ThinkingLevel;
+  approvalMode: ApprovalMode;
+  sessionMode: RoutineSessionMode;
+  anchorSessionId: string | null;
+  lastSessionId: string | null;
+  useWorktree: boolean;
+  catchUpOffline: boolean;
+  webhookToken: string;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastRunStatus: RoutineRunStatus | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface RoutineRunRow extends RoutineRun {
+  userId: string;
+  payload: string | null;
 }
 export interface ClientRow { userId: string; clientPub: string; label: string; sig: string; createdAt: string }
 export interface WorkerRow {
@@ -199,6 +232,32 @@ export interface SaasStore {
       patch: Partial<Omit<HostedAppRow, 'id' | 'userId' | 'slug' | 'createdAt' | 'updatedAt'>>,
     ): Promise<HostedAppRow | null>;
     delete(userId: string, id: string): Promise<boolean>;
+  };
+  routines: {
+    listByUser(userId: string): Promise<RoutineRow[]>;
+    getById(userId: string, id: string): Promise<RoutineRow | null>;
+    getByWebhookToken(webhookToken: string): Promise<RoutineRow | null>;
+    listDue(nowIso: string): Promise<RoutineRow[]>;
+    create(userId: string, input: Omit<RoutineRow, 'id' | 'userId' | 'createdAt' | 'updatedAt'>): Promise<RoutineRow>;
+    update(
+      userId: string,
+      id: string,
+      patch: Partial<Omit<RoutineRow, 'id' | 'userId' | 'createdAt' | 'updatedAt'>>,
+    ): Promise<RoutineRow | null>;
+    delete(userId: string, id: string): Promise<boolean>;
+    createRun(input: Omit<RoutineRunRow, 'id'>): Promise<RoutineRunRow>;
+    updateRun(
+      id: string,
+      patch: Partial<
+        Pick<
+          RoutineRunRow,
+          'status' | 'sessionId' | 'sessionTitle' | 'summary' | 'error' | 'payload' | 'triggeredAt' | 'startedAt' | 'finishedAt'
+        >
+      >,
+    ): Promise<RoutineRunRow | null>;
+    listRuns(userId: string, routineId: string, limit?: number): Promise<RoutineRunRow[]>;
+    listOfflineRunsForWorker(workerId: string): Promise<RoutineRunRow[]>;
+    listRunningRunsForWorker(workerId: string): Promise<RoutineRunRow[]>;
   };
   close(): Promise<void>;
 }
