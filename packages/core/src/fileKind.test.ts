@@ -6,6 +6,8 @@ import {
   fileKind,
   inferFileKindAndMime,
   parseFileLineRange,
+  parseMarkdownFileHref,
+  resolveAgainstBaseDir,
 } from './fileKind';
 
 describe('fileKind', () => {
@@ -56,5 +58,79 @@ describe('fileKind', () => {
     expect(parseFileLineRange('#L12-L34')).toEqual([12, 34]);
     expect(parseFileLineRange('L9')).toEqual([9, 9]);
     expect(parseFileLineRange('#section')).toBeNull();
+  });
+
+  it('parses file://, bare absolute, and workspace-relative Markdown file hrefs while rejecting external/route URLs', () => {
+    expect(parseMarkdownFileHref('/Users/zhaohe/makeplay/x-ip/race-film/moto-draft-v2.mp4')).toEqual({
+      path: '/Users/zhaohe/makeplay/x-ip/race-film/moto-draft-v2.mp4',
+      name: 'moto-draft-v2.mp4',
+    });
+    expect(parseMarkdownFileHref('file:///Users/zhaohe/src/nopear/web/src/components/Markdown.test.tsx#L10-L25')).toEqual({
+      path: '/Users/zhaohe/src/nopear/web/src/components/Markdown.test.tsx',
+      name: 'Markdown.test.tsx',
+      hash: '#L10-L25',
+      startLine: 10,
+      endLine: 25,
+    });
+    expect(parseMarkdownFileHref('packages/contracts/src/llm.ts:111')).toEqual({
+      path: 'packages/contracts/src/llm.ts',
+      name: 'llm.ts',
+      hash: '#L111',
+      startLine: 111,
+      endLine: 111,
+    });
+    expect(parseMarkdownFileHref('src/health/health.go:52-68')).toEqual({
+      path: 'src/health/health.go',
+      name: 'health.go',
+      hash: '#L52-L68',
+      startLine: 52,
+      endLine: 68,
+    });
+    expect(parseMarkdownFileHref('README.md:15')).toEqual({
+      path: 'README.md',
+      name: 'README.md',
+      hash: '#L15',
+      startLine: 15,
+      endLine: 15,
+    });
+    expect(parseMarkdownFileHref('%E5%8A%9F%E8%83%BD/%E5%91%BD%E4%BB%A4%E8%A1%8C.md')).toEqual({
+      path: '功能/命令行.md',
+      name: '命令行.md',
+    });
+    expect(parseMarkdownFileHref('../src/routes/channels/[id]/+page.svelte')).toEqual({
+      path: '../src/routes/channels/[id]/+page.svelte',
+      name: '+page.svelte',
+    });
+    expect(parseMarkdownFileHref('~/Downloads/demo.v2.mp4')).toEqual({
+      path: '~/Downloads/demo.v2.mp4',
+      name: 'demo.v2.mp4',
+    });
+    expect(parseMarkdownFileHref('Makefile')).toEqual({
+      path: 'Makefile',
+      name: 'Makefile',
+    });
+
+    // Rejects external URLs, remote SMB file:// hosts, anchors, and route placeholders
+    expect(parseMarkdownFileHref('https://github.com/callmemhz/nopear/pull/1')).toBeNull();
+    expect(parseMarkdownFileHref('http://localhost:5173/app')).toBeNull();
+    expect(parseMarkdownFileHref('mailto:dev@nopear.dev')).toBeNull();
+    expect(parseMarkdownFileHref('conversation://0e3cd425-ac91-4c71-ba18-e8af483e5026')).toBeNull();
+    expect(parseMarkdownFileHref('#nopear-session:w_1/cli_1')).toBeNull();
+    expect(parseMarkdownFileHref('#nopear-browser')).toBeNull();
+    expect(parseMarkdownFileHref('file://evil.example/share/secret.txt')).toBeNull();
+    expect(parseMarkdownFileHref('github.com/callmemhz/nopear')).toBeNull();
+    expect(parseMarkdownFileHref('/api/files/<fileId>')).toBeNull();
+    expect(parseMarkdownFileHref('/api/files')).toBeNull();
+    expect(parseMarkdownFileHref('/zh/events/naming')).toBeNull();
+
+    expect(resolveAgainstBaseDir('/Users/zhaohe/makeplay/x-ip/race-film/moto2', '../moto-draft-v2.mp4')).toBe(
+      '/Users/zhaohe/makeplay/x-ip/race-film/moto-draft-v2.mp4',
+    );
+    expect(resolveAgainstBaseDir('/Users/zhaohe/makeplay', 'apps/web/lib/flags.ts')).toBe(
+      '/Users/zhaohe/makeplay/apps/web/lib/flags.ts',
+    );
+    expect(resolveAgainstBaseDir('/Users/zhaohe/makeplay', '/Users/zhaohe/other.mp4')).toBe(
+      '/Users/zhaohe/other.mp4',
+    );
   });
 });

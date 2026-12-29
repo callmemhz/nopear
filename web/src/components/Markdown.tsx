@@ -1,8 +1,17 @@
 import { isValidElement, memo, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { parseLoopbackUrl, type LoopbackTarget } from '@nopear/core';
+import {
+  parseLoopbackUrl,
+  parseMarkdownFileHref,
+  resolveAgainstBaseDir,
+  type LoopbackTarget,
+} from '@nopear/core';
+import { engine } from '../engine';
+import { getDesktopBridge, isDesktopApp } from '../lib/desktop';
 import { openRemoteBrowser, openRemotePreview } from '../lib/preview';
+import { reportError } from '../routes/root';
+import { useWorkbench } from '../workbench/splitTree';
 import { CopyButton } from './CopyButton';
 import { useFilePreview } from './FilePreviewModal';
 import { useOpenLinkedSession } from './LinkedSessionCard';
@@ -13,6 +22,7 @@ function allowFileUrlTransform(url: string): string {
   if (/^file:\/\//i.test(url)) return url;
   if (url === '#nopear-browser' || /^nopear:\/\/browser\b/i.test(url)) return url;
   if (/^#nopear-session:/i.test(url) || /^#local_[0-9a-f-]+$/i.test(url) || /^conversation:\/\/[0-9a-f-]+$/i.test(url)) return url;
+  if (parseMarkdownFileHref(url)) return url;
   return defaultUrlTransform(url);
 }
 
@@ -39,17 +49,6 @@ function parseLinkedSessionHref(
     return { workerId: fallbackWorkerId, sessionId: `cli_agy_${agyMatch[1]}` };
   }
   return null;
-}
-
-function parseFileHref(href: string): { path: string; hash?: string } | null {
-  if (!/^file:\/\//i.test(href)) return null;
-  const raw = href.slice('file://'.length);
-  const hashIdx = raw.indexOf('#');
-  const pathPart = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
-  const hash = hashIdx >= 0 ? raw.slice(hashIdx) : undefined;
-  let path = pathPart;
-  try { path = decodeURIComponent(pathPart); } catch { /* keep raw */ }
-  return path ? { path, hash } : null;
 }
 
 interface MdNode {
@@ -161,14 +160,17 @@ function CodeBlock({ children, className = '', ...rest }: React.HTMLAttributes<H
 export const Markdown = memo(function Markdown({
   text,
   workerId,
+  baseDir,
   onOpenLoopback,
 }: {
   text: string;
   workerId?: string;
+  baseDir?: string;
   onOpenLoopback?: (target: LoopbackTarget) => void;
 }) {
   const filePreview = useFilePreview();
   const openLinked = useOpenLinkedSession();
+  const desktopFiles = getDesktopBridge()?.files;
   return (
     <div className="prose-chat break-words">
       <ReactMarkdown
@@ -214,23 +216,6 @@ export const Markdown = memo(function Markdown({
                 </a>
               );
             }
-            const localFile = href ? parseFileHref(href) : null;
-            if (localFile && filePreview) {
-              return (
-                <a
-                  {...p}
-                  href={`#file:${encodeURIComponent(localFile.path)}`}
-                  title={`在 NoPear 中预览：${localFile.path}`}
-                  onClick={(e) => {
-                    onClick?.(e);
-                    e.preventDefault();
-                    filePreview.openFile(localFile.path, localFile.hash);
-                  }}
-                >
-                  {children}
-                </a>
-              );
-            }
             const loopback = workerId ? parseLoopbackUrl(href) : null;
             if (loopback) {
               return (
@@ -247,6 +232,59 @@ export const Markdown = memo(function Markdown({
                     e.preventDefault();
                     if (onOpenLoopback) onOpenLoopback(loopback);
                     else void openRemotePreview(workerId!, loopback.port, loopback.path);
+                  }}
+                >
+                  {children}
+                </a>
+              );
+            }
+            const localFile = parseMarkdownFileHref(href);
+            const effectiveWorkerId = filePreview?.workerId ?? workerId;
+            if (localFile && (filePreview || (isDesktopApp() && effectiveWorkerId))) {
+              const sessionCwd =
+                !baseDir && filePreview?.sessionId
+                  ? engine.store.getState().sessions[filePreview.workerId]?.[filePreview.sessionId]?.cwd
+                  : undefined;
+              const resolvedPath = resolveAgainstBaseDir(baseDir ?? sessionCwd, localFile.path);
+              const isLocalDesktop = Boolean(
+                effectiveWorkerId && desktopFiles?.isLocalWorker(effectiveWorkerId),
+              );
+              return (
+                <a
+                  {...p}
+                  href={`#file:${encodeURIComponent(resolvedPath)}${localFile.hash ?? ''}`}
+                  data-file-path={resolvedPath}
+                  title={
+                    isLocalDesktop
+                      ? `点击在右侧预览 · ⌥单击在访达中显示：${resolvedPath}`
+                      : `在 NoPear 中预览：${resolvedPath}`
+                  }
+                  onClick={(e) => {
+                    onClick?.(e);
+                    e.preventDefault();
+                    if (e.altKey && isLocalDesktop && effectiveWorkerId && desktopFiles) {
+                      void desktopFiles
+                        .revealInFinder({
+                          workerId: effectiveWorkerId,
+                          sourcePath: resolvedPath,
+                          name: localFile.name,
+                        })
+                        .then((res) => {
+                          if (!res.ok && res.error) reportError(new Error(res.error));
+                        });
+                      return;
+                    }
+                    if (filePreview) {
+                      filePreview.openFile(resolvedPath, localFile.hash);
+                    } else if (effectiveWorkerId) {
+                      useWorkbench.getState().openFileViewer({
+                        kind: 'path',
+                        workerId: effectiveWorkerId,
+                        sessionId: '',
+                        path: resolvedPath,
+                        ...(localFile.hash ? { hash: localFile.hash } : {}),
+                      });
+                    }
                   }}
                 >
                   {children}

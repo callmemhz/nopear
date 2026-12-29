@@ -5,6 +5,7 @@ import {
   fileBlobType,
   inferFileKindAndMime,
   parseFileLineRange,
+  resolveAgainstBaseDir,
   type FileKind,
 } from '@nopear/core';
 import { engine } from '../engine';
@@ -52,8 +53,15 @@ export function FileViewerPane({
   const desktop = isDesktopApp();
   const desktopFiles = getDesktopBridge()?.files;
   const isLocalDesktopWorker = Boolean(desktopFiles?.isLocalWorker(target.workerId));
-  const targetSourcePath =
+  const sessionId = target.kind === 'path' ? target.sessionId : target.sessionId;
+  const sessionCwd = sessionId
+    ? engine.store.getState().sessions[target.workerId]?.[sessionId]?.cwd
+    : undefined;
+  const rawSourcePath =
     target.kind === 'path' ? target.path : target.sourcePath;
+  const targetSourcePath = rawSourcePath
+    ? resolveAgainstBaseDir(sessionCwd, rawSourcePath)
+    : undefined;
   const targetBlobHash = target.kind === 'blob' ? target.blobHash : undefined;
 
   const [loading, setLoading] = useState(true);
@@ -112,6 +120,25 @@ export function FileViewerPane({
       });
       setError(null);
       setLoading(false);
+
+      // Non-blocking HEAD probe to populate exact byte size for path targets (or surface 404 cleanly)
+      if (typeof fetch === 'function' && directUrl.startsWith('nopear-app://')) {
+        void fetch(directUrl, { method: 'HEAD' })
+          .then((res) => {
+            if (!alive) return;
+            if (!res.ok) {
+              setError(`本机未找到文件：${targetSourcePath || displayName}`);
+              return;
+            }
+            const len = Number(res.headers.get('content-length') || 0);
+            if (Number.isFinite(len) && len > 0) {
+              setData((prev) => (prev && prev.blobUrl === directUrl ? { ...prev, size: len } : prev));
+            }
+          })
+          .catch(() => {
+            // Ignore in non-protocol test environments
+          });
+      }
       return;
     }
 
@@ -265,6 +292,21 @@ export function FileViewerPane({
       });
   }, [desktopFiles, target, targetSourcePath, targetBlobHash, data?.name]);
 
+  const openInSystemApp = useCallback(() => {
+    if (!desktopFiles) return;
+    const fallbackName = target.kind === 'path' ? fileBaseName(target.path) : target.name;
+    void desktopFiles
+      .openInSystemApp({
+        workerId: target.workerId,
+        sourcePath: targetSourcePath,
+        blobHash: targetBlobHash,
+        name: data?.name || fallbackName,
+      })
+      .then((res) => {
+        if (!res.ok && res.error) reportError(new Error(res.error));
+      });
+  }, [desktopFiles, target, targetSourcePath, targetBlobHash, data?.name]);
+
   const copyPath = useCallback(() => {
     if (!targetSourcePath) return;
     void writeClipboard(targetSourcePath).then((ok) => {
@@ -317,9 +359,11 @@ export function FileViewerPane({
                 {lineRange[1] > lineRange[0] ? `-${lineRange[1]}` : ''}
               </span>
             )}
-            <span className="shrink-0 text-[11px] text-faint">
-              {formatBytes(data?.size ?? (target.kind === 'blob' ? target.size : 0))}
-            </span>
+            {((data?.size ?? (target.kind === 'blob' ? target.size : 0)) > 0 || !data?.isDirectStream) && (
+              <span className="shrink-0 text-[11px] text-faint">
+                {formatBytes(data?.size ?? (target.kind === 'blob' ? target.size : 0))}
+              </span>
+            )}
           </div>
         </div>
 
@@ -380,14 +424,24 @@ export function FileViewerPane({
         )}
 
         {isLocalDesktopWorker && (
-          <button
-            type="button"
-            onClick={revealInFinder}
-            title={targetSourcePath ? `在访达中显示：${targetSourcePath}` : '导出并在访达中显示'}
-            className="rounded-md px-2 py-1 text-[11.5px] font-medium text-ink/85 transition-colors hover:bg-hover hover:text-ink"
-          >
-            在访达中显示
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={revealInFinder}
+              title={targetSourcePath ? `在访达中显示：${targetSourcePath}` : '导出并在访达中显示'}
+              className="rounded-md px-2 py-1 text-[11.5px] font-medium text-ink/85 transition-colors hover:bg-hover hover:text-ink"
+            >
+              在访达中显示
+            </button>
+            <button
+              type="button"
+              onClick={openInSystemApp}
+              title="使用 macOS 默认应用打开（如 QuickTime / IINA / 预览）"
+              className="rounded-md px-2 py-1 text-[11.5px] text-subtle transition-colors hover:bg-hover hover:text-ink"
+            >
+              系统打开
+            </button>
+          </>
         )}
 
         {data && (
@@ -519,7 +573,15 @@ export function FileViewerPane({
               </div>
             ) : resolvedKind === 'markdown' && !rawMode && data.text !== null ? (
               <div className="chat-column">
-                <Markdown text={data.text} />
+                <Markdown
+                  text={data.text}
+                  workerId={target.workerId}
+                  baseDir={
+                    targetSourcePath?.startsWith('/')
+                      ? targetSourcePath.slice(0, Math.max(1, targetSourcePath.lastIndexOf('/')))
+                      : sessionCwd
+                  }
+                />
               </div>
             ) : data.text !== null ? (
               <pre

@@ -14,8 +14,9 @@ export {
 } from './timeline';
 export { editNeedsConfirm, queueActions, queueBadge, queueErrorText, queuePreview, type QueueAction } from './queue';
 export {
-  FILE_ICONS, fileBlobType, fileKind, fileBaseName, fileExtOf, parseFileLineRange, inferFileKindAndMime,
-  type FileKind,
+  FILE_ICONS, fileBlobType, fileKind, fileBaseName, fileExtOf, parseFileLineRange,
+  parseMarkdownFileHref, resolveAgainstBaseDir, inferFileKindAndMime,
+  type FileKind, type MarkdownFileTarget,
 } from './fileKind';
 export { noticeView, type NoticeTone, type NoticeView } from './notice';
 export { IMAGE_BUDGET_BYTES, IMAGE_STEPS, ATTACHMENTS_TOTAL_MAX_BYTES, compressToBudget } from './images';

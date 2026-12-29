@@ -70,11 +70,201 @@ export function fileExtOf(pathOrName: string): string {
 
 export function parseFileLineRange(hash?: string): [number, number] | null {
   if (!hash) return null;
-  const m = /^#?L(\d+)(?:-L?(\d+))?$/i.exec(hash.trim());
+  const m = /^#?L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(hash.trim());
   if (!m) return null;
   const start = Number(m[1]);
   const end = m[2] ? Number(m[2]) : start;
   return Number.isFinite(start) && start > 0 ? [start, Math.max(start, end)] : null;
+}
+
+export interface MarkdownFileTarget {
+  /** Decoded file path (absolute `/...`, `~/...`, `C:/...`, or workspace-relative `src/foo.ts`, `../bar.mp4`). */
+  path: string;
+  /** Basename of the file (e.g. `moto-draft-v2.mp4`). */
+  name: string;
+  /** Normalized `#L10` or `#L10-L20` line anchor when present (via `#L...` hash or `:line` suffix). */
+  hash?: string;
+  startLine?: number;
+  endLine?: number;
+}
+
+const KNOWN_EXTENSIONLESS_BASENAMES = new Set([
+  'dockerfile', 'makefile', 'justfile', 'podfile', 'gemfile', 'procfile', 'brewfile',
+  'vagrantfile', 'rakefile', 'license', 'licence', 'readme', 'notice', 'authors',
+  'changelog', 'owners', 'codeowners',
+]);
+
+const EXPLICIT_FS_ROOT_RE =
+  /^(?:\/(?:Users|home|tmp|private|var|opt|etc|data|Volumes|mnt|srv|root)\/|~\/|\.\.?\/|[A-Za-z]:\/)/;
+
+const BARE_DOMAIN_HOST_RE =
+  /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.(?:com|org|net|edu|gov|mil|io|co|uk|cn|jp|de|fr|au|ca)(?:\/|$)/i;
+
+function applyLineSuffix(
+  rawPath: string,
+  rawHash?: string,
+): { path: string; hash?: string; startLine?: number; endLine?: number } {
+  let path = rawPath;
+  const fromHash = parseFileLineRange(rawHash);
+  if (fromHash) {
+    const [startLine, endLine] = fromHash;
+    return {
+      path,
+      hash: endLine > startLine ? `#L${startLine}-L${endLine}` : `#L${startLine}`,
+      startLine,
+      endLine,
+    };
+  }
+  const colonMatch = /^(.+?):(\d+)(?:(?:-L?(\d+))|(?::\d+))?$/.exec(path);
+  if (colonMatch?.[1] && !colonMatch[1].endsWith('/') && !/^[A-Za-z]$/.test(colonMatch[1])) {
+    const s = Number(colonMatch[2]);
+    const e = colonMatch[3] ? Number(colonMatch[3]) : s;
+    if (Number.isInteger(s) && s >= 1) {
+      const end = Number.isInteger(e) && e >= s ? e : s;
+      path = colonMatch[1];
+      return {
+        path,
+        hash: end > s ? `#L${s}-L${end}` : `#L${s}`,
+        startLine: s,
+        endLine: end,
+      };
+    }
+  }
+  return { path, ...(rawHash ? { hash: rawHash } : {}) };
+}
+
+/**
+ * Parse Markdown file links emitted by Claude Code, Codex, Antigravity, or users:
+ * - `file:///Users/foo/bar.mp4` and `file:///repo/a.ts#L10-L20` (rejecting non-localhost UNC/SMB hosts)
+ * - Bare absolute paths: `/Users/zhaohe/makeplay/.../moto-draft-v2.mp4`, `~/Downloads/demo.mp4`, `C:/repo/a.ts`
+ * - Workspace-relative paths: `apps/web/foo.ts`, `../moto-draft-v2.mp4`, `./README.md`, `packages/a.ts:111-125`
+ * Returns `null` for external web/custom schemes, loopback URLs, session anchors, or placeholder route patterns.
+ */
+export function parseMarkdownFileHref(rawHref?: string): MarkdownFileTarget | null {
+  const trimmed = (rawHref ?? '').trim();
+  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//') || trimmed.startsWith('?')) {
+    return null;
+  }
+  if (/[\x00-\x1f<>|]/.test(trimmed)) return null;
+
+  // 1) Explicit `file://` URL
+  if (/^file:\/\//i.test(trimmed)) {
+    let u: URL;
+    try {
+      u = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if (u.protocol.toLowerCase() !== 'file:') return null;
+    if (u.hostname && u.hostname.toLowerCase() !== 'localhost') return null;
+    if (u.search) return null;
+    let decodedPath = u.pathname;
+    try {
+      decodedPath = decodeURIComponent(u.pathname);
+    } catch {
+      // keep raw pathname
+    }
+    if (/^\/[A-Za-z]:\//.test(decodedPath)) {
+      decodedPath = decodedPath.slice(1);
+    }
+    if (!decodedPath || decodedPath.endsWith('/')) return null;
+    const resolved = applyLineSuffix(decodedPath, u.hash || undefined);
+    if (!resolved.path || resolved.path.endsWith('/')) return null;
+    return {
+      ...resolved,
+      name: fileBaseName(resolved.path),
+    };
+  }
+
+  // 2) Reject URI schemes (`https:`, `mailto:`, `conversation:`, `nopear:`, `javascript:`, etc.)
+  // while allowing Windows drive letters (`C:/...`, `C:\...`) and single-file `:line` suffixes (`README.md:15`).
+  const isWinDrive = /^[A-Za-z]:[/\\]/.test(trimmed);
+  if (!isWinDrive) {
+    const firstColon = trimmed.indexOf(':');
+    const firstSlash = trimmed.indexOf('/');
+    if (firstColon >= 0 && (firstSlash < 0 || firstColon < firstSlash)) {
+      const beforeColon = trimmed.slice(0, firstColon);
+      const afterColon = trimmed.slice(firstColon + 1);
+      const isSingleFileLineRef =
+        (
+          /\.[A-Za-z0-9]{1,16}$/.test(beforeColon) ||
+          KNOWN_EXTENSIONLESS_BASENAMES.has(beforeColon.toLowerCase())
+        ) &&
+        /^\d+(?:(?:-L?\d+)|(?::\d+))?(?:#.*)?$/.test(afterColon);
+      if (!isSingleFileLineRef) return null;
+    }
+  }
+
+  const hashIdx = trimmed.indexOf('#');
+  const rawPathPart = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+  const rawHash = hashIdx >= 0 ? trimmed.slice(hashIdx) : undefined;
+  if (!rawPathPart || rawPathPart.includes('?')) return null;
+
+  let decodedPath = rawPathPart;
+  try {
+    decodedPath = decodeURIComponent(rawPathPart);
+  } catch {
+    // keep raw path
+  }
+  if (isWinDrive) {
+    decodedPath = decodedPath.replace(/\\/g, '/');
+  }
+  if (/[\x00-\x1f<>|?]/.test(decodedPath)) return null;
+
+  const resolved = applyLineSuffix(decodedPath, rawHash);
+  const p = resolved.path;
+  if (!p || p === '.' || p === '..' || p.endsWith('/')) return null;
+
+  // Exclude bare domain-like links without scheme (e.g. `github.com/org/repo` or `nopear.dev`)
+  if (!p.startsWith('/') && !p.startsWith('./') && !p.startsWith('../') && !p.startsWith('~/') && !isWinDrive) {
+    if (BARE_DOMAIN_HOST_RE.test(p)) return null;
+  }
+
+  const base = fileBaseName(p);
+  if (!base || base === '.' || base === '..') return null;
+
+  const hasFileExt = /^[^\s/]+\.[A-Za-z0-9]{1,16}$/.test(base) || /^\.[A-Za-z0-9._-]{2,24}$/.test(base);
+  const isKnownBasename = KNOWN_EXTENSIONLESS_BASENAMES.has(base.toLowerCase());
+  const isExplicitFsPath =
+    EXPLICIT_FS_ROOT_RE.test(p) && !/[$^*()]/.test(base);
+
+  if (!hasFileExt && !isKnownBasename && !isExplicitFsPath) {
+    return null;
+  }
+
+  return {
+    ...resolved,
+    name: base,
+  };
+}
+
+/**
+ * Resolve a workspace-relative POSIX file path against an absolute `baseDir` (such as `session.cwd` or a parent
+ * Markdown file's directory). Leaves already-absolute paths (`/Users/...`, `C:/...`) and `~/...` untouched.
+ */
+export function resolveAgainstBaseDir(baseDir: string | undefined, targetPath: string): string {
+  if (!targetPath) return targetPath;
+  if (
+    targetPath.startsWith('/') ||
+    targetPath.startsWith('~/') ||
+    targetPath === '~' ||
+    /^[A-Za-z]:\//.test(targetPath)
+  ) {
+    return targetPath;
+  }
+  if (!baseDir || !baseDir.startsWith('/')) return targetPath;
+  const combined = `${baseDir.replace(/\/+$/, '')}/${targetPath}`;
+  const parts = combined.split('/');
+  const stack: string[] = [];
+  for (const seg of parts) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return `/${stack.join('/')}`;
 }
 
 /**

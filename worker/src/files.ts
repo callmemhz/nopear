@@ -8,7 +8,8 @@ import { basename, join, resolve } from 'node:path';
 import { FILE_READ_MAX_BYTES, FILES_MAX_ENTRIES, type BinaryResult, type FileEntry, type FileListing } from '@nopear/protocol';
 import { OpError } from './errors';
 
-const resolvePath = (root: string, rel?: string) => resolve(resolve(root), rel || '.');
+const expandHome = (p: string) => (p === '~' ? homedir() : p.startsWith('~/') ? join(homedir(), p.slice(2)) : p);
+const resolvePath = (root: string, rel?: string) => resolve(resolve(root), rel ? expandHome(rel) : '.');
 
 export async function listDir(root: string, path?: string): Promise<FileListing> {
   const abs = resolvePath(root, path);
@@ -26,12 +27,10 @@ export async function listDir(root: string, path?: string): Promise<FileListing>
   return { path: abs, entries: truncated ? entries.slice(0, FILES_MAX_ENTRIES) : entries, truncated };
 }
 
-const expandHome = (p: string) => (p === '~' ? homedir() : p.startsWith('~/') ? join(homedir(), p.slice(2)) : p);
-
 /** Machine-level directory picker (`dirs.list`): sub-directories only of `path` (absolute, `~`/`~/x`, or relative to
  *  `defaultCwd`; default = `defaultCwd`). Not sandboxed — same trust model as `files.list`. */
 export async function listDirs(defaultCwd: string, path?: string, showHidden = false): Promise<FileListing> {
-  const abs = resolvePath(defaultCwd, path ? expandHome(path) : undefined);
+  const abs = resolvePath(defaultCwd, path);
   let names: import('node:fs').Dirent[];
   try { names = await readdir(abs, { withFileTypes: true }); } catch { throw new OpError('not_found', 'directory not found'); }
   const entries: FileEntry[] = [];

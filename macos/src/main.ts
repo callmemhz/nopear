@@ -20,6 +20,7 @@ import {
 } from 'electron';
 import dns from 'node:dns';
 import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { SenseVoiceService } from '../../worker/src/asr/sensevoice';
@@ -141,14 +142,19 @@ function resolveLocalMediaFilePath(opts: {
   blobHash?: string;
 }): { filePath: string; isRawBlob: boolean } | null {
   if (!isKnownLocalWorkerId(opts.workerId)) return null;
-  if (typeof opts.sourcePath === 'string' && opts.sourcePath.trim() && isAbsolute(opts.sourcePath.trim())) {
-    const cleanPath = normalize(opts.sourcePath.trim());
-    try {
-      if (existsSync(cleanPath) && statSync(cleanPath).isFile()) {
-        return { filePath: cleanPath, isRawBlob: false };
+  if (typeof opts.sourcePath === 'string' && opts.sourcePath.trim()) {
+    const raw = opts.sourcePath.trim();
+    const expanded =
+      raw === '~' ? homedir() : raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw;
+    if (isAbsolute(expanded)) {
+      const cleanPath = normalize(expanded);
+      try {
+        if (existsSync(cleanPath) && statSync(cleanPath).isFile()) {
+          return { filePath: cleanPath, isRawBlob: false };
+        }
+      } catch {
+        // Fall back to blob store
       }
-    } catch {
-      // Fall back to blob store
     }
   }
   if (typeof opts.blobHash === 'string' && /^[0-9a-f]{64}$/.test(opts.blobHash)) {
@@ -641,6 +647,18 @@ function registerCustomProtocol(): void {
                     : ext === '.pdf'
                       ? 'application/pdf'
                       : 'application/octet-stream');
+      }
+
+      if (req.method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            'content-type': mime,
+            'accept-ranges': 'bytes',
+            'content-length': String(total),
+            'cache-control': 'no-store',
+          },
+        });
       }
 
       const rangeHeader = req.headers.get('range');

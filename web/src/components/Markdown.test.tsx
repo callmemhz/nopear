@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { FilePreviewProvider } from './FilePreviewModal';
 import { Markdown } from './Markdown';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -92,5 +93,98 @@ describe('Markdown', () => {
     const browserLink = el.querySelector('a[href="#nopear-browser"]');
     expect(browserLink?.textContent).toBe('🌐 打开内置浏览器');
     await act(async () => { root.unmount(); });
+  });
+
+  it('intercepts bare absolute (/Users/...) and workspace-relative (:line) file links for preview and Option-click Finder reveal', async () => {
+    const el = document.createElement('div');
+    const root = createRoot(el);
+    const onOpenTarget = vi.fn();
+    const revealInFinder = vi.fn().mockResolvedValue({ ok: true, path: '/Users/zhaohe/makeplay/x-ip/race-film/moto-draft-v2.mp4' });
+    const prevDesktop = (window as unknown as { nopearDesktop?: unknown }).nopearDesktop;
+    (window as unknown as { nopearDesktop?: unknown }).nopearDesktop = {
+      isDesktop: true,
+      platform: 'darwin',
+      openExternal: vi.fn(),
+      files: {
+        isLocalWorker: (wid: string) => wid === 'w_local',
+        getLocalMediaUrl: () => null,
+        revealInFinder,
+        saveFileAs: vi.fn(),
+        openInSystemApp: vi.fn(),
+      },
+    };
+
+    try {
+      const md = [
+        '- [moto-draft-v2.mp4](/Users/zhaohe/makeplay/x-ip/race-film/moto-draft-v2.mp4)（1080p 原片）',
+        '- [llm.ts:111](packages/contracts/src/llm.ts:111)',
+      ].join('\n');
+
+      await act(async () => {
+        root.render(
+          <FilePreviewProvider workerId="w_local" sessionId="s_1" onOpenTarget={onOpenTarget}>
+            <Markdown workerId="w_local" baseDir="/Users/zhaohe/makeplay" text={md} />
+          </FilePreviewProvider>,
+        );
+      });
+
+      const links = el.querySelectorAll('a');
+      expect(links.length).toBe(2);
+      expect(links[0]!.getAttribute('data-file-path')).toBe(
+        '/Users/zhaohe/makeplay/x-ip/race-film/moto-draft-v2.mp4',
+      );
+      expect(links[1]!.getAttribute('data-file-path')).toBe(
+        '/Users/zhaohe/makeplay/packages/contracts/src/llm.ts',
+      );
+
+      // Option-click directly reveals in macOS Finder
+      await act(async () => {
+        links[0]!.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, altKey: true }),
+        );
+      });
+      expect(revealInFinder).toHaveBeenCalledWith({
+        workerId: 'w_local',
+        sourcePath: '/Users/zhaohe/makeplay/x-ip/race-film/moto-draft-v2.mp4',
+        name: 'moto-draft-v2.mp4',
+      });
+      expect(onOpenTarget).not.toHaveBeenCalled();
+
+      // Normal click opens in right-side FileViewerPane (in desktop mode useWorkbench.openFileViewer runs; test non-desktop below)
+      delete (window as unknown as { nopearDesktop?: unknown }).nopearDesktop;
+      await act(async () => {
+        root.render(
+          <FilePreviewProvider workerId="w_local" sessionId="s_1" onOpenTarget={onOpenTarget}>
+            <Markdown workerId="w_local" baseDir="/Users/zhaohe/makeplay" text={md} />
+          </FilePreviewProvider>,
+        );
+      });
+      const refreshedLinks = el.querySelectorAll('a');
+      await act(async () => {
+        refreshedLinks[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+        refreshedLinks[1]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+      });
+      expect(onOpenTarget).toHaveBeenCalledTimes(2);
+      expect(onOpenTarget).toHaveBeenNthCalledWith(1, {
+        kind: 'path',
+        workerId: 'w_local',
+        sessionId: 's_1',
+        path: '/Users/zhaohe/makeplay/x-ip/race-film/moto-draft-v2.mp4',
+      });
+      expect(onOpenTarget).toHaveBeenNthCalledWith(2, {
+        kind: 'path',
+        workerId: 'w_local',
+        sessionId: 's_1',
+        path: '/Users/zhaohe/makeplay/packages/contracts/src/llm.ts',
+        hash: '#L111',
+      });
+    } finally {
+      if (prevDesktop !== undefined) {
+        (window as unknown as { nopearDesktop?: unknown }).nopearDesktop = prevDesktop;
+      } else {
+        delete (window as unknown as { nopearDesktop?: unknown }).nopearDesktop;
+      }
+      await act(async () => { root.unmount(); });
+    }
   });
 });

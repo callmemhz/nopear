@@ -1,12 +1,23 @@
-// Parse `file:///...` links emitted in assistant markdown (including `#L10-L20` line anchors)
+// Parse Markdown file links (`file:///...`, `/Users/...`, `~/...`, workspace-relative `src/a.ts:42`)
 // and classify workspace files for in-app preview.
-import { fileKind, type FileKind } from '@nopear/core';
+import { fileKind, parseMarkdownFileHref, type FileKind } from '@nopear/core';
 
 export interface FileUrlTarget {
   path: string;
   name: string;
   startLine?: number;
   endLine?: number;
+}
+
+export function parseFileUrl(href: string): FileUrlTarget | null {
+  const parsed = parseMarkdownFileHref(href);
+  if (!parsed) return null;
+  return {
+    path: parsed.path,
+    name: parsed.name,
+    ...(parsed.startLine !== undefined ? { startLine: parsed.startLine } : {}),
+    ...(parsed.endLine !== undefined ? { endLine: parsed.endLine } : {}),
+  };
 }
 
 const TEXT_EXTENSIONS = new Set([
@@ -27,64 +38,6 @@ function basenameOf(p: string): string {
   const clean = p.replace(/\/+$/, '');
   const idx = clean.lastIndexOf('/');
   return (idx >= 0 ? clean.slice(idx + 1) : clean) || 'file';
-}
-
-export function parseFileUrl(href: string): FileUrlTarget | null {
-  const trimmed = (href ?? '').trim();
-  if (!/^file:\/\//i.test(trimmed)) return null;
-
-  let u: URL;
-  try {
-    u = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  if (u.protocol.toLowerCase() !== 'file:') return null;
-  if (u.hostname && u.hostname.toLowerCase() !== 'localhost') return null;
-
-  let decodedPath: string;
-  try {
-    decodedPath = decodeURIComponent(u.pathname);
-  } catch {
-    decodedPath = u.pathname;
-  }
-  if (!decodedPath) return null;
-
-  // Normalize Windows `file:///C:/foo/bar.ts` → `C:/foo/bar.ts`
-  if (/^\/[A-Za-z]:\//.test(decodedPath)) {
-    decodedPath = decodedPath.slice(1);
-  }
-
-  let startLine: number | undefined;
-  let endLine: number | undefined;
-
-  const hashMatch = /^#L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(u.hash);
-  if (hashMatch) {
-    const s = Number(hashMatch[1]);
-    const e = hashMatch[2] ? Number(hashMatch[2]) : s;
-    if (Number.isInteger(s) && s >= 1) {
-      startLine = s;
-      endLine = Number.isInteger(e) && e >= s ? e : s;
-    }
-  } else {
-    // Also support trailing `:line` or `:line:col` when no `#L` hash was used.
-    const colonMatch = /^(.*\.[A-Za-z0-9_-]+):(\d+)(?::\d+)?$/.exec(decodedPath);
-    if (colonMatch && colonMatch[1]) {
-      const s = Number(colonMatch[2]);
-      decodedPath = colonMatch[1];
-      if (Number.isInteger(s) && s >= 1) {
-        startLine = s;
-        endLine = s;
-      }
-    }
-  }
-
-  return {
-    path: decodedPath,
-    name: basenameOf(decodedPath),
-    ...(startLine !== undefined ? { startLine } : {}),
-    ...(endLine !== undefined ? { endLine } : {}),
-  };
 }
 
 export function inferWorkspaceFileKind(
