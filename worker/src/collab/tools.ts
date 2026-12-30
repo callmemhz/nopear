@@ -15,7 +15,7 @@ export function createCollabTools(
   link: () => CollabLink | undefined,
   sessionId: string,
   sessionCwd?: string,
-  onToolDone?: (name: (typeof TOOL_CATALOG)[number]['name'], out: ToolOutcome) => void,
+  onToolDone?: (name: (typeof TOOL_CATALOG)[number]['name'], out: ToolOutcome, args?: Record<string, unknown>) => void,
 ): ToolDefinition[] {
   return TOOL_CATALOG.map((def) => defineTool({
     name: def.name,
@@ -40,7 +40,7 @@ export function createCollabTools(
         }
       }
       const out = await l.callTool(def.name, wireArgs, sessionId);
-      onToolDone?.(def.name, out);
+      onToolDone?.(def.name, out, wireArgs);
       return { content: [{ type: 'text' as const, text: outcomeText(out) }], details: {} };
     },
   }) as unknown as ToolDefinition);

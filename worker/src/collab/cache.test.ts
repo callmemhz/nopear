@@ -257,3 +257,120 @@ test('linkedSessionsReminder returns undefined for standalone sessions and forma
   assert.ok(reminder?.includes('branch: card/studio'));
   assert.ok(reminder?.includes('正在编译 PBR'));
 });
+
+test('turnContextPrefix delivers bootstrap project radar once, 0 tokens when idle, and live memory/git deltas after handleMemoriesChanged', async () => {
+  const { link } = setup([proj('p1', 'name-p1', { w1: '/proj' })], { global: 'G-MEM' });
+  const nowRef = { t: Date.parse('2026-12-31T02:00:00Z') };
+  const cache = new CollabCache({ link: () => link, workerId: 'w1', now: () => nowRef.t });
+  await cache.refreshProjects();
+
+  let projectMem = '初始架构约定';
+  let feedSeq = 1;
+  let feedEvents: any[] = [
+    {
+      seq: 1,
+      projectId: 'p1',
+      kind: 'git_commit',
+      workerId: 'w2',
+      sessionId: 's-peer',
+      sessionTitle: 'Online Server 升级',
+      gitBranch: 'feat/v2',
+      touchedPaths: ['services/online'],
+      summary: '提交 a1b2c3d (feat/v2) [services/online]: 房间同步心跳缩短至 5s',
+      createdAt: '2026-12-31T01:50:00Z',
+    },
+  ];
+  const remoteSessions = [
+    {
+      workerId: 'w1',
+      sessionId: 's-self',
+      title: 'Studio 联调',
+      status: 'idle' as const,
+      projectId: 'p1',
+      cwd: '/proj',
+      createdAt: '2026-12-31T01:00:00Z',
+      lastActivityAt: '2026-12-31T01:55:00Z',
+      preview: '',
+    },
+    {
+      workerId: 'w2',
+      sessionId: 's-peer',
+      title: 'Online Server 升级',
+      status: 'idle' as const,
+      projectId: 'p1',
+      cwd: '/proj-remote',
+      gitBranch: 'feat/v2',
+      createdAt: '2026-12-31T01:00:00Z',
+      lastActivityAt: '2026-12-31T01:50:00Z',
+      preview: '',
+    },
+  ];
+
+  const origAnswer = link.answer;
+  link.answer = (name, args) => {
+    if (name === 'memory_get' && args.scope === 'project' && args.projectId === 'p1') {
+      return { ok: true, result: { memory: { scope: 'project', projectId: 'p1', content: projectMem, updatedAt: '2026-12-31T02:00:00Z' } } };
+    }
+    if (name === 'session_list') {
+      return { ok: true, result: { sessions: remoteSessions } };
+    }
+    if (name === 'project_feed') {
+      return {
+        ok: true,
+        result: {
+          projectId: 'p1',
+          latestSeq: feedSeq,
+          hasMore: false,
+          events: feedEvents,
+          machineLabels: { w2: 'FiberState Dev' },
+        },
+      };
+    }
+    return origAnswer(name, args);
+  };
+
+  // Cold-boot prepareSessionContext warms both global and project memory before systemPromptAppend
+  await cache.prepareSessionContext({ projectId: 'p1' });
+  assert.match(cache.systemPromptAppend({ projectId: 'p1' }) ?? '', /初始架构约定/);
+
+  const selfMeta = { id: 's-self', projectId: 'p1', cwd: '/proj' };
+
+  // Turn 1: bootstrap shows recent commit from sibling session on FiberState Dev
+  const p1 = await cache.turnContextPrefix(selfMeta, []);
+  assert.ok(p1?.includes('<project-activity-reminder>'));
+  assert.ok(p1?.includes('@FiberState Dev'));
+  assert.ok(p1?.includes('房间同步心跳缩短至 5s'));
+
+  // Turn 2 (idle, nothing new): strictly undefined (0 tokens!)
+  nowRef.t += 10_000;
+  const p2 = await cache.turnContextPrefix(selfMeta, []);
+  assert.equal(p2, undefined);
+
+  // Sibling updates project memory -> SaaS pushes `memories.changed` -> Turn 3 receives live delta + refreshed memory cache!
+  projectMem = '初始架构约定\n- 新增鉴权头 X-Makeplay-Auth';
+  feedSeq = 2;
+  feedEvents = [
+    ...feedEvents,
+    {
+      seq: 2,
+      projectId: 'p1',
+      kind: 'memory_updated',
+      workerId: 'w2',
+      sessionId: 's-peer',
+      sessionTitle: 'Online Server 升级',
+      summary: '项目记忆(name-p1)新增: - 新增鉴权头 X-Makeplay-Auth',
+      createdAt: '2026-12-31T02:01:00Z',
+    },
+  ];
+  cache.handleMemoriesChanged('project', 'p1');
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.match(cache.systemPromptAppend({ projectId: 'p1' }) ?? '', /X-Makeplay-Auth/);
+  const p3 = await cache.turnContextPrefix(selfMeta, []);
+  assert.ok(p3?.includes('[记忆同步]'));
+  assert.ok(p3?.includes('X-Makeplay-Auth'));
+
+  // Turn 4 (no further changes): back to 0 tokens!
+  nowRef.t += 10_000;
+  assert.equal(await cache.turnContextPrefix(selfMeta, []), undefined);
+});

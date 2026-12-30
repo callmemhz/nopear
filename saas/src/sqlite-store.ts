@@ -5,12 +5,13 @@ import { randomUUID } from 'node:crypto';
 import type {
   AccessRequest, AccessRequestStatus, AccountApiProviderSecret, AccountApiProviderView,
   AccountSettings, AgentRuntime, AllowlistRole, ApprovalMode, AppVisibility, Card, CardState, HostedAppRelease,
-  MemoryDoc, MemoryScope, Project, RoutineRunStatus, RoutineSessionMode, RoutineTriggerKind,
+  MemoryDoc, MemoryScope, Project, ProjectActivityCommit, ProjectActivityEvent, ProjectActivityKind,
+  RoutineRunStatus, RoutineSessionMode, RoutineTriggerKind,
   SessionIndexEntry, SessionStatus, ThinkingLevel,
 } from '@nopear/protocol';
 import { DEFAULT_AUTO_COMPACT, normalizeAutoCompact, toApiProviderView } from '@nopear/protocol';
 import type {
-  AllowlistRow, ApiTokenRow, ClientRow, HostedAppRow, InstallCodeRow, RegisterWithCodeResult,
+  AllowlistRow, ApiTokenRow, ClientRow, HostedAppRow, InstallCodeRow, ProjectActivityInsert, RegisterWithCodeResult,
   RoutineRow, RoutineRunRow, SaasStore, UserRow, WorkerRow,
 } from './store';
 
@@ -176,6 +177,27 @@ CREATE TABLE routine_runs (
 );
 CREATE INDEX routine_runs_routine ON routine_runs(routine_id, triggered_at DESC);
 CREATE INDEX routine_runs_active ON routine_runs(worker_id, status);
+`,
+  // 12: Cross-session project activity & delta change feed ring store.
+  `
+CREATE TABLE project_activity (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  project_id TEXT,
+  kind TEXT NOT NULL,
+  worker_id TEXT,
+  session_id TEXT,
+  session_title TEXT,
+  link_name TEXT,
+  cwd TEXT,
+  git_branch TEXT,
+  commits_json TEXT,
+  touched_paths_json TEXT,
+  summary TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX project_activity_user_proj_seq ON project_activity(user_id, project_id, seq DESC);
+CREATE INDEX project_activity_user_seq ON project_activity(user_id, seq DESC);
 `,
 ];
 /** Target schema version = number of migrations applied. */
@@ -1232,7 +1254,151 @@ export class SqliteSaasStore implements SaasStore {
       ).map(routineRunRow),
   };
 
+  projectActivity: SaasStore['projectActivity'] = {
+    append: async (userId: string, input: ProjectActivityInsert): Promise<ProjectActivityEvent> =>
+      this.tx(() => {
+        const t = now();
+        const commitsJson = input.commits && input.commits.length > 0 ? JSON.stringify(input.commits) : null;
+        const pathsJson = input.touchedPaths && input.touchedPaths.length > 0 ? JSON.stringify(input.touchedPaths) : null;
+        const stmt = this.db.prepare(
+          `INSERT INTO project_activity (
+            user_id, project_id, kind, worker_id, session_id, session_title, link_name,
+            cwd, git_branch, commits_json, touched_paths_json, summary, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        const res = stmt.run(
+          userId,
+          input.projectId ?? null,
+          input.kind,
+          input.workerId ?? null,
+          input.sessionId ?? null,
+          input.sessionTitle ?? null,
+          input.linkName ?? null,
+          input.cwd ?? null,
+          input.gitBranch ?? null,
+          commitsJson,
+          pathsJson,
+          input.summary,
+          t,
+        );
+        const seq = Number(res.lastInsertRowid);
+        // Keep ring buffer bounded to newest 200 events per (userId, projectId/global)
+        if (input.projectId) {
+          this.run(
+            `DELETE FROM project_activity
+             WHERE user_id = ? AND project_id = ?
+               AND seq NOT IN (
+                 SELECT seq FROM project_activity WHERE user_id = ? AND project_id = ? ORDER BY seq DESC LIMIT 200
+               )`,
+            userId,
+            input.projectId,
+            userId,
+            input.projectId,
+          );
+        } else {
+          this.run(
+            `DELETE FROM project_activity
+             WHERE user_id = ? AND project_id IS NULL
+               AND seq NOT IN (
+                 SELECT seq FROM project_activity WHERE user_id = ? AND project_id IS NULL ORDER BY seq DESC LIMIT 100
+               )`,
+            userId,
+            userId,
+          );
+        }
+        return projectActivityRow(this.one('SELECT * FROM project_activity WHERE seq = ?', seq)!);
+      }),
+
+    query: async (userId, opts) => {
+      const maxRow = this.one('SELECT COALESCE(MAX(seq), 0) AS m FROM project_activity WHERE user_id = ?', userId);
+      const latestSeq = Number(maxRow?.m ?? 0);
+      const afterSeq = typeof opts.afterSeq === 'number' && Number.isFinite(opts.afterSeq) ? Math.max(0, Math.floor(opts.afterSeq)) : 0;
+      const limit = typeof opts.limit === 'number' && Number.isFinite(opts.limit) ? Math.max(1, Math.min(100, Math.floor(opts.limit))) : 25;
+
+      let rows: Row[];
+      if (opts.projectId === undefined) {
+        rows = this.all(
+          'SELECT * FROM project_activity WHERE user_id = ? AND seq > ? ORDER BY seq DESC LIMIT ?',
+          userId,
+          afterSeq,
+          limit + 1,
+        );
+      } else if (opts.projectId === null) {
+        rows = this.all(
+          'SELECT * FROM project_activity WHERE user_id = ? AND project_id IS NULL AND seq > ? ORDER BY seq DESC LIMIT ?',
+          userId,
+          afterSeq,
+          limit + 1,
+        );
+      } else if (opts.includeGlobal !== false) {
+        rows = this.all(
+          'SELECT * FROM project_activity WHERE user_id = ? AND (project_id = ? OR project_id IS NULL) AND seq > ? ORDER BY seq DESC LIMIT ?',
+          userId,
+          opts.projectId,
+          afterSeq,
+          limit + 1,
+        );
+      } else {
+        rows = this.all(
+          'SELECT * FROM project_activity WHERE user_id = ? AND project_id = ? AND seq > ? ORDER BY seq DESC LIMIT ?',
+          userId,
+          opts.projectId,
+          afterSeq,
+          limit + 1,
+        );
+      }
+
+      const hasMore = rows.length > limit;
+      const trimmed = (hasMore ? rows.slice(0, limit) : rows).reverse();
+      return {
+        latestSeq,
+        events: trimmed.map(projectActivityRow),
+        hasMore,
+      };
+    },
+
+    deleteProject: async (userId: string, projectId: string): Promise<void> => {
+      this.run('DELETE FROM project_activity WHERE user_id = ? AND project_id = ?', userId, projectId);
+    },
+  };
+
   async close(): Promise<void> {
     this.db.close();
   }
+}
+
+function projectActivityRow(r: Row): ProjectActivityEvent {
+  let commits: ProjectActivityCommit[] | undefined;
+  if (typeof r.commits_json === 'string' && r.commits_json) {
+    try {
+      const parsed = JSON.parse(r.commits_json);
+      if (Array.isArray(parsed) && parsed.length > 0) commits = parsed as ProjectActivityCommit[];
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+  let touchedPaths: string[] | undefined;
+  if (typeof r.touched_paths_json === 'string' && r.touched_paths_json) {
+    try {
+      const parsed = JSON.parse(r.touched_paths_json);
+      if (Array.isArray(parsed) && parsed.length > 0) touchedPaths = parsed as string[];
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+  return {
+    seq: Number(r.seq),
+    projectId: (r.project_id as string | null) ?? null,
+    kind: r.kind as ProjectActivityKind,
+    workerId: (r.worker_id as string | null) ?? null,
+    sessionId: (r.session_id as string | null) ?? null,
+    ...(typeof r.session_title === 'string' && r.session_title ? { sessionTitle: r.session_title } : {}),
+    ...(typeof r.link_name === 'string' && r.link_name ? { linkName: r.link_name } : {}),
+    ...(typeof r.cwd === 'string' && r.cwd ? { cwd: r.cwd } : {}),
+    ...(typeof r.git_branch === 'string' && r.git_branch ? { gitBranch: r.git_branch } : {}),
+    ...(commits ? { commits } : {}),
+    ...(touchedPaths ? { touchedPaths } : {}),
+    summary: String(r.summary ?? ''),
+    createdAt: String(r.created_at ?? ''),
+  };
 }

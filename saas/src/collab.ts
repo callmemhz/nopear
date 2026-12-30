@@ -3,14 +3,16 @@
 import {
   applyApiProviderPatches, CARD_MOVE_STATES, CARD_STATES, MEMORY_MAX_BYTES,
   type AccountApiProviderPatch, type AccountSettings, type AppLogLevel, type AutoCompactSettings, type Card, type CardPatch, type CardState,
-  type HostedApp, type HostedAppDeployInput, type HostedAppLogEntry, type HostedAppPatch, type MemoryDoc, type MemoryScope, type Project,
+  type HostedApp, type HostedAppDeployInput, type HostedAppLogEntry, type HostedAppPatch, type MemoryDoc, type MemoryScope,
+  type Project, type ProjectActivityEvent,
   type Routine, type RoutineCreateInput, type RoutinePatch, type RoutineRun,
   type RpcOp, type SaasEvent, type SaasToWorker, type SessionIndexEntry, type ToolErrorCode, type ToolOutcome,
   type WorkerToSaas,
 } from '@nopear/protocol';
+import { summarizeMemoryDelta } from '@nopear/core/projectActivity';
 import type { HostedAppsManager } from './apps';
 import type { RoutinesManager } from './routines';
-import type { SaasStore, WorkerRow } from './store';
+import type { ProjectActivityInsert, SaasStore, WorkerRow } from './store';
 import { executeTool } from './tools';
 
 export interface CollabHub {
@@ -103,6 +105,14 @@ export class Collab {
     }
   }
 
+  private async notifyMemoriesChanged(userId: string, scope: MemoryScope, projectId: string | null): Promise<void> {
+    for (const w of await this.store.workers.listByUser(userId)) {
+      if (this.hub.isOnline(w.workerId)) {
+        this.hub.sendToWorker(w.workerId, { t: 'memories.changed', scope, projectId });
+      }
+    }
+  }
+
   /**
    * Recompute and push the worker's queued+running card set (no-op while offline; `hello` re-pushes). Scoped to the
    * machine's current owner: an unclaimed machine gets an empty set, never cards left behind by a previous owner.
@@ -159,6 +169,7 @@ export class Collab {
     if (!(await this.store.projects.delete(userId, id))) throw new CollabError('not_found', `project ${id} not found`);
     const cards = await this.store.cards.deleteByProject(userId, id);
     await this.store.memories.deleteProject(userId, id);
+    await this.store.projectActivity.deleteProject(userId, id);
     await this.store.sessionIndex.clearProject(userId, id);
     for (const c of cards) this.events.emit(userId, { type: 'card.removed', cardId: c.id });
     const workers = new Set<string>();
@@ -254,13 +265,100 @@ export class Collab {
     return (await this.store.memories.get(userId, scope, pid)) ?? { scope, projectId: pid, content: '', updatedAt: '' };
   }
 
-  async putMemory(userId: string, scope: MemoryScope, projectId: string | null, content: string): Promise<MemoryDoc> {
+  async putMemory(
+    userId: string,
+    scope: MemoryScope,
+    projectId: string | null,
+    content: string,
+    actor?: { workerId?: string | null; sessionId?: string; mode?: 'append' | 'replace' },
+  ): Promise<MemoryDoc> {
     const pid = await this.checkMemoryScope(userId, scope, projectId);
     if (typeof content !== 'string') throw new CollabError('bad_request', 'content must be a string');
     if (Buffer.byteLength(content, 'utf8') > MEMORY_MAX_BYTES) throw new CollabError('too_large', `memory exceeds ${MEMORY_MAX_BYTES} bytes`);
+    const prev = await this.store.memories.get(userId, scope, pid);
     const m = await this.store.memories.put(userId, scope, pid, content);
     this.events.emit(userId, { type: 'memory.updated', memory: m });
+
+    // Record deterministic memory delta in project activity feed & broadcast live refresh to online workers
+    const project = pid ? await this.store.projects.get(userId, pid) : null;
+    const deltaSummary = summarizeMemoryDelta(
+      prev?.content ?? '',
+      content,
+      actor?.mode ?? 'replace',
+      scope,
+      project?.name,
+    );
+    if (deltaSummary) {
+      let sessionTitle: string | undefined;
+      let linkName: string | undefined;
+      if (actor?.workerId && actor?.sessionId) {
+        const indexed = await this.store.sessionIndex.query(userId, { workerId: actor.workerId, limit: 200 });
+        const hit = indexed.find((s) => s.sessionId === actor.sessionId);
+        if (hit) {
+          sessionTitle = hit.title;
+          linkName = hit.linkName ?? undefined;
+        }
+      }
+      await this.recordProjectActivity(userId, {
+        projectId: pid,
+        kind: 'memory_updated',
+        workerId: actor?.workerId ?? null,
+        sessionId: actor?.sessionId ?? null,
+        ...(sessionTitle ? { sessionTitle } : {}),
+        ...(linkName ? { linkName } : {}),
+        summary: deltaSummary,
+      });
+    }
+    await this.notifyMemoriesChanged(userId, scope, pid);
     return m;
+  }
+
+  // ---------- cross-session project activity feed ----------
+  async recordProjectActivity(userId: string, input: ProjectActivityInsert): Promise<ProjectActivityEvent | null> {
+    const summary = typeof input.summary === 'string' ? input.summary.trim().slice(0, 320) : '';
+    if (!summary) return null;
+    if (input.projectId !== null) {
+      const p = await this.store.projects.get(userId, input.projectId);
+      if (!p) return null;
+    }
+    // Deduplicate back-to-back identical events from the same session
+    const recent = await this.store.projectActivity.query(userId, {
+      projectId: input.projectId,
+      includeGlobal: input.projectId === null,
+      limit: 3,
+    });
+    const last = recent.events.at(-1);
+    if (
+      last &&
+      last.kind === input.kind &&
+      last.projectId === input.projectId &&
+      last.workerId === input.workerId &&
+      last.sessionId === input.sessionId &&
+      last.summary === summary
+    ) {
+      return last;
+    }
+    return this.store.projectActivity.append(userId, {
+      ...input,
+      summary,
+      ...(input.sessionTitle ? { sessionTitle: input.sessionTitle.trim().slice(0, 120) } : {}),
+      ...(input.linkName ? { linkName: input.linkName.trim().slice(0, 48) } : {}),
+      ...(input.cwd ? { cwd: input.cwd.trim().slice(0, 300) } : {}),
+      ...(input.gitBranch ? { gitBranch: input.gitBranch.trim().slice(0, 120) } : {}),
+      ...(input.commits ? { commits: input.commits.slice(0, 6).map((c) => ({ sha: String(c.sha ?? '').slice(0, 16), subject: String(c.subject ?? '').trim().slice(0, 180) })) } : {}),
+      ...(input.touchedPaths ? { touchedPaths: input.touchedPaths.slice(0, 8).map((p) => String(p ?? '').trim().slice(0, 80)).filter(Boolean) } : {}),
+    });
+  }
+
+  async queryProjectActivity(
+    userId: string,
+    opts: { projectId?: string | null; includeGlobal?: boolean; afterSeq?: number; limit?: number },
+  ): Promise<{ latestSeq: number; events: ProjectActivityEvent[]; hasMore: boolean }> {
+    if (opts.projectId !== undefined && opts.projectId !== null) {
+      checkOptString('projectId', opts.projectId);
+      await this.getProject(userId, opts.projectId);
+    }
+    return this.store.projectActivity.query(userId, opts);
   }
 
   // ---------- settings ----------
@@ -469,6 +567,29 @@ export class Collab {
     if (this.routines && sessions.length > 0) {
       void this.routines.onSessionIndexUpdated(userId, workerId, sessions).catch(() => {});
     }
+  }
+
+  async onProjectActivity(workerId: string, f: Extract<WorkerToSaas, { t: 'project.activity' }>): Promise<void> {
+    const userId = await this.claimedOwner(workerId);
+    if (!userId) return;
+    if ((await this.getSettings(userId)).e2e) return;
+    const r = f.report;
+    if (!r || typeof r !== 'object' || typeof r.projectId !== 'string' || !r.projectId.trim()) return;
+    if (r.kind !== 'git_commit' && r.kind !== 'worktree_edit' && r.kind !== 'session_recap') return;
+    if (typeof r.sessionId !== 'string' || !r.sessionId.trim() || typeof r.summary !== 'string' || !r.summary.trim()) return;
+    await this.recordProjectActivity(userId, {
+      projectId: r.projectId.trim(),
+      kind: r.kind,
+      workerId,
+      sessionId: r.sessionId.trim(),
+      sessionTitle: typeof r.sessionTitle === 'string' ? r.sessionTitle : undefined,
+      linkName: typeof r.linkName === 'string' ? r.linkName : undefined,
+      cwd: typeof r.cwd === 'string' ? r.cwd : undefined,
+      gitBranch: typeof r.gitBranch === 'string' ? r.gitBranch : undefined,
+      commits: Array.isArray(r.commits) ? r.commits : undefined,
+      touchedPaths: Array.isArray(r.touchedPaths) ? r.touchedPaths : undefined,
+      summary: r.summary,
+    });
   }
 
   /** accept running only from this worker's queued; review from its running (or queued with an error). */

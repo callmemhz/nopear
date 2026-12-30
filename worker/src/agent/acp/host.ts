@@ -67,10 +67,18 @@ export interface CliHostDeps {
   notify: (id: string, removed?: boolean) => void;
   autoProject?: (cwd: string) => string | undefined;
   onTagged?: (projectId: string) => Promise<void>;
+  /** Optional async warm-up before `systemPromptAppend` reads cached memories on cold session boot. */
+  prepareSessionContext?: (meta: SessionMeta) => Promise<void>;
   /** Optional system-prompt appendix (global + project memory) injected into new CLI sessions. */
   systemPromptAppend?: (meta: SessionMeta) => string | undefined;
-  /** Optional dynamic per-turn prefix (e.g. `<linked-sessions-reminder>`) prepended to outbound prompts without persisting in transcript. */
+  /** Optional dynamic per-turn prefix (e.g. `<linked-sessions-reminder>` + `<project-activity-reminder>`) prepended to outbound prompts without persisting in transcript. */
   turnContextPrefix?: (meta: SessionMeta) => Promise<string | undefined>;
+  /** Optional deterministic turn lifecycle hooks for cross-session Git/activity tracking. */
+  onTurnStart?: (meta: SessionMeta) => void;
+  onTurnEnd?: (
+    meta: SessionMeta,
+    outcome: { aborted: boolean; hadToolCalls: boolean; lastAssistantText?: string },
+  ) => Promise<void> | void;
   /** Optional SaaS collaboration tool executor exposed to CLI sessions via loopback MCP. */
   callTool?: CallToolFn;
   /** Optional worker-local tools exposed alongside SaaS tools via loopback MCP. */
@@ -133,6 +141,7 @@ interface AcpLive {
   /** True when an ACP agent initiated an autonomous between-turn wakeup cycle (e.g. background task completion or scheduled wakeup). */
   autonomousRunning: boolean;
   autonomousSawModelRequest: boolean;
+  autonomousMsgStartCount: number;
   autonomousStartupTimer: ReturnType<typeof setTimeout> | null;
   autonomousQuietTimer: ReturnType<typeof setTimeout> | null;
   /** Count of terminal background-task notifications whose autonomous Claude wakeup result has not settled yet. */
@@ -1082,6 +1091,7 @@ export class AcpSessionHost {
       heldForBackgroundSubagents: false,
       autonomousRunning: false,
       autonomousSawModelRequest: false,
+      autonomousMsgStartCount: 0,
       autonomousStartupTimer: null,
       autonomousQuietTimer: null,
       pendingAutonomousWakeups: 0,
@@ -1742,6 +1752,7 @@ export class AcpSessionHost {
     await this.disposeClient(live);
     if (live.aborted) throw new Error('aborted');
 
+    await this.deps.prepareSessionContext?.(live.meta).catch(() => {});
     const baseMemory = this.deps.systemPromptAppend?.(live.meta)?.trim() ?? '';
     const hasBrowserTool = Boolean(
       this.deps.extraTools?.some((t) => t.name === 'browser') ||
@@ -1959,6 +1970,12 @@ export class AcpSessionHost {
     this.clearAutonomousTimers(live);
     live.autonomousRunning = true;
     live.autonomousSawModelRequest = false;
+    live.autonomousMsgStartCount = live.messages.length;
+    try {
+      this.deps.onTurnStart?.(live.meta);
+    } catch {
+      // ignore hook error
+    }
     live.aborted = false;
     live.lastError = undefined;
     live.persistedAssistantThisTurn = false;
@@ -2019,6 +2036,14 @@ export class AcpSessionHost {
     }
 
     const runtime = live.meta.runtime as CliRuntime;
+    const autoTurnOutcome = this.summarizeSliceForTurnEnd(live.messages, live.autonomousMsgStartCount);
+    void Promise.resolve(
+      this.deps.onTurnEnd?.(live.meta, {
+        aborted: Boolean(live.aborted || errorText),
+        hadToolCalls: autoTurnOutcome.hadToolCalls,
+        lastAssistantText: autoTurnOutcome.lastAssistantText,
+      }),
+    ).catch(() => {});
     const lastMsg = live.messages[live.messages.length - 1];
     if (lastMsg && live.acpSessionId) {
       const nextIds: Partial<Record<AgentRuntime, CliSessionRef>> = {
@@ -2386,6 +2411,12 @@ export class AcpSessionHost {
 
     // Snapshot prior messages BEFORE persisting this turn's user message (for cross-agent handoff)
     const priorMessages = preCapturedPrior ?? [...live.messages];
+    const turnMsgStartIdx = live.messages.length;
+    try {
+      this.deps.onTurnStart?.(live.meta);
+    } catch {
+      // ignore hook error
+    }
 
     if (!userAlreadyPersisted) {
       if (!item.silentUser) {
@@ -2489,6 +2520,14 @@ export class AcpSessionHost {
     }
 
     this.cancelAllPrompts(live, 'cancelled');
+    const turnOutcome = this.summarizeSliceForTurnEnd(live.messages, turnMsgStartIdx);
+    void Promise.resolve(
+      this.deps.onTurnEnd?.(live.meta, {
+        aborted: live.aborted,
+        hadToolCalls: turnOutcome.hadToolCalls,
+        lastAssistantText: turnOutcome.lastAssistantText,
+      }),
+    ).catch(() => {});
     live.running = false;
     live.heldForBackgroundSubagents = false;
     live.toolTracker = null;
@@ -2520,6 +2559,33 @@ export class AcpSessionHost {
     this.scheduleIdleDispose(live);
     const waiters = live.idleWaiters.splice(0);
     for (const w of waiters) w();
+  }
+
+  private summarizeSliceForTurnEnd(
+    messages: readonly Message[],
+    startIdx: number,
+  ): { hadToolCalls: boolean; lastAssistantText?: string } {
+    let hadToolCalls = false;
+    let lastAssistantText: string | undefined;
+    for (let i = Math.max(0, startIdx); i < messages.length; i++) {
+      const m = messages[i]!;
+      if (m.role === 'tool') hadToolCalls = true;
+      for (const b of m.blocks) {
+        if (b.type === 'tool_call' || b.type === 'tool_result') {
+          hadToolCalls = true;
+        }
+      }
+      if (m.role === 'assistant') {
+        const txt = m.blocks
+          .filter((b): b is Extract<Block, { type: 'text' }> => b.type === 'text')
+          .map((b) => b.text.trim())
+          .filter(Boolean)
+          .join('\n')
+          .trim();
+        if (txt) lastAssistantText = txt;
+      }
+    }
+    return { hadToolCalls, lastAssistantText };
   }
 
   private dropOrphanLive(live: AcpLive): void {

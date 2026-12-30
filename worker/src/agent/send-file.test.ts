@@ -23,7 +23,18 @@ test('send_file stores the bytes in the BlobStore and returns details.nopearFile
   writeFileSync(join(cwd, 'out', 'report.html'), '<h1>hi</h1>');
   const r = await exec({ path: 'out/report.html', title: '周报', note: '本周进展' });
   const f = r.details.nopearFile!;
-  assert.deepEqual({ ...f, blob: undefined }, { name: 'report.html', mediaType: 'text/html', size: 11, blob: undefined, title: '周报', note: '本周进展' });
+  assert.deepEqual(
+    { ...f, blob: undefined },
+    {
+      name: 'report.html',
+      mediaType: 'text/html',
+      size: 11,
+      blob: undefined,
+      path: join(cwd, 'out', 'report.html'),
+      title: '周报',
+      note: '本周进展',
+    },
+  );
   assert.match(String(f.blob), /^[0-9a-f]{64}$/);
   const got = await blobs.get(String(f.blob));
   assert.equal(Buffer.from(got!.bytes).toString(), '<h1>hi</h1>');
@@ -32,7 +43,7 @@ test('send_file stores the bytes in the BlobStore and returns details.nopearFile
   // absolute path, no title/note → keys absent
   writeFileSync(join(cwd, 'clip.mp4'), 'vid');
   const r2 = await exec({ path: join(cwd, 'clip.mp4') });
-  assert.deepEqual(Object.keys(r2.details.nopearFile!).sort(), ['blob', 'mediaType', 'name', 'size']);
+  assert.deepEqual(Object.keys(r2.details.nopearFile!).sort(), ['blob', 'mediaType', 'name', 'path', 'size']);
   assert.equal(r2.details.nopearFile!.mediaType, 'video/mp4');
 });
 

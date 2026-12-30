@@ -82,6 +82,13 @@ export {
   type WrapUpAction, type WrapUpBoxModel,
 } from './linkedSessions';
 export {
+  PROJECT_ACTIVITY_REMINDER_OPEN, PROJECT_ACTIVITY_REMINDER_CLOSE,
+  stripProjectActivityReminder, summarizeTouchedPaths, summarizeMemoryDelta,
+  extractTurnConclusionFallback, formatGitCommitActivitySummary, pathsOverlap,
+  buildProjectActivityDigest,
+  type ProjectActivityDigestInput, type ProjectActivityDigestResult,
+} from './projectActivity';
+export {
   DESIGN_CANVAS_SYSTEM_GUIDE,
   extractDesignToolAction, isDesignOpenTrigger, buildDesignIframeSrcDoc,
   formatDesignAnnotationsPrompt, formatDesignAdoptPrompt,

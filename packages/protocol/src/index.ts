@@ -664,6 +664,52 @@ export interface RoutinePatch {
   catchUpOffline?: boolean;
 }
 
+// ---------- Cross-Session Project Activity & Delta Change Feed ----------
+export const PROJECT_ACTIVITY_KINDS = [
+  'git_commit',
+  'worktree_edit',
+  'memory_updated',
+  'session_recap',
+  'app_deployed',
+] as const;
+export type ProjectActivityKind = (typeof PROJECT_ACTIVITY_KINDS)[number];
+
+export interface ProjectActivityCommit {
+  sha: string;
+  subject: string;
+}
+
+export interface ProjectActivityEvent {
+  /** Monotonically increasing integer cursor within an account. */
+  seq: number;
+  /** Target project ID, or `null` for account-wide global events (e.g. global memory update). */
+  projectId: string | null;
+  kind: ProjectActivityKind;
+  workerId: string | null;
+  sessionId: string | null;
+  sessionTitle?: string;
+  linkName?: string;
+  cwd?: string;
+  gitBranch?: string;
+  commits?: ProjectActivityCommit[];
+  touchedPaths?: string[];
+  summary: string;
+  createdAt: string;
+}
+
+export interface ProjectActivityReport {
+  projectId: string;
+  kind: 'git_commit' | 'worktree_edit' | 'session_recap';
+  sessionId: string;
+  sessionTitle?: string;
+  linkName?: string;
+  cwd?: string;
+  gitBranch?: string;
+  commits?: ProjectActivityCommit[];
+  touchedPaths?: string[];
+  summary: string;
+}
+
 export interface AccountSettings {
   e2e: boolean;
   autoCompact: AutoCompactSettings;
@@ -705,7 +751,8 @@ export type ToolName =
   | 'memory_get' | 'memory_update' | 'machine_list'
   | 'session_list' | 'session_history' | 'session_start' | 'session_send' | 'session_message' | 'session_recap' | 'session_stop' | 'session_wait' | 'session_tag'
   | 'app_list' | 'app_deploy' | 'app_update' | 'app_logs' | 'app_delete'
-  | 'routine_list' | 'routine_create' | 'routine_update' | 'routine_run' | 'routine_delete';
+  | 'routine_list' | 'routine_create' | 'routine_update' | 'routine_run' | 'routine_delete'
+  | 'project_feed';
 /** Tools that need SaaS to read/write worker session data; unavailable while E2E is on. */
 export const SESSION_CLASS_TOOLS: readonly ToolName[] = [
   'session_history', 'session_start', 'session_send', 'session_message', 'session_recap', 'session_stop', 'session_wait', 'session_tag',
@@ -987,6 +1034,16 @@ export const TOOL_CATALOG: readonly ToolDef[] = [
     parameters: obj({
       routineId: str('例行任务 ID'),
     }, ['routineId']),
+  },
+  {
+    name: 'project_feed',
+    description: '查询项目（及全局记忆）的跨会话实时变更流与活跃会话动态：包含同项目其他会话最近的 Git 提交、涉及模块目录、未提交代码改动、阶段结论 recap、项目/全局记忆增量更新及小程序发版记录；支持传 afterSeq 按游标增量拉取',
+    parameters: obj({
+      projectId: nullableStr('项目 ID；从会话内调用缺省自动取当前会话所属项目，传 null 仅查询全局记忆变更'),
+      afterSeq: { type: 'integer', minimum: 0, description: '仅返回 seq > afterSeq 的增量变更事件' },
+      includeGlobal: bool('查询指定项目时是否一并包含全局记忆变更（默认 true）'),
+      limit: { type: 'integer', minimum: 1, maximum: 100, description: '返回的最大条数（默认 25，按时间从旧到新排序；截断时保留最新 N 条）' },
+    }),
   },
 ];
 
@@ -1342,6 +1399,7 @@ export type WorkerToSaas =
   | { t: 'watch.data'; id: string; payload: string; plain?: true }
   | { t: 'watch.end'; id: string; code?: string }
   | { t: 'index'; full: boolean; sessions: SessionIndexEntry[]; removed: string[] }
+  | { t: 'project.activity'; report: ProjectActivityReport }
   | { t: 'card.state'; cardId: string; state: 'running' | 'review'; sessionId?: string; error?: string }
   | { t: 'tool'; id: string; name: ToolName; args: Record<string, unknown>; sessionId?: string }
   | { t: 'proxy.res'; id: string; status: number; statusMessage?: string; headers: [string, string][] }
@@ -1372,6 +1430,7 @@ export type SaasToWorker =
   | { t: 'tool.res'; id: string; result?: unknown; error?: { code: ToolErrorCode; message: string } }
   | { t: 'cards'; cards: Card[] }
   | { t: 'projects.changed' }
+  | { t: 'memories.changed'; scope: MemoryScope; projectId: string | null }
   /** Update yourself (see MachineUpdate). */
   | { t: 'update' }
   | { t: 'proxy.req'; id: string; port: number; method: string; path: string; headers: [string, string][] }

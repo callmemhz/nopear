@@ -9,6 +9,7 @@
     "./asr": "./src/asr.ts",
     "./dot": "./src/dot.ts",
     "./linkedSessions": "./src/linkedSessions.ts",
+    "./projectActivity": "./src/projectActivity.ts",
     "./designCanvas": "./src/designCanvas.ts",
     "./routines": "./src/routines.ts"
   },

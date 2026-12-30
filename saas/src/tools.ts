@@ -204,12 +204,19 @@ const HANDLERS: Record<ToolName, Handler> = {
   async memory_update(c, caller, a) {
     const scope = a.scope as MemoryScope;
     const projectId = opt<string | null>(a.projectId) ?? null;
+    const mode = a.mode === 'append' ? 'append' : 'replace';
     let content = a.content as string;
-    if (a.mode === 'append') {
+    if (mode === 'append') {
       const prev = (await c.getMemory(caller.userId, scope, projectId)).content;
       if (prev) content = `${prev}\n${content}`;
     }
-    return { memory: await c.putMemory(caller.userId, scope, projectId, content) };
+    return {
+      memory: await c.putMemory(caller.userId, scope, projectId, content, {
+        workerId: caller.workerId,
+        sessionId: caller.sessionId,
+        mode,
+      }),
+    };
   },
   async machine_list(c, caller) {
     return { machines: await c.listMachines(caller.userId) };
@@ -489,10 +496,27 @@ const HANDLERS: Record<ToolName, Handler> = {
     const recap = String(a.recap ?? '').trim().slice(0, 500);
     if (!recap) throw new CollabError('bad_request', 'recap must be non-empty');
     await sessionGate(c, caller, caller.workerId);
-    await workerRpc<{ session: Session }>(c, caller.workerId, 'sessions.update', {
+    const updated = await workerRpc<{ session: Session }>(c, caller.workerId, 'sessions.update', {
       sessionId: caller.sessionId,
       recap,
     });
+    const sess = updated?.session;
+    const projectId = sess?.projectId ?? (
+      await c.querySessions(caller.userId, { workerId: caller.workerId, limit: 200 })
+    ).find((s) => s.sessionId === caller.sessionId)?.projectId ?? null;
+    if (projectId) {
+      await c.recordProjectActivity(caller.userId, {
+        projectId,
+        kind: 'session_recap',
+        workerId: caller.workerId,
+        sessionId: caller.sessionId,
+        ...(sess?.title ? { sessionTitle: sess.title } : {}),
+        ...(sess?.linkName ? { linkName: sess.linkName } : {}),
+        ...(sess?.cwd ? { cwd: sess.cwd } : {}),
+        ...(sess?.gitBranch ? { gitBranch: sess.gitBranch } : {}),
+        summary: recap,
+      });
+    }
     return { ok: true, sessionId: caller.sessionId, recap };
   },
   async session_stop(c, _caller, a) {
@@ -581,6 +605,22 @@ const HANDLERS: Record<ToolName, Handler> = {
       secrets: opt<Record<string, string | null>>(a.secrets),
       note: opt<string>(a.note),
     });
+    if (caller.workerId && caller.sessionId) {
+      const callerSess = (await c.querySessions(caller.userId, { workerId: caller.workerId, limit: 200 }))
+        .find((s) => s.sessionId === caller.sessionId);
+      if (callerSess?.projectId) {
+        const noteText = typeof a.note === 'string' && a.note.trim() ? ` — ${a.note.trim()}` : '';
+        await c.recordProjectActivity(caller.userId, {
+          projectId: callerSess.projectId,
+          kind: 'app_deployed',
+          workerId: caller.workerId,
+          sessionId: caller.sessionId,
+          sessionTitle: callerSess.title,
+          ...(callerSess.linkName ? { linkName: callerSess.linkName } : {}),
+          summary: `部署应用 ${app.slug} (${app.url})${noteText}`,
+        });
+      }
+    }
     return { app };
   },
   async app_update(c, caller, a) {
@@ -682,6 +722,42 @@ const HANDLERS: Record<ToolName, Handler> = {
   async routine_delete(c, caller, a) {
     await c.deleteRoutine(caller.userId, a.routineId as string);
     return { ok: true };
+  },
+  async project_feed(c, caller, a) {
+    let projectId: string | null | undefined =
+      a.projectId !== undefined ? (a.projectId as string | null) : undefined;
+    if (projectId === undefined && caller.workerId && caller.sessionId) {
+      const callerSess = (await c.querySessions(caller.userId, { workerId: caller.workerId, limit: 200 }))
+        .find((s) => s.sessionId === caller.sessionId);
+      if (callerSess) {
+        projectId = callerSess.projectId ?? null;
+      }
+    }
+    const feed = await c.queryProjectActivity(caller.userId, {
+      projectId,
+      includeGlobal: opt<boolean>(a.includeGlobal),
+      afterSeq: opt<number>(a.afterSeq),
+      limit: opt<number>(a.limit),
+    });
+    const machines = await c.listMachines(caller.userId);
+    const machineLabels: Record<string, string> = {};
+    for (const m of machines) {
+      if (m.label) machineLabels[m.workerId] = m.label;
+    }
+    const activeSessions =
+      typeof projectId === 'string' && projectId
+        ? (await c.querySessions(caller.userId, { projectId, limit: 30 })).filter(
+            (s) => s.status === 'running' || Date.now() - Date.parse(s.lastActivityAt) <= 6 * 3600_000,
+          )
+        : [];
+    return {
+      projectId: projectId ?? null,
+      latestSeq: feed.latestSeq,
+      hasMore: feed.hasMore,
+      events: feed.events,
+      activeSessions,
+      machineLabels,
+    };
   },
 };
 

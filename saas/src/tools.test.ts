@@ -477,3 +477,84 @@ test('TOOL_HTTP_STATUS mapping', () => {
     machine_offline: 503, timeout: 504, internal: 500, saas_unreachable: 502,
   });
 });
+
+test('project_feed records memory_update deltas, session_recap, and worker git_commit frames with afterSeq cursors', async () => {
+  const { ok, asUser, hub, collab } = await setup();
+  hub.online.add('w_a');
+  hub.online.add('w_b');
+  const p = (await ok(asUser, 'project_create', { name: 'makeplay', path: '/a/makeplay', workerId: 'w_a' })).project;
+
+  await collab.onIndex('w_a', {
+    t: 'index',
+    full: true,
+    sessions: [
+      sessionIndexEntry(session('s_proto', { workerId: 'w_a', title: '协议升级', cwd: '/a/makeplay', projectId: p.id })),
+    ],
+    removed: [],
+  });
+  await collab.onIndex('w_b', {
+    t: 'index',
+    full: true,
+    sessions: [
+      sessionIndexEntry(session('s_web', { workerId: 'w_b', title: 'Web 首页', cwd: '/b/makeplay', projectId: p.id, status: 'running' })),
+    ],
+    removed: [],
+  });
+
+  const asProto: ToolCaller = { userId: asUser.userId, workerId: 'w_a', sessionId: 's_proto' };
+  const asWeb: ToolCaller = { userId: asUser.userId, workerId: 'w_b', sessionId: 's_web' };
+
+  // 1. memory_update records deterministic delta and pushes `memories.changed` to online workers
+  await ok(asProto, 'memory_update', {
+    scope: 'project',
+    projectId: p.id,
+    content: '- 内部网关鉴权统一改为 X-Makeplay-Auth',
+    mode: 'append',
+  });
+  assert.ok(
+    hub.frames.some((s) => s.workerId === 'w_b' && s.f.t === 'memories.changed' && s.f.projectId === p.id),
+    'expected memories.changed frame pushed to sibling worker',
+  );
+
+  // 2. Worker pushes deterministic git_commit report over tunnel
+  await collab.onProjectActivity('w_a', {
+    t: 'project.activity',
+    report: {
+      projectId: p.id,
+      kind: 'git_commit',
+      sessionId: 's_proto',
+      sessionTitle: '协议升级',
+      cwd: '/a/makeplay',
+      gitBranch: 'feat/auth-v2',
+      commits: [{ sha: '7a8b9c0', subject: 'feat: switch gateway auth header' }],
+      touchedPaths: ['packages/protocol', 'server'],
+      summary: '提交 7a8b9c0 (feat/auth-v2) [packages/protocol, server]: feat: switch gateway auth header',
+    },
+  });
+
+  // 3. Calling project_feed from `asWeb` without explicit projectId auto-resolves `p.id`
+  const feed1 = await ok(asWeb, 'project_feed', {});
+  assert.equal(feed1.projectId, p.id);
+  assert.equal(feed1.events.length, 2);
+  assert.equal(feed1.events[0].kind, 'memory_updated');
+  assert.match(feed1.events[0].summary, /X-Makeplay-Auth/);
+  assert.equal(feed1.events[1].kind, 'git_commit');
+  assert.equal(feed1.events[1].gitBranch, 'feat/auth-v2');
+  assert.ok(feed1.latestSeq >= 2);
+
+  // 4. Querying with afterSeq = feed1.latestSeq returns 0 events until new activity occurs
+  const feedEmpty = await ok(asWeb, 'project_feed', { afterSeq: feed1.latestSeq });
+  assert.equal(feedEmpty.events.length, 0);
+  assert.equal(feedEmpty.latestSeq, feed1.latestSeq);
+
+  // 5. Global memory update is also surfaced when includeGlobal is true (default)
+  await ok(asProto, 'memory_update', {
+    scope: 'global',
+    content: '- 提交信息统一用中文或 Conventional Commits',
+    mode: 'append',
+  });
+  const feedDelta = await ok(asWeb, 'project_feed', { afterSeq: feed1.latestSeq });
+  assert.equal(feedDelta.events.length, 1);
+  assert.equal(feedDelta.events[0].kind, 'memory_updated');
+  assert.equal(feedDelta.events[0].projectId, null);
+});

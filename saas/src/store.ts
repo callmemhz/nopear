@@ -2,8 +2,23 @@
 import type {
   AccessRequest, AccessRequestStatus, AccountApiProviderSecret, AccountApiProviderView, AccountSettings,
   AgentRuntime, AllowlistRole, ApprovalMode, AppVisibility, Card, CardState, HostedAppRelease, MemoryDoc, MemoryScope,
-  Project, RoutineRun, RoutineRunStatus, RoutineSessionMode, RoutineTriggerKind, SessionIndexEntry, ThinkingLevel,
+  Project, ProjectActivityCommit, ProjectActivityEvent, ProjectActivityKind,
+  RoutineRun, RoutineRunStatus, RoutineSessionMode, RoutineTriggerKind, SessionIndexEntry, ThinkingLevel,
 } from '@nopear/protocol';
+
+export interface ProjectActivityInsert {
+  projectId: string | null;
+  kind: ProjectActivityKind;
+  workerId: string | null;
+  sessionId: string | null;
+  sessionTitle?: string;
+  linkName?: string;
+  cwd?: string;
+  gitBranch?: string;
+  commits?: ProjectActivityCommit[];
+  touchedPaths?: string[];
+  summary: string;
+}
 
 export interface UserRow {
   id: string; email: string; googleSub: string | null; createdAt: string;
@@ -258,6 +273,14 @@ export interface SaasStore {
     listRuns(userId: string, routineId: string, limit?: number): Promise<RoutineRunRow[]>;
     listOfflineRunsForWorker(workerId: string): Promise<RoutineRunRow[]>;
     listRunningRunsForWorker(workerId: string): Promise<RoutineRunRow[]>;
+  };
+  projectActivity: {
+    append(userId: string, input: ProjectActivityInsert): Promise<ProjectActivityEvent>;
+    query(
+      userId: string,
+      opts: { projectId?: string | null; includeGlobal?: boolean; afterSeq?: number; limit?: number },
+    ): Promise<{ latestSeq: number; events: ProjectActivityEvent[]; hasMore: boolean }>;
+    deleteProject(userId: string, projectId: string): Promise<void>;
   };
   close(): Promise<void>;
 }

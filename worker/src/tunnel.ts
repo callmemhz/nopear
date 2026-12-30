@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import WebSocket from 'ws';
 import {
   CLAIM_TOKEN_TTL_MS, HEADER_WORKER, RPC_TIMEOUT_MS, TUNNEL_DEAD_MS, TUNNEL_MAX_FRAME_BYTES, TUNNEL_PING_MS,
-  type Card, type SaasErrorBody, type SaasToWorker, type WorkerUpdateState, type SessionIndexEntry, type ToolName, type ToolOutcome, type WorkerRegisterRequest,
+  type Card, type MemoryScope, type ProjectActivityReport, type SaasErrorBody, type SaasToWorker, type WorkerUpdateState, type SessionIndexEntry, type ToolName, type ToolOutcome, type WorkerRegisterRequest,
   type WorkerRegisterResponse, type WorkerToSaas,
 } from '@nopear/protocol';
 import { randomId, sha256Hex } from '@nopear/core/crypto';
@@ -104,6 +104,7 @@ export class TunnelClient implements CollabLink {
   private claimTimer: NodeJS.Timeout | null = null;
   private lastFrameAt = 0;
   private claimed = false;
+  private remoteE2e = false;
   private watches = new Map<string, { cancel(): void }>();
   private registerWake: (() => void) | null = null;
   /** Handshake 401 while a platform key is pinned: re-register once before the next reconnect. */
@@ -112,6 +113,7 @@ export class TunnelClient implements CollabLink {
   private pendingTools = new Map<string, { resolve(o: ToolOutcome): void; timer: NodeJS.Timeout }>();
   private cardsListeners = new Set<(cards: Card[]) => void>();
   private projectsListeners = new Set<() => void>();
+  private memoriesListeners = new Set<(f: { scope: MemoryScope; projectId: string | null }) => void>();
   private connectedListeners = new Set<() => void>();
   private claimListeners = new Set<(s: { claimed: boolean; userId?: string }) => void>();
   /** Claim state of the last authz (null before the first one); onClaimChanged fires when it changes. */
@@ -125,6 +127,10 @@ export class TunnelClient implements CollabLink {
   get workerId(): string { return this.opts.identity.workerId; }
 
   connected(): boolean { return this.ws?.readyState === WebSocket.OPEN; }
+
+  e2eEnabled(): boolean {
+    return this.opts.config.e2e === 'required' || this.remoteE2e;
+  }
 
   callTool(name: ToolName, args: Record<string, unknown>, sessionId?: string): Promise<ToolOutcome> {
     if (!this.connected()) return Promise.resolve(unreachable('SaaS tunnel is not connected'));
@@ -145,12 +151,20 @@ export class TunnelClient implements CollabLink {
     this.send({ t: 'index', full: f.full, sessions: f.sessions, removed: f.removed });
   }
 
+  sendProjectActivity(report: ProjectActivityReport): void {
+    if (this.e2eEnabled()) return;
+    this.send({ t: 'project.activity', report });
+  }
+
   sendCardState(f: { cardId: string; state: 'running' | 'review'; sessionId?: string; error?: string }): void {
     this.send({ t: 'card.state', ...f });
   }
 
   onCards(fn: (cards: Card[]) => void): () => void { return listen(this.cardsListeners, fn); }
   onProjectsChanged(fn: () => void): () => void { return listen(this.projectsListeners, fn); }
+  onMemoriesChanged(fn: (f: { scope: MemoryScope; projectId: string | null }) => void): () => void {
+    return listen(this.memoriesListeners, fn);
+  }
   onConnected(fn: () => void): () => void { return listen(this.connectedListeners, fn); }
   onClaimChanged(fn: (s: { claimed: boolean; userId?: string }) => void): () => void { return listen(this.claimListeners, fn); }
 
@@ -372,6 +386,7 @@ export class TunnelClient implements CollabLink {
         gw.setAuthz(f);
         try { this.opts.onAuthz?.(f); } catch (err) { this.opts.log?.(`[tunnel] onAuthz failed: ${(err as Error)?.message ?? err}`); }
         this.claimed = f.claimed;
+        this.remoteE2e = Boolean(f.e2e);
         // claimed → stop rotating claim tokens; unclaimed → mint a fresh token and re-hello.
         if (f.claimed) { if (this.claimTimer) { clearTimeout(this.claimTimer); this.claimTimer = null; } }
         else this.sendHello(true);
@@ -409,6 +424,9 @@ export class TunnelClient implements CollabLink {
         return;
       case 'projects.changed':
         for (const fn of [...this.projectsListeners]) safe(() => fn());
+        return;
+      case 'memories.changed':
+        for (const fn of [...this.memoriesListeners]) safe(() => fn({ scope: f.scope, projectId: f.projectId }));
         return;
       case 'update':
         if (this.opts.onUpdate) safe(() => this.opts.onUpdate!());

@@ -25,6 +25,7 @@ interface Conn {
 export interface WorkerFrameHandlers {
   onHello(workerId: string): Promise<void>;
   onIndex(workerId: string, f: Extract<WorkerToSaas, { t: 'index' }>): Promise<void>;
+  onProjectActivity?(workerId: string, f: Extract<WorkerToSaas, { t: 'project.activity' }>): Promise<void>;
   onCardState(workerId: string, f: Extract<WorkerToSaas, { t: 'card.state' }>): Promise<void>;
   onTool(workerId: string, f: Extract<WorkerToSaas, { t: 'tool' }>): Promise<ToolOutcome>;
 }
@@ -197,11 +198,17 @@ export class WorkerHub {
       }
       case 'index':
         return this.serial(conn, async () => { await this.handlers?.onIndex(workerId, f); });
+      case 'project.activity':
+        return this.serial(conn, async () => { await this.handlers?.onProjectActivity?.(workerId, f); });
       case 'card.state':
         return this.serial(conn, async () => { await this.handlers?.onCardState(workerId, f); });
       case 'tool': {
         let out: ToolOutcome;
         try {
+          // Wait for any preceding `index` or `project.activity` frames on this connection to commit first (read-your-writes)
+          if (f.name === 'project_feed' || f.name === 'session_list') {
+            await conn.chain;
+          }
           out = this.handlers ? await this.handlers.onTool(workerId, f) : fail('internal', 'collaboration service unavailable');
         } catch (e) {
           out = fail('internal', e instanceof Error ? e.message : String(e));

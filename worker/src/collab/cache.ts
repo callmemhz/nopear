@@ -2,13 +2,17 @@
 // global / project memories (for the synchronous systemPromptAppend hook). Filled via SaaS tools over the tunnel;
 // memory entries go stale after ttlMs — a stale read returns the old value and refreshes in the background.
 import { DOT_WAR_ROOM_SYSTEM_PROMPT, isDotSession } from '@nopear/core/dot';
-import { formatLinkedSessionsReminder } from '@nopear/core/linkedSessions';
+import { formatLinkedSessionsReminder, resolveLinkedSessionFamily } from '@nopear/core/linkedSessions';
+import { buildProjectActivityDigest } from '@nopear/core/projectActivity';
 import {
   memoryKey,
   sessionIndexEntry,
+  sessionKey,
   type MemoryDoc,
   type MemoryScope,
   type Project,
+  type ProjectActivityEvent,
+  type ProjectActivityReport,
   type Session,
   type SessionIndexEntry,
   type ToolName,
@@ -18,8 +22,20 @@ import type { CollabLink } from './link';
 const TTL_MS = 30_000;
 const LINKED_SESSIONS_TTL_MS = 4_000;
 const LINKED_SESSIONS_TIMEOUT_MS = 1_500;
+const LOCAL_ACTIVITY_RING_MAX = 80;
 
 interface MemEntry { content: string; at: number }
+interface FeedCacheEntry {
+  latestSeq: number;
+  events: ProjectActivityEvent[];
+  machineLabels: Record<string, string>;
+  at: number;
+}
+interface SessionDigestCursor {
+  remoteSeq?: number;
+  localSeq?: number;
+  peerFingerprints: Map<string, string>;
+}
 
 export class CollabCache {
   private projects = new Map<string, Project>();
@@ -29,6 +45,11 @@ export class CollabCache {
   private inflight = new Map<string, Promise<void>>();
   private sessionIndexCache: { entries: SessionIndexEntry[]; at: number } | null = null;
   private sessionIndexInflight: Promise<SessionIndexEntry[] | null> | null = null;
+  private feedCache = new Map<string, FeedCacheEntry>();
+  private feedInflight = new Map<string, Promise<FeedCacheEntry | null>>();
+  private sessionCursors = new Map<string, SessionDigestCursor>();
+  private localFallbackSeq = 0;
+  private localFallbackEvents: ProjectActivityEvent[] = [];
   /** Bumped by reset(): replies to requests started before it (e.g. the previous owner's) are dropped. */
   private epoch = 0;
   /** Latest project_list request; an older reply arriving after a newer one is not applied. */
@@ -68,11 +89,83 @@ export class CollabCache {
     this.inflight = new Map();
     this.sessionIndexCache = null;
     this.sessionIndexInflight = null;
+    this.feedCache.clear();
+    this.feedInflight.clear();
+    this.sessionCursors.clear();
+    this.localFallbackSeq = 0;
+    this.localFallbackEvents = [];
   }
 
   /** Force next turn's `<linked-sessions-reminder>` check to re-query SaaS `session_list`. */
   invalidateSessionIndex(): void {
     this.sessionIndexCache = null;
+  }
+
+  /** Force next turn's `<project-activity-reminder>` check to re-query SaaS `project_feed`. */
+  invalidateActivityFeed(): void {
+    this.feedCache.clear();
+  }
+
+  /** Handle SaaS `memories.changed` push: refresh cached memory doc immediately & bust feed cache. */
+  handleMemoriesChanged(scope: MemoryScope, projectId: string | null): void {
+    this.invalidateActivityFeed();
+    void this.prefetchMemory(scope, projectId);
+  }
+
+  /** Record a local-only fallback event when SaaS is offline or E2E prevents plaintext cloud activity sync. */
+  recordLocalFallbackActivity(report: ProjectActivityReport): void {
+    const seq = ++this.localFallbackSeq;
+    this.localFallbackEvents.push({
+      seq,
+      projectId: report.projectId,
+      kind: report.kind,
+      workerId: this.o.workerId,
+      sessionId: report.sessionId,
+      ...(report.sessionTitle ? { sessionTitle: report.sessionTitle } : {}),
+      ...(report.linkName ? { linkName: report.linkName } : {}),
+      ...(report.cwd ? { cwd: report.cwd } : {}),
+      ...(report.gitBranch ? { gitBranch: report.gitBranch } : {}),
+      ...(report.commits ? { commits: report.commits } : {}),
+      ...(report.touchedPaths ? { touchedPaths: report.touchedPaths } : {}),
+      summary: report.summary,
+      createdAt: new Date(this.now()).toISOString(),
+    });
+    if (this.localFallbackEvents.length > LOCAL_ACTIVITY_RING_MAX) {
+      this.localFallbackEvents.splice(0, this.localFallbackEvents.length - LOCAL_ACTIVITY_RING_MAX);
+    }
+  }
+
+  /**
+   * Ensure Global Memory + Project Memory (when tagged) are warmed before a cold session builds its System Prompt,
+   * bounded by a fast timeout so offline tunnels never block session launch.
+   */
+  async prepareSessionContext(meta: { projectId?: string }): Promise<void> {
+    const link = this.o.link();
+    if (!link || !link.connected()) return;
+    const waits: Promise<void>[] = [];
+    const gEntry = this.memories.get(memoryKey('global', null));
+    if (!gEntry || this.now() - gEntry.at >= this.ttlMs) {
+      waits.push(this.prefetchMemory('global', null));
+    }
+    if (meta.projectId) {
+      const pEntry = this.memories.get(memoryKey('project', meta.projectId));
+      if (!pEntry || this.now() - pEntry.at >= this.ttlMs) {
+        waits.push(this.prefetchMemory('project', meta.projectId));
+      }
+    }
+    if (waits.length === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.all(waits),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, LINKED_SESSIONS_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   /**
@@ -83,6 +176,76 @@ export class CollabCache {
     meta: { id: string },
     localSessions: readonly Session[],
   ): Promise<string | undefined> {
+    const merged = await this.readMergedSessions(localSessions);
+    const reminder = formatLinkedSessionsReminder(
+      merged,
+      { workerId: this.o.workerId, sessionId: meta.id },
+      {},
+    );
+    return reminder || undefined;
+  }
+
+  /**
+   * Combined per-turn dynamic context prefix:
+   * 1. `<linked-sessions-reminder>` for multi-node parent/child session trees
+   * 2. `<project-activity-reminder>` for cursor-based cross-session Git/memory/recap deltas & same-cwd conflict alerts
+   */
+  async turnContextPrefix(
+    meta: { id: string; projectId?: string; cwd: string; gitBranch?: string },
+    localSessions: readonly Session[],
+  ): Promise<string | undefined> {
+    const projectId = meta.projectId ?? this.matchProject(meta.cwd) ?? null;
+    const link = this.o.link();
+    const useRemoteFeed = Boolean(link && link.connected() && !link.e2eEnabled?.());
+
+    const [mergedSessions, remoteFeed] = await Promise.all([
+      this.readMergedSessions(localSessions),
+      useRemoteFeed ? this.readProjectFeed(projectId) : Promise.resolve(null),
+    ]);
+
+    const selfRef = { workerId: this.o.workerId, sessionId: meta.id };
+    const machineLabels = remoteFeed?.machineLabels ?? {};
+    const linkedReminder = formatLinkedSessionsReminder(mergedSessions, selfRef, machineLabels);
+    const family = resolveLinkedSessionFamily(mergedSessions, selfRef);
+    const linkedFamilyKeys =
+      family.length >= 2 ? new Set(family.map((n) => sessionKey(n.workerId, n.sessionId))) : undefined;
+
+    const prevCursor = this.sessionCursors.get(meta.id);
+    const usingRemote = remoteFeed !== null;
+    const events = usingRemote ? remoteFeed.events : this.localFallbackEvents;
+    const latestSeq = usingRemote ? remoteFeed.latestSeq : this.localFallbackSeq;
+    const lastSeenSeq = usingRemote ? prevCursor?.remoteSeq : prevCursor?.localSeq;
+
+    const digest = buildProjectActivityDigest({
+      self: {
+        workerId: this.o.workerId,
+        sessionId: meta.id,
+        projectId,
+        cwd: meta.cwd,
+        gitBranch: meta.gitBranch ?? null,
+      },
+      projectName: projectId ? this.projectName(projectId) : undefined,
+      sessions: mergedSessions,
+      linkedFamilyKeys,
+      events,
+      latestSeq,
+      lastSeenSeq,
+      lastPeerFingerprints: prevCursor?.peerFingerprints,
+      machineLabels,
+      nowMs: this.now(),
+    });
+
+    this.sessionCursors.set(meta.id, {
+      remoteSeq: usingRemote ? digest.nextCursorSeq : prevCursor?.remoteSeq,
+      localSeq: usingRemote ? prevCursor?.localSeq : digest.nextCursorSeq,
+      peerFingerprints: digest.nextPeerFingerprints,
+    });
+
+    const combined = [linkedReminder, digest.reminder].filter(Boolean).join('\n\n');
+    return combined || undefined;
+  }
+
+  private async readMergedSessions(localSessions: readonly Session[]): Promise<SessionIndexEntry[]> {
     const remote = await this.readSessionIndex();
     const byKey = new Map<string, SessionIndexEntry>();
     for (const e of remote) {
@@ -92,13 +255,66 @@ export class CollabCache {
       const entry = sessionIndexEntry(s);
       byKey.set(`${entry.workerId}:${entry.sessionId}`, entry);
     }
-    const workerLabels: Record<string, string> = {};
-    const reminder = formatLinkedSessionsReminder(
-      [...byKey.values()],
-      { workerId: this.o.workerId, sessionId: meta.id },
-      workerLabels,
-    );
-    return reminder || undefined;
+    return [...byKey.values()];
+  }
+
+  private async readProjectFeed(projectId: string | null): Promise<FeedCacheEntry | null> {
+    const cacheKey = projectId ?? '__global__';
+    const cached = this.feedCache.get(cacheKey);
+    if (cached && this.now() - cached.at < LINKED_SESSIONS_TTL_MS) {
+      return cached;
+    }
+    const link = this.o.link();
+    if (!link || !link.connected()) {
+      return cached ?? null;
+    }
+    let p = this.feedInflight.get(cacheKey);
+    if (!p) {
+      const epoch = this.epoch;
+      const started = (async (): Promise<FeedCacheEntry | null> => {
+        const res = await this.call('project_feed', {
+          projectId,
+          includeGlobal: true,
+          limit: 30,
+        });
+        if (res === undefined || epoch !== this.epoch) return null;
+        const body = res as {
+          latestSeq?: unknown;
+          events?: unknown;
+          machineLabels?: unknown;
+        } | null;
+        if (!body || !Array.isArray(body.events)) return null;
+        const latestSeq = typeof body.latestSeq === 'number' && Number.isFinite(body.latestSeq) ? body.latestSeq : 0;
+        const events = body.events.filter(isProjectActivityEvent);
+        const machineLabels: Record<string, string> = {};
+        if (body.machineLabels && typeof body.machineLabels === 'object' && !Array.isArray(body.machineLabels)) {
+          for (const [k, v] of Object.entries(body.machineLabels as Record<string, unknown>)) {
+            if (typeof v === 'string' && v) machineLabels[k] = v;
+          }
+        }
+        const entry: FeedCacheEntry = { latestSeq, events, machineLabels, at: this.now() };
+        this.feedCache.set(cacheKey, entry);
+        return entry;
+      })().finally(() => {
+        if (this.feedInflight.get(cacheKey) === started) this.feedInflight.delete(cacheKey);
+      });
+      this.feedInflight.set(cacheKey, started);
+      p = started;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const fresh = await Promise.race([
+        p,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), LINKED_SESSIONS_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+      return fresh ?? cached ?? null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async readSessionIndex(): Promise<SessionIndexEntry[]> {
@@ -243,4 +459,16 @@ function isSessionIndexEntry(v: unknown): v is SessionIndexEntry {
   const s = v as SessionIndexEntry | null;
   return !!s && typeof s === 'object' && typeof s.workerId === 'string' && typeof s.sessionId === 'string'
     && typeof s.title === 'string' && typeof s.status === 'string';
+}
+
+function isProjectActivityEvent(v: unknown): v is ProjectActivityEvent {
+  const e = v as ProjectActivityEvent | null;
+  return (
+    !!e &&
+    typeof e === 'object' &&
+    typeof e.seq === 'number' &&
+    typeof e.kind === 'string' &&
+    typeof e.summary === 'string' &&
+    typeof e.createdAt === 'string'
+  );
 }

@@ -111,6 +111,39 @@ export function btwPrompt(question: string): string {
   );
 }
 
+export interface TurnEndOutcome {
+  aborted: boolean;
+  hadToolCalls: boolean;
+  lastAssistantText?: string;
+}
+
+export function summarizeTurnMessages(messages: readonly Message[], startIdx: number): {
+  hadToolCalls: boolean;
+  lastAssistantText?: string;
+} {
+  let hadToolCalls = false;
+  let lastAssistantText: string | undefined;
+  for (let i = Math.max(0, startIdx); i < messages.length; i++) {
+    const m = messages[i]!;
+    if (m.role === 'tool') hadToolCalls = true;
+    for (const b of m.blocks) {
+      if (b.type === 'tool_call' || b.type === 'tool_result') {
+        hadToolCalls = true;
+      }
+    }
+    if (m.role === 'assistant') {
+      const txt = m.blocks
+        .filter((b): b is Extract<Block, { type: 'text' }> => b.type === 'text')
+        .map((b) => b.text.trim())
+        .filter(Boolean)
+        .join('\n')
+        .trim();
+      if (txt) lastAssistantText = txt;
+    }
+  }
+  return { hadToolCalls, lastAssistantText };
+}
+
 export interface HostDeps {
   config: WorkerConfig;
   meta: MetaStore;
@@ -118,9 +151,14 @@ export interface HostDeps {
   models: ModelRuntime;
   workerId: string;
   extraTools?: (meta: SessionMeta) => ToolDefinition[];
+  /** Optional async warm-up before `systemPromptAppend` reads cached memories on cold session boot. */
+  prepareSessionContext?: (meta: SessionMeta) => Promise<void>;
   systemPromptAppend?: (meta: SessionMeta) => string | undefined;
-  /** Optional dynamic per-turn prefix (e.g. `<linked-sessions-reminder>`) prepended to outbound prompts without persisting in transcript. */
+  /** Optional dynamic per-turn prefix (e.g. `<linked-sessions-reminder>` + `<project-activity-reminder>`) prepended to outbound prompts without persisting in transcript. */
   turnContextPrefix?: (meta: SessionMeta) => Promise<string | undefined>;
+  /** Optional deterministic turn lifecycle hooks for cross-session Git/activity tracking. */
+  onTurnStart?: (meta: SessionMeta) => void;
+  onTurnEnd?: (meta: SessionMeta, outcome: TurnEndOutcome) => Promise<void> | void;
   /** Optional tool allowlist for a session; undefined = all built-in + custom tools. */
   toolsFor?: (meta: SessionMeta) => string[] | undefined;
   /** Async subagent run state dir (tests); default = subagentRunsDir(). */
@@ -274,8 +312,11 @@ export class SessionHost {
       notify: (id) => this.notify(id),
       autoProject: deps.autoProject,
       onTagged: deps.onTagged ? (pid) => this.tagged(pid) : undefined,
+      prepareSessionContext: deps.prepareSessionContext,
       systemPromptAppend: deps.systemPromptAppend,
       turnContextPrefix: deps.turnContextPrefix,
+      onTurnStart: deps.onTurnStart,
+      onTurnEnd: deps.onTurnEnd,
       callTool: deps.callTool,
       sessionTools: (sessionId) => {
         const sMeta = sessionId ? deps.meta.get(sessionId) : undefined;
@@ -853,10 +894,27 @@ export class SessionHost {
         live.lastError = undefined;
         live.pendingNoticeTurn = false;
 
+        const msgStartIdx = live.messages.length;
+        try {
+          this.deps.onTurnStart?.(live.meta);
+        } catch {
+          // ignore hook error
+        }
+        await this.deps.prepareSessionContext?.(live.meta).catch(() => {});
+
         if (nextItem) {
           await this.persistUserItem(live, nextItem);
         }
         await this.executeModelTurnSequence(live, ac);
+
+        const turnSummary = summarizeTurnMessages(live.messages, msgStartIdx);
+        void Promise.resolve(
+          this.deps.onTurnEnd?.(live.meta, {
+            aborted: ac.signal.aborted,
+            hadToolCalls: turnSummary.hadToolCalls,
+            lastAssistantText: turnSummary.lastAssistantText,
+          }),
+        ).catch(() => {});
 
         live.turnAbort = null;
         if (ac.signal.aborted) {

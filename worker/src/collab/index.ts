@@ -2,12 +2,17 @@
 // project-memory prefetch) and, once the tunnel exists, attaches the project cache refresh + stale-tag clearing
 // (rebuilt on every (re)connect and claim change; a failed first project_list is retried with backoff), the session index push and the card executor to it. Hooks work
 // before attach: the link is resolved per call (no link → tools answer saas_unreachable, cache reads stay empty).
-import type { Card, RpcArgs, Session, SessionKind } from '@nopear/protocol';
+import type { Card, MemoryScope, ProjectActivityReport, RpcArgs, Session, SessionKind } from '@nopear/protocol';
+import {
+  extractTurnConclusionFallback,
+  formatGitCommitActivitySummary,
+} from '@nopear/core/projectActivity';
 import type { WorkerConfig } from '../config';
 import type { HostDeps } from '../agent/host';
 import { CollabCache } from './cache';
 import { prepareLocalAppDeployArgs } from './app-bundler';
 import { CardExecutor, type ExecutorHost } from './executor';
+import { captureGitSnapshot, collectGitTurnDelta, type GitTurnSnapshot } from './git-tracker';
 import { startIndexSync } from './index-sync';
 import type { CollabLink } from './link';
 import { createCollabTools } from './tools';
@@ -30,10 +35,22 @@ const defaultScheduleRetry: ScheduleRetry = (fn, ms) => {
 };
 
 export type CollabHooks = Required<
-  Pick<HostDeps, 'extraTools' | 'systemPromptAppend' | 'turnContextPrefix' | 'autoProject' | 'onTagged' | 'callTool'>
+  Pick<
+    HostDeps,
+    | 'extraTools'
+    | 'prepareSessionContext'
+    | 'systemPromptAppend'
+    | 'turnContextPrefix'
+    | 'onTurnStart'
+    | 'onTurnEnd'
+    | 'autoProject'
+    | 'onTagged'
+    | 'callTool'
+  >
 >;
 
 const SESSION_INDEX_MUTATING_TOOLS = new Set(['session_start', 'session_recap', 'session_message', 'session_tag']);
+const ACTIVITY_FEED_MUTATING_TOOLS = new Set(['session_recap', 'memory_update', 'app_deploy', 'app_update']);
 
 export function createCollab(o: { config: WorkerConfig; workerId: string; scheduleRetry?: ScheduleRetry }): {
   hooks: CollabHooks;
@@ -43,6 +60,8 @@ export function createCollab(o: { config: WorkerConfig; workerId: string; schedu
   let attachedHost: CollabHost | undefined;
   const scheduleRetry = o.scheduleRetry ?? defaultScheduleRetry;
   const cache = new CollabCache({ link: () => link, workerId: o.workerId });
+  const activeTurns = new Map<string, { startedAtMs: number; snapshot: Promise<GitTurnSnapshot> }>();
+  const recapCalledInTurn = new Set<string>();
 
   const resolveSessionCwd = (sessionId?: string): string => {
     if (sessionId && attachedHost) {
@@ -52,9 +71,35 @@ export function createCollab(o: { config: WorkerConfig; workerId: string; schedu
     return o.config.defaultCwd;
   };
 
-  const maybeInvalidateSessions = (name: string, ok: boolean): void => {
-    if (ok && SESSION_INDEX_MUTATING_TOOLS.has(name)) {
+  const handleToolSideEffects = (
+    name: string,
+    args: Record<string, unknown>,
+    ok: boolean,
+    sessionId?: string,
+  ): void => {
+    if (!ok) return;
+    if (SESSION_INDEX_MUTATING_TOOLS.has(name)) {
       cache.invalidateSessionIndex();
+    }
+    if (ACTIVITY_FEED_MUTATING_TOOLS.has(name)) {
+      cache.invalidateActivityFeed();
+    }
+    if (name === 'session_recap' && sessionId) {
+      recapCalledInTurn.add(sessionId);
+    }
+    if (name === 'memory_update') {
+      const scope: MemoryScope = args.scope === 'project' ? 'project' : 'global';
+      const pid = scope === 'project' && typeof args.projectId === 'string' ? args.projectId : null;
+      void cache.prefetchMemory(scope, pid);
+    }
+  };
+
+  const publishActivityReport = (report: ProjectActivityReport): void => {
+    cache.invalidateActivityFeed();
+    if (link && link.connected() && !link.e2eEnabled?.() && link.sendProjectActivity) {
+      link.sendProjectActivity(report);
+    } else {
+      cache.recordLocalFallbackActivity(report);
     }
   };
 
@@ -64,12 +109,94 @@ export function createCollab(o: { config: WorkerConfig; workerId: string; schedu
         () => link,
         meta.id,
         meta.cwd,
-        (name, out) => maybeInvalidateSessions(name, out.ok),
+        (name, out, usedArgs) => handleToolSideEffects(name, usedArgs ?? {}, out.ok, meta.id),
       ),
+    prepareSessionContext: (meta) => cache.prepareSessionContext(meta),
     systemPromptAppend: (meta) => cache.systemPromptAppend(meta),
     turnContextPrefix: async (meta) => {
       const localSessions = attachedHost ? attachedHost.list({ kinds: ['chat'] }) : [];
-      return cache.linkedSessionsReminder(meta, localSessions);
+      return cache.turnContextPrefix(meta, localSessions);
+    },
+    onTurnStart: (meta) => {
+      recapCalledInTurn.delete(meta.id);
+      activeTurns.set(meta.id, {
+        startedAtMs: Date.now(),
+        snapshot: captureGitSnapshot(meta.cwd),
+      });
+    },
+    onTurnEnd: async (meta, outcome) => {
+      const turnState = activeTurns.get(meta.id);
+      activeTurns.delete(meta.id);
+      const hadExplicitRecap = recapCalledInTurn.has(meta.id);
+      recapCalledInTurn.delete(meta.id);
+      if (!turnState) return;
+
+      try {
+        const before = await turnState.snapshot;
+        const delta = await collectGitTurnDelta(before, meta.cwd, turnState.startedAtMs);
+
+        // Keep session's live gitBranch synced across UI, session_index, and linked/project radars
+        const latestSession = attachedHost?.list({ kinds: ['chat'] }).find((s) => s.id === meta.id);
+        const curBranch = latestSession?.gitBranch ?? meta.gitBranch;
+        if (delta.gitBranch && delta.gitBranch !== curBranch && attachedHost) {
+          try {
+            await attachedHost.update({ sessionId: meta.id, gitBranch: delta.gitBranch });
+          } catch {
+            // Session may have been deleted mid-turn
+          }
+        }
+
+        const projectId = latestSession?.projectId ?? meta.projectId ?? cache.matchProject(meta.cwd);
+        if (!projectId) return;
+
+        const sessionTitle = latestSession?.title ?? meta.title;
+        const linkName = latestSession?.linkName ?? meta.linkName;
+        const gitBranch = delta.gitBranch || curBranch;
+
+        if (delta.commits.length > 0) {
+          publishActivityReport({
+            projectId,
+            kind: 'git_commit',
+            sessionId: meta.id,
+            ...(sessionTitle ? { sessionTitle } : {}),
+            ...(linkName ? { linkName } : {}),
+            cwd: meta.cwd,
+            ...(gitBranch ? { gitBranch } : {}),
+            commits: delta.commits,
+            ...(delta.commitTouchedPaths.length > 0 ? { touchedPaths: delta.commitTouchedPaths } : {}),
+            summary: formatGitCommitActivitySummary({
+              commits: delta.commits,
+              gitBranch,
+              touchedPaths: delta.commitTouchedPaths,
+            }),
+          });
+          return;
+        }
+
+        if (
+          !outcome.aborted &&
+          outcome.hadToolCalls &&
+          delta.dirtyTouchedPaths.length > 0 &&
+          !hadExplicitRecap
+        ) {
+          const conclusion =
+            extractTurnConclusionFallback(outcome.lastAssistantText ?? '') ||
+            `更新了 ${delta.dirtyTouchedPaths.join(', ')}`;
+          publishActivityReport({
+            projectId,
+            kind: 'worktree_edit',
+            sessionId: meta.id,
+            ...(sessionTitle ? { sessionTitle } : {}),
+            ...(linkName ? { linkName } : {}),
+            cwd: meta.cwd,
+            ...(gitBranch ? { gitBranch } : {}),
+            touchedPaths: delta.dirtyTouchedPaths,
+            summary: conclusion,
+          });
+        }
+      } catch {
+        // Best-effort background tracking: never disrupt host turn lifecycle
+      }
     },
     autoProject: (cwd) => cache.matchProject(cwd),
     onTagged: (projectId) => cache.prefetchMemory('project', projectId),
@@ -89,7 +216,7 @@ export function createCollab(o: { config: WorkerConfig; workerId: string; schedu
         }
       }
       const out = await link.callTool(name, wireArgs, sessionId);
-      maybeInvalidateSessions(name, out.ok);
+      handleToolSideEffects(name, wireArgs, out.ok, sessionId);
       return out;
     },
   };
@@ -166,6 +293,9 @@ export function createCollab(o: { config: WorkerConfig; workerId: string; schedu
     const offs = [
       l.onConnected(onConnected),
       l.onProjectsChanged(() => { void refresh(); }),
+      ...(l.onMemoriesChanged
+        ? [l.onMemoriesChanged(({ scope, projectId }) => { cache.handleMemoriesChanged(scope, projectId); })]
+        : []),
       // Claimed by / unbound from an account mid-connection: the cache belongs to the previous state. Claimed →
       // rebuild as on connect (SaaS dropped the index while unclaimed); unclaimed → just forget, and drop the old
       // owner's cards as a cards:[] frame would (SaaS's own cards:[] is lost if the unbind happened while we were

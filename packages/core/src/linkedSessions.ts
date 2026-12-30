@@ -8,6 +8,7 @@ import {
   type SessionIndexEntry,
   type SessionStatus,
 } from '@nopear/protocol';
+import { stripProjectActivityReminder } from './projectActivity';
 
 export const LINKED_SESSIONS_REMINDER_OPEN = '<linked-sessions-reminder>';
 export const LINKED_SESSIONS_REMINDER_CLOSE = '</linked-sessions-reminder>';
@@ -23,6 +24,7 @@ export const LINKED_SESSIONS_SYSTEM_GUIDE = [
   '3. **跨卡点对点捎话（`session_message`）**：当用户在当前会话做出了影响其他关联卡的决定（如改技术方案、暂停某功能、接口变更），直接调 `session_message`（`to` 填对方的短代号 `name` 或 `sessionId`）把背景与要求同步过去。',
   '4. **阶段小结回传（`session_recap`）**：如果你本身是被派生的子会话，在完成一个关键阶段或收尾时调用 `session_recap` 写 1-2 句大白话结论（如需用户一键点选下一步，可同时传 `ask` 与 `actions` 选项数组），父会话卡片与整棵关联树会实时显示你的最新进展。',
   '5. **云端定时例行任务（`routine_create` / `routine_list` / `routine_update` / `routine_run` / `routine_delete`）**：当用户希望把某项工作（如推荐系统每日实验评估、线上数据巡检、数仓归档触发跑分）设为每天/每周定时自动运行或由 Webhook 触发时，直接调用 `routine_create`（推荐 `sessionMode: "spawn_child"` 挂在主会话下每日自动派生子卡，跨天自动感知前序结论）。',
+  '6. **跨会话项目感知与架构变更同步（`project_feed` / `memory_update` / `session_recap`）**：系统会通过 `<project-activity-reminder>` 自动向你推送同项目其他会话的新提交、未提交改动、阶段结论及记忆更新。当你在本会话修改了共享协议/Schema/接口契约/环境变量/部署架构时，主动调用 `memory_update(scope: "project", ...)` 或 `session_recap` 沉淀结论，其他并行会话会在下一轮立即收到增量通知；遇到并行同目录提醒或可能冲突的改动时，先用 `git status`、`project_feed` 或 `session_history` 对齐。',
 ].join('\n');
 
 /** Sanitize or derive a short kebab-case handle (`linkName`) for a linked session card. */
@@ -52,10 +54,10 @@ export function sanitizeLinkName(raw: string | undefined | null, fallbackTitle?:
   return undefined;
 }
 
-/** Strip `<linked-sessions-reminder>...</linked-sessions-reminder>` blocks from display text. */
+/** Strip `<linked-sessions-reminder>` and `<project-activity-reminder>` blocks from display text. */
 export function stripLinkedSessionsReminder(text: string): string {
-  if (!text.includes(LINKED_SESSIONS_REMINDER_OPEN)) return text;
-  let out = text;
+  let out = stripProjectActivityReminder(text);
+  if (!out.includes(LINKED_SESSIONS_REMINDER_OPEN)) return out;
   for (;;) {
     const start = out.indexOf(LINKED_SESSIONS_REMINDER_OPEN);
     if (start < 0) break;
