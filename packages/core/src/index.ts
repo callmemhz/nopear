@@ -33,7 +33,8 @@ export {
   type ToolEntry, type ThinkingEntry, type GroupEntry, type Segment, type Turn, type ToolCategory, type EntryState, type ToolSummary,
 } from './toolGroups';
 export {
-  TASK_STATE_LABEL, taskTone, splitTasks, activeTaskCount, taskTitle, activityLine, taskSeconds, transcriptTimeline, type TaskTone,
+  TASK_STATE_LABEL, taskTone, splitTasks, activeTaskCount, taskTitle, activityLine, taskSeconds, transcriptTimeline,
+  summarizeInlineTasks, type TaskTone, type InlineTasksSummary,
   sessionActivity, SESSION_ACTIVITY_LABEL, type SessionActivity,
 } from './tasks';
 export { machineUpdateView, updateCommand, type MachineUpdateView, type UpdateTone } from './machineUpdate';

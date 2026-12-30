@@ -46,11 +46,25 @@ describe('background tasks', () => {
 
 describe('sessionActivity', () => {
   it('agent working > background tasks > error > idle', async () => {
-    const { sessionActivity } = await import('./index');
+    const { sessionActivity, summarizeInlineTasks } = await import('./index');
     expect(sessionActivity({ status: 'running', taskCount: 2 })).toBe('running');
     expect(sessionActivity({ status: 'idle', taskCount: 1 })).toBe('background');
     expect(sessionActivity({ status: 'error', taskCount: 1 })).toBe('background');
     expect(sessionActivity({ status: 'error', taskCount: 0 })).toBe('error');
     expect(sessionActivity({ status: 'idle' })).toBe('idle');
+
+    expect(summarizeInlineTasks([])).toBeNull();
+    expect(summarizeInlineTasks([task('done1', 'complete')])).toBeNull();
+    const one = summarizeInlineTasks([
+      { ...task('bg1', 'running'), goal: 'node rec.cjs shots.js', activity: { output: 'frame 240/600\n' } },
+      task('done1', 'complete'),
+    ]);
+    expect(one).toMatchObject({
+      activeCount: 1,
+      finishedCount: 1,
+      headline: '1 个后台任务运行中',
+      detail: 'node rec.cjs shots.js',
+      preview: 'frame 240/600',
+    });
   });
 });

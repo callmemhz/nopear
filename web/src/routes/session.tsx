@@ -384,9 +384,6 @@ export function SessionView({
       engine.closeSession(workerId, sessionId);
     };
   }, [workerId, sessionId]);
-  useEffect(() => {
-    if (!embedded && !isCompact && (session?.taskCount ?? 0) > 0 && panel === null) setPanel('tasks');
-  }, [session?.taskCount, isCompact, embedded, panel, setPanel]);
 
   const offline = !machine?.online || conn === 'offline';
   const running = session?.status === 'running';

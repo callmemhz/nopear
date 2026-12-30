@@ -54,3 +54,39 @@ export function sessionActivity(s: { status: 'idle' | 'running' | 'error'; taskC
   return s.status === 'error' ? 'error' : 'idle';
 }
 export const SESSION_ACTIVITY_LABEL: Record<SessionActivity, string> = { running: '运行中', background: '后台任务运行中', error: '出错', idle: '空闲' };
+
+export interface InlineTasksSummary {
+  activeCount: number;
+  finishedCount: number;
+  headline: string;
+  detail: string;
+  preview?: string;
+  primaryTask: BackgroundTask;
+}
+
+/**
+ * Compact one-line summary for the inline background-task bar right above the Composer
+ * (mirrors Claude Desktop's `1 background command running` bar with live command & stdout preview).
+ * Returns `null` when no background tasks are currently active.
+ */
+export function summarizeInlineTasks(tasks: readonly BackgroundTask[]): InlineTasksSummary | null {
+  if (!tasks || tasks.length === 0) return null;
+  const { active, finished } = splitTasks(tasks);
+  if (active.length === 0) return null;
+  const primary = active[0]!;
+  const headline = `${active.length} 个后台任务运行中`;
+  const detail =
+    active.length === 1
+      ? taskTitle(primary)
+      : active.map((t) => taskTitle(t)).join(' · ');
+  const rawPreview = primary.activity?.output || activityLine(primary.activity);
+  const preview = rawPreview ? rawPreview.replace(/\s+/g, ' ').trim() : undefined;
+  return {
+    activeCount: active.length,
+    finishedCount: finished.length,
+    headline,
+    detail,
+    ...(preview ? { preview } : {}),
+    primaryTask: primary,
+  };
+}

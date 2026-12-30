@@ -11,8 +11,8 @@ import { DESIGN_CANVAS_SYSTEM_GUIDE } from '@nopear/core/designCanvas';
 import { LINKED_SESSIONS_SYSTEM_GUIDE, sanitizeLinkName } from '@nopear/core/linkedSessions';
 import {
   AGENT_RUNTIMES, PAGE_DEFAULT, PAGE_MAX, SNAPSHOT_PAGE, TOOL_PROGRESS_MAX_CHARS, VISION_MEDIA_TYPES,
-  type AgentRuntime, type ApprovalMode, type Attachment, type Block, type Message, type MessageNotice,
-  type NoticeStatus, type Prompt, type QueueDelivery, type QueueItem, type RpcArgs, type RpcResult,
+  type AgentRuntime, type ApprovalMode, type Attachment, type Block, type Message,
+  type Prompt, type QueueDelivery, type QueueItem, type RpcArgs, type RpcResult,
   type Session, type SessionEvent,
 } from '@nopear/protocol';
 import type { WorkerConfig } from '../../config';
@@ -50,7 +50,7 @@ import {
   type AcpToolTracker,
 } from './mapping';
 import { LocalMcpBridge, type CallToolFn } from './mcp-bridge';
-import { AcpTaskTracker, readTaskOutputTail, type AcpCompletedBackgroundTask } from './tasks';
+import { AcpTaskTracker, readTaskOutputTail } from './tasks';
 import type { ToolDefinition } from '../tools/types';
 
 const nowIso = () => new Date().toISOString();
@@ -135,6 +135,12 @@ interface AcpLive {
   autonomousSawModelRequest: boolean;
   autonomousStartupTimer: ReturnType<typeof setTimeout> | null;
   autonomousQuietTimer: ReturnType<typeof setTimeout> | null;
+  /** Count of terminal background-task notifications whose autonomous Claude wakeup result has not settled yet. */
+  pendingAutonomousWakeups: number;
+  /** True when `session/cancel` was triggered internally to redirect a prompt-mode runtime (e.g. AGY) into a steered message without showing an error. */
+  steeredRedirect: boolean;
+  /** Re-entrancy guard for `tryDrainPendingSteers`. */
+  drainingSteers: boolean;
   lastActiveTaskCount: number;
   replayingLoad: boolean;
   aborted: boolean;
@@ -587,45 +593,22 @@ export class AcpSessionHost {
     };
 
     if (live.running || live.autonomousRunning) {
-      // Mid-turn steering (or immediate dispatch while `client.prompt()` is only held open waiting on background subagents)
-      const wantsSteer = delivery === 'steer' || (live.running && live.heldForBackgroundSubagents);
-      if (
-        wantsSteer &&
-        live.client?.isAlive &&
-        live.acpSessionId &&
-        live.launchSpec?.steerMode === 'extension' &&
-        live.supportsSteering
-      ) {
-        try {
-          const turnPrefix = (await this.deps.turnContextPrefix?.(live.meta).catch(() => undefined))?.trim() ?? '';
-          const steerText = turnPrefix ? `${turnPrefix}\n\n${item.promptText}` : item.promptText;
-          const res = await live.client.steer({
-            sessionId: live.acpSessionId,
-            prompt: [{ type: 'text', text: steerText }],
-          });
-          if (res?.outcome === 'injected' || res?.outcome === 'startedNewTurn') {
-            if (live.heldForBackgroundSubagents) {
-              live.heldForBackgroundSubagents = false;
-            }
-            await this.persistMessage(live, {
-              id: `u_${randomId(8)}`,
-              sessionId: live.meta.id,
-              role: 'user',
-              blocks: item.blocks,
-              ts: nowIso(),
-              status: 'complete',
-              clientMsgId: item.id,
-            });
-            return { queued: false };
-          }
-        } catch {
-          // Fall through to queue if steer is declined or unsupported
-        }
+      // If foreground reply already finished and `client.prompt()` is only held open waiting on background subagents,
+      // promote even a regular send to immediate steer so the user never waits behind background subagents.
+      if (live.running && live.heldForBackgroundSubagents) {
+        item.delivery = 'steer';
       }
-      if (delivery === 'steer') live.queue.unshift(item);
-      else live.queue.push(item);
+      this.insertIntoQueue(live, item);
       await this.deps.meta.patch(live.meta.id, { lastActivityAt: item.createdAt });
       live.meta = this.metaOf(live.meta.id);
+
+      if (item.delivery === 'steer') {
+        await this.tryDrainPendingSteers(live);
+        if (!live.queue.some((q) => q.id === item.id)) {
+          return { queued: false };
+        }
+      }
+
       this.queueChanged(live);
       this.sessionChanged(live.meta.id);
       return { queued: true };
@@ -685,37 +668,46 @@ export class AcpSessionHost {
     if (!entry) throw new OpError('not_found', `message ${args.id} is not queued`);
     if (args.text !== undefined) {
       if (!args.text.trim() && entry.attachments === 0) throw new OpError('bad_request', 'empty message');
+      const attachmentSuffix = entry.promptText.startsWith(entry.text)
+        ? entry.promptText.slice(entry.text.length)
+        : '';
       entry.text = args.text;
-      entry.promptText = args.text;
-      entry.blocks = [{ type: 'text', text: args.text }, ...entry.blocks.filter((b) => b.type !== 'text')];
+      entry.promptText = `${args.text}${attachmentSuffix}`;
+      entry.blocks = [
+        ...(args.text ? [{ type: 'text' as const, text: args.text }] : []),
+        ...entry.blocks.filter((b) => b.type !== 'text'),
+      ];
     }
-    if (args.delivery !== undefined) entry.delivery = args.delivery;
+    const promotedToSteer = args.delivery === 'steer' && entry.delivery !== 'steer';
+    if (args.delivery !== undefined && args.delivery !== entry.delivery) {
+      entry.delivery = args.delivery;
+      live.queue = live.queue.filter((q) => q !== entry);
+      this.insertIntoQueue(live, entry);
+    }
     this.queueChanged(live);
+    if (promotedToSteer || entry.delivery === 'steer') {
+      await this.tryDrainPendingSteers(live);
+    }
   }
 
   async interrupt(id: string): Promise<void> {
     const live = this.live.get(id);
     if (!live) throw new OpError('conflict', 'session is not running');
     if (!live.running && !live.autonomousRunning) {
-      if (live.tasks.hasActive()) {
-        for (const t of live.tasks.current()) {
-          if (t.state === 'running') {
-            await this.stopTask(id, t.id).catch(() => {});
-          }
-        }
-        return;
-      }
       throw new OpError('conflict', 'session is not running');
     }
 
     const alreadyAborted = live.aborted;
+    const hasBgTasks = live.tasks.hasActive();
     live.aborted = true;
+    live.steeredRedirect = false;
+    live.pendingAutonomousWakeups = 0;
     live.heldForBackgroundSubagents = false;
     this.cancelAllPrompts(live, 'cancelled');
 
-    // If ACP startup (`initialize` / `loadSession` / `newSession`) is still in progress or the user clicked Stop
-    // a second time on a stuck adapter, force-dispose immediately instead of waiting.
-    if (live.bootingClient || alreadyAborted) {
+    // If ACP startup (`initialize` / `loadSession` / `newSession`) is still in progress (no background tasks exist yet),
+    // or the user clicked Stop a second time when NO background tasks are active, force-dispose immediately.
+    if (live.bootingClient || (alreadyAborted && !hasBgTasks)) {
       await this.disposeClient(live);
       if (live.autonomousRunning && !live.running) {
         await this.finishAutonomousTurn(live, '已中断');
@@ -730,19 +722,24 @@ export class AcpSessionHost {
       if (live.autonomousRunning && !live.running) {
         const timer = setTimeout(() => {
           if (live.autonomousRunning && live.aborted && live.client === client) {
-            void this.disposeClient(live).finally(() => {
-              if (live.autonomousRunning && !live.running) {
-                void this.finishAutonomousTurn(live, '已中断');
-              }
-            });
+            if (!live.tasks.hasActive()) {
+              void this.disposeClient(live).finally(() => {
+                if (live.autonomousRunning && !live.running) {
+                  void this.finishAutonomousTurn(live, '已中断');
+                }
+              });
+            } else {
+              void this.finishAutonomousTurn(live, '已中断');
+            }
           }
         }, graceMs);
         timer.unref?.();
-      } else {
-        // Fallback: if the ACP process ignores `session/cancel` past graceMs (e.g. blocked inside a shell/MCP tool),
-        // terminate the process tree so `client.prompt()` unblocks cleanly within ~1.5s instead of hanging.
+      } else if (!hasBgTasks) {
+        // Fallback ONLY when no background tasks are running: if the ACP process ignores `session/cancel`
+        // past graceMs, terminate the process tree so `client.prompt()` unblocks cleanly within ~1.5s.
+        // When background tasks ARE active, NEVER kill the process group (which would destroy running renders/builds).
         const timer = setTimeout(() => {
-          if (live.running && live.aborted && live.client === client) {
+          if (live.running && live.aborted && live.client === client && !live.tasks.hasActive()) {
             void this.disposeClient(live);
           }
         }, graceMs);
@@ -750,7 +747,7 @@ export class AcpSessionHost {
       }
     } else if (live.autonomousRunning && !live.running) {
       await this.finishAutonomousTurn(live, '已中断');
-    } else {
+    } else if (!hasBgTasks) {
       await this.disposeClient(live);
     }
   }
@@ -1087,6 +1084,9 @@ export class AcpSessionHost {
       autonomousSawModelRequest: false,
       autonomousStartupTimer: null,
       autonomousQuietTimer: null,
+      pendingAutonomousWakeups: 0,
+      steeredRedirect: false,
+      drainingSteers: false,
       lastActiveTaskCount: 0,
       replayingLoad: false,
       aborted: false,
@@ -1179,6 +1179,130 @@ export class AcpSessionHost {
       live.prompts.delete(promptId);
       this.enqueue(live, async () => ({ type: 'prompt.closed', promptId, reason }), 'prompt.closed');
       entry.resolve({ outcome: 'cancelled' });
+    }
+  }
+
+  private insertIntoQueue(live: AcpLive, item: QueuedCliSend): void {
+    if (item.delivery === 'steer') {
+      const firstFollowUp = live.queue.findIndex((q) => q.delivery !== 'steer');
+      if (firstFollowUp < 0) live.queue.push(item);
+      else live.queue.splice(firstFollowUp, 0, item);
+    } else {
+      live.queue.push(item);
+    }
+  }
+
+  private hasInFlightToolCall(live: AcpLive): boolean {
+    if (!live.toolTracker) return false;
+    return live.toolTracker.seenCalls.size > live.toolTracker.finishedCalls.size;
+  }
+
+  /**
+   * Drains pending `steer` messages at a clean step boundary (either immediately when no tool call is in-flight,
+   * or right after `onToolResult` finishes persisting the paired `assistant` + `tool` messages).
+   * - While a tool is mid-execution, `steer` items stay in `live.queue` so the user can still edit or cancel them.
+   * - Flushes any partial streaming `liveMsg` BEFORE persisting the steered user bubble so timeline order is exact.
+   * - Supports both native `_session/steering` (`claude`, `codex`) and non-error mid-turn cancel-redirect (`agy`, `grok`).
+   */
+  private async tryDrainPendingSteers(live: AcpLive): Promise<number> {
+    if (
+      live.drainingSteers ||
+      live.disposed ||
+      live.aborted ||
+      (!live.running && !live.autonomousRunning) ||
+      !live.client?.isAlive ||
+      !live.acpSessionId ||
+      live.bootingClient ||
+      this.hasInFlightToolCall(live)
+    ) {
+      return 0;
+    }
+    if (!live.queue.some((q) => q.delivery === 'steer')) return 0;
+
+    live.drainingSteers = true;
+    let drained = 0;
+    try {
+      const canExtensionSteer =
+        live.launchSpec?.steerMode === 'extension' && live.supportsSteering;
+
+      if (canExtensionSteer) {
+        while (
+          !live.disposed &&
+          !live.aborted &&
+          live.client?.isAlive &&
+          live.acpSessionId &&
+          !this.hasInFlightToolCall(live)
+        ) {
+          const nextSteer = live.queue.find((q) => q.delivery === 'steer');
+          if (!nextSteer) break;
+
+          const turnPrefix = (await this.deps.turnContextPrefix?.(live.meta).catch(() => undefined))?.trim() ?? '';
+          // Re-verify the user didn't cancel/demote `nextSteer` or start a new tool call while awaiting prefix
+          const stillIdx = live.queue.findIndex((q) => q.id === nextSteer.id && q.delivery === 'steer');
+          if (
+            stillIdx < 0 ||
+            live.disposed ||
+            live.aborted ||
+            !live.client?.isAlive ||
+            !live.acpSessionId ||
+            this.hasInFlightToolCall(live)
+          ) {
+            break;
+          }
+          const latestItem = live.queue[stillIdx]!;
+          const steerText = turnPrefix ? `${turnPrefix}\n\n${latestItem.promptText}` : latestItem.promptText;
+
+          try {
+            const res = await live.client.steer({
+              sessionId: live.acpSessionId,
+              prompt: [{ type: 'text', text: steerText }],
+            });
+            if (res?.outcome === 'injected' || res?.outcome === 'startedNewTurn') {
+              const rmIdx = live.queue.findIndex((q) => q.id === latestItem.id);
+              if (rmIdx >= 0) {
+                live.queue.splice(rmIdx, 1);
+                this.queueChanged(live);
+              }
+              if (live.heldForBackgroundSubagents) {
+                live.heldForBackgroundSubagents = false;
+              }
+              // Flush any partial streaming assistant output BEFORE persisting the steered user bubble
+              // so pre-interjection output stays above the user's message and post-interjection reply lands below.
+              if (live.liveMsg && live.liveMsg.blocks.length > 0) {
+                await this.flushLiveAssistant(live, 'complete');
+              }
+              await this.persistMessage(live, {
+                id: `u_${randomId(8)}`,
+                sessionId: live.meta.id,
+                role: 'user',
+                blocks: latestItem.blocks,
+                ts: nowIso(),
+                status: 'complete',
+                clientMsgId: latestItem.id,
+              });
+              drained += 1;
+              continue;
+            }
+          } catch {
+            // Fall back to prompt-mode redirect if extension steer was declined
+          }
+          break;
+        }
+        return drained;
+      }
+
+      // Prompt-mode mid-turn redirect (`agy`, `grok`, or adapters without `_session/steering`):
+      // Gracefully cancel the current generation step without raising an error banner, keeping the steered item
+      // at the front of `live.queue` so `startTurn` / `finishAutonomousTurn` immediately launches it on the warm session.
+      if (!live.steeredRedirect && live.client?.isAlive && live.acpSessionId) {
+        live.steeredRedirect = true;
+        live.heldForBackgroundSubagents = false;
+        this.cancelAllPrompts(live, 'cancelled');
+        live.client.cancel(live.acpSessionId);
+      }
+      return 0;
+    } finally {
+      live.drainingSteers = false;
     }
   }
 
@@ -1807,41 +1931,6 @@ export class AcpSessionHost {
     return { client, sessionId: acpSessionId, contextPrefix: prefixes.join('\n\n') };
   }
 
-  private buildBackgroundTaskNoticeMessage(live: AcpLive, task: AcpCompletedBackgroundTask): Message {
-    const statusMap: Record<AcpCompletedBackgroundTask['state'], { noticeStatus: NoticeStatus; word: string }> = {
-      complete: { noticeStatus: 'completed', word: '已完成' },
-      failed: { noticeStatus: 'failed', word: '失败' },
-      stopped: { noticeStatus: 'stopped', word: '已停止' },
-    };
-    const { noticeStatus, word } = statusMap[task.state];
-    const summaryLine = (task.summary || task.goal || `任务 ${task.id}`).replace(/\s+/g, ' ').trim();
-    const lines = [
-      `后台任务${word}：**${task.agent}** (\`${task.id}\`)`,
-      summaryLine,
-    ];
-    if (task.summary && task.goal && task.goal.replace(/\s+/g, ' ').trim() !== summaryLine) {
-      lines.push(`任务目标：${task.goal.trim()}`);
-    }
-    if (task.outputFile) {
-      lines.push(`输出日志：\`${task.outputFile}\``);
-    }
-    const notice: MessageNotice = {
-      kind: 'subagent',
-      title: `后台任务${word}: ${task.agent}`,
-      status: noticeStatus,
-      agent: task.agent,
-    };
-    return {
-      id: `sys_${randomId(8)}`,
-      sessionId: live.meta.id,
-      role: 'system',
-      ts: nowIso(),
-      status: 'complete',
-      blocks: [{ type: 'text', text: lines.join('\n\n') }],
-      notice,
-    };
-  }
-
   private armAutonomousQuietTimer(live: AcpLive, ms = AUTONOMOUS_QUIET_FALLBACK_MS): void {
     if (live.autonomousQuietTimer) {
       clearTimeout(live.autonomousQuietTimer);
@@ -1897,9 +1986,12 @@ export class AcpSessionHost {
     live.autonomousRunning = false;
     live.autonomousSawModelRequest = false;
 
+    const wasSteeredRedirect = live.steeredRedirect;
+    live.steeredRedirect = false;
+
     await live.toolResultChain;
 
-    if (live.aborted || errorText) {
+    if (!wasSteeredRedirect && (live.aborted || errorText)) {
       const errMsg = live.aborted ? '已中断' : errorText;
       if (!live.aborted && errMsg) live.lastError = errMsg.slice(0, 600);
       if (live.liveMsg && live.liveMsg.blocks.length > 0) {
@@ -1948,6 +2040,17 @@ export class AcpSessionHost {
       return;
     }
 
+    if (
+      !this.closed &&
+      !live.disposed &&
+      !live.aborted &&
+      live.pendingAutonomousWakeups > 0 &&
+      live.client?.isAlive
+    ) {
+      this.beginAutonomousTurn(live, { startupFallbackMs: AUTONOMOUS_STARTUP_FALLBACK_MS });
+      return;
+    }
+
     this.scheduleIdleDispose(live);
     const waiters = live.idleWaiters.splice(0);
     for (const w of waiters) w();
@@ -1970,22 +2073,11 @@ export class AcpSessionHost {
 
     const completed = live.tasks.observeClaudeSdkMessage(message);
     if (completed) {
-      const noticeMsg = this.buildBackgroundTaskNoticeMessage(live, completed);
-      const priorLive = live.liveMsg && live.liveMsg.blocks.length > 0 ? live.liveMsg : null;
-      if (priorLive) live.liveMsg = null;
-      live.toolResultChain = live.toolResultChain
-        .then(async () => {
-          if (live.disposed) return;
-          if (priorLive) {
-            await this.flushDetachedAssistant(live, priorLive, 'complete');
-          }
-          await this.persistMessage(live, noticeMsg);
-        })
-        .catch(() => {});
-
-      // For completed/failed background tasks, Claude Code injects `<task-notification>` and runs an
-      // autonomous follow-up cycle; transition into working immediately so UI & notifications track it atomically.
+      // Do NOT spam `live.messages` with `role: 'system'` cards on every background task completion —
+      // `live.tasks` updates the inline `BackgroundTasksBar` above the Composer in real time, and Claude's
+      // autonomous follow-up turn delivers the natural-language synthesis right below.
       if (completed.state === 'complete' || completed.state === 'failed') {
+        live.pendingAutonomousWakeups += 1;
         if (!live.running && !live.autonomousRunning) {
           this.beginAutonomousTurn(live, { startupFallbackMs: AUTONOMOUS_STARTUP_FALLBACK_MS });
         } else if (live.running && live.heldForBackgroundSubagents) {
@@ -2013,6 +2105,7 @@ export class AcpSessionHost {
     }
 
     if (message.type === 'system' && message.subtype === 'session_state_changed' && message.state === 'idle') {
+      live.pendingAutonomousWakeups = 0;
       if (live.autonomousRunning && !live.running && (live.autonomousSawModelRequest || live.liveMsg !== null)) {
         // Brief grace so the accompanying `result` frame (if queued right ahead/behind) settles first
         this.armAutonomousQuietTimer(live, 250);
@@ -2026,6 +2119,9 @@ export class AcpSessionHost {
       // Placeholder result (`num_turns: 0`) precedes the autonomous follow-up that answers it; keep turn open
       if (message.origin != null && numTurns === 0 && !isError) {
         return;
+      }
+      if (live.pendingAutonomousWakeups > 0 && (live.autonomousRunning || message.origin != null)) {
+        live.pendingAutonomousWakeups -= 1;
       }
       const errDetail =
         isError && typeof message.result === 'string' && message.result.trim()
@@ -2078,7 +2174,8 @@ export class AcpSessionHost {
       if (live.aborted) return;
       if (!isContentOrToolUpdate) return;
       if (!live.autonomousRunning) {
-        if (!live.tasks.hasActive()) return;
+        // Do NOT gate on `live.tasks.hasActive()` here: when the final background task completes, `hasActive()`
+        // flips to `false` BEFORE the agent streams its autonomous `<task-notification>` wakeup reply!
         this.beginAutonomousTurn(live);
       }
       live.autonomousSawModelRequest = true;
@@ -2204,6 +2301,10 @@ export class AcpSessionHost {
             blocks: [{ type: 'tool_result', toolCallId, toolName, text, isError }, ...imageBlocks, ...fileBlocks],
           };
           await this.persistMessage(live, toolMsg);
+          // Once all in-flight tool calls have paired their `tool_result`, immediately inject any queued `steer` messages!
+          if (!this.hasInFlightToolCall(live) && live.queue.some((q) => q.delivery === 'steer')) {
+            await this.tryDrainPendingSteers(live);
+          }
         }).catch(() => {});
       },
     }, live.toolTracker);
@@ -2273,6 +2374,7 @@ export class AcpSessionHost {
     }
     live.running = true;
     live.heldForBackgroundSubagents = false;
+    live.steeredRedirect = false;
     if (!userAlreadyPersisted) {
       live.aborted = false;
       live.lastError = undefined;
@@ -2311,10 +2413,20 @@ export class AcpSessionHost {
       const finalPromptText = combinedPrefix ? `${combinedPrefix}\n\n${item.promptText}` : item.promptText;
       const contentBlocks: AcpContentBlock[] = [{ type: 'text', text: finalPromptText }];
 
-      await client.prompt({ sessionId, prompt: contentBlocks });
+      const promptPromise = client.prompt({ sessionId, prompt: contentBlocks });
+      // If any steer item was queued while `ensureAcpSession` was booting, drain it now that `prompt()` is in-flight
+      if (live.queue.some((q) => q.delivery === 'steer')) {
+        setImmediate(() => {
+          void this.tryDrainPendingSteers(live);
+        });
+      }
+      await promptPromise;
       await live.toolResultChain;
 
-      if (live.aborted) {
+      const wasSteeredRedirect = live.steeredRedirect;
+      live.steeredRedirect = false;
+
+      if (!wasSteeredRedirect && live.aborted) {
         if (live.liveMsg && live.liveMsg.blocks.length > 0) {
           await this.flushLiveAssistant(live, 'error', '已中断');
         } else {
@@ -2339,7 +2451,16 @@ export class AcpSessionHost {
       }
     } catch (err) {
       await live.toolResultChain;
-      if (live.aborted) {
+      const wasSteeredRedirect = live.steeredRedirect;
+      live.steeredRedirect = false;
+      if (wasSteeredRedirect) {
+        if (live.liveMsg && live.liveMsg.blocks.length > 0) {
+          await this.flushLiveAssistant(live, 'complete');
+        } else {
+          this.dropOrphanLive(live);
+        }
+        live.lastError = undefined;
+      } else if (live.aborted) {
         if (live.liveMsg && live.liveMsg.blocks.length > 0) {
           await this.flushLiveAssistant(live, 'error', '已中断');
         } else {
@@ -2382,6 +2503,17 @@ export class AcpSessionHost {
       const next = live.queue.shift()!;
       this.queueChanged(live);
       void this.startTurn(live, next);
+      return;
+    }
+
+    if (
+      !this.closed &&
+      !live.disposed &&
+      !live.aborted &&
+      live.pendingAutonomousWakeups > 0 &&
+      live.client?.isAlive
+    ) {
+      this.beginAutonomousTurn(live, { startupFallbackMs: AUTONOMOUS_STARTUP_FALLBACK_MS });
       return;
     }
 

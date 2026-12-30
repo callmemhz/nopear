@@ -699,12 +699,9 @@ rl.on('line', (line) => {
       }
 
       const pageA = await host.page({ sessionId: created.id });
+      // Chat transcript must NOT be spammed with `role: 'system'` cards when background tasks finish!
       const sysNoticesA = pageA.messages.filter((m) => m.role === 'system' && m.notice?.kind === 'subagent');
-      assert.equal(sysNoticesA.length, 1);
-      assert.equal(sysNoticesA[0]!.notice?.status, 'completed');
-      assert.equal(sysNoticesA[0]!.notice?.agent, 'bash');
-      const sysTextA = (sysNoticesA[0]!.blocks[0] as { type: 'text'; text: string }).text;
-      assert.match(sysTextA, /179 passed, 0 failed/);
+      assert.equal(sysNoticesA.length, 0);
 
       const assistantsA = pageA.messages.filter((m) => m.role === 'assistant');
       assert.equal(assistantsA.length, 3);
@@ -745,9 +742,7 @@ rl.on('line', (line) => {
 
       const pageB = await host.page({ sessionId: created.id });
       const sysNoticesB = pageB.messages.filter((m) => m.role === 'system' && m.notice?.kind === 'subagent');
-      assert.equal(sysNoticesB.length, 2);
-      assert.equal(sysNoticesB[1]!.notice?.agent, 'Explore');
-      assert.equal(sysNoticesB[1]!.notice?.status, 'completed');
+      assert.equal(sysNoticesB.length, 0);
       } finally {
         await host.shutdown();
       }
@@ -1294,6 +1289,201 @@ describe('LocalMcpBridge', () => {
     } finally {
       await bridge.close();
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  it('supports boundary-accurate steer (including queueUpdate promote to steer, AGY prompt-mode redirect, and non-destructive foreground Stop with active background tasks)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nopear-acp-steer-bg-'));
+    try {
+      // 1) Fake AGY (`steerMode: 'prompt'`, no `_session/steering`) + Fake Claude (`steerMode: 'extension'`)
+      const fakeAgy = join(dir, 'fake-agy-steer.cjs');
+      writeFileSync(
+        fakeAgy,
+        [
+          `#!/usr/bin/env node`,
+          `const readline = require('node:readline');`,
+          `const rl = readline.createInterface({ input: process.stdin });`,
+          `function out(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }`,
+          `let activePromptId = null;`,
+          `let bgStarted = false;`,
+          `rl.on('close', () => process.exit(0));`,
+          `rl.on('line', (line) => {`,
+          `  if (!line.trim()) return;`,
+          `  const m = JSON.parse(line);`,
+          `  if (m.method === 'initialize') {`,
+          `    out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });`,
+          `    return;`,
+          `  }`,
+          `  if (m.method === 'session/new') {`,
+          `    out({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'sess_agy_steer_1' } });`,
+          `    return;`,
+          `  }`,
+          `  if (m.method === 'session/set_model' || m.method === 'session/set_mode' || m.method === 'session/set_config_option') {`,
+          `    out({ jsonrpc: '2.0', id: m.id, result: {} });`,
+          `    return;`,
+          `  }`,
+          `  if (m.method === 'session/prompt') {`,
+          `    const text = (m.params.prompt || []).map((b) => b.text || '').join('\\n');`,
+          `    activePromptId = m.id;`,
+          `    if (text.includes('LONG_AGY_TURN')) {`,
+          `      out({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Step 1 before redirect' } } } });`,
+          `      out({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'tool_call', toolCallId: 'tc_long_1', title: 'bash', rawInput: { command: 'sleep 1' } } } });`,
+          `      setTimeout(() => {`,
+          `        out({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc_long_1', status: 'completed', rawOutput: 'step1_ok' } } });`,
+          `      }, 140);`,
+          `      return;`,
+          `    }`,
+          `    if (text.includes('REDIRECT_NOW')) {`,
+          `      out({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Redirected AGY answer!' } } } });`,
+          `      const pid = activePromptId; activePromptId = null;`,
+          `      out({ jsonrpc: '2.0', id: pid, result: { stopReason: 'end_turn' } });`,
+          `      return;`,
+          `    }`,
+          `    if (text.includes('START_BG_RENDER')) {`,
+          `      bgStarted = true;`,
+          `      out({ jsonrpc: '2.0', method: '_claude/sdkMessage', params: { message: { type: 'system', subtype: 'task_started', task_id: 'bg_render_1', task_type: 'local_bash', description: 'node rec.cjs', is_backgrounded: true } } });`,
+          `      out({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Render running in background' } } } });`,
+          `      const pid = activePromptId; activePromptId = null;`,
+          `      out({ jsonrpc: '2.0', id: pid, result: { stopReason: 'end_turn' } });`,
+          `      return;`,
+          `    }`,
+          `    if (text.includes('SLOW_CANCEL_FOREGROUND')) {`,
+          `      out({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Foreground thinking...' } } } });`,
+          `      return;`,
+          `    }`,
+          `  }`,
+          `  if (m.method === 'session/cancel' && activePromptId) {`,
+          `    const pid = activePromptId;`,
+          `    activePromptId = null;`,
+          `    if (!bgStarted) {`,
+          `      out({ jsonrpc: '2.0', id: pid, result: { stopReason: 'cancelled' } });`,
+          `      return;`,
+          `    }`,
+          `    // Simulate foreground cancel taking 220ms (> cancelGraceMs=80ms) while bg_render_1 is running!`,
+          `    setTimeout(() => {`,
+          `      out({ jsonrpc: '2.0', id: pid, result: { stopReason: 'cancelled' } });`,
+          `      // 60ms after foreground cancelled, background render finishes and wakes up!`,
+          `      setTimeout(() => {`,
+          `        out({ jsonrpc: '2.0', method: '_claude/sdkMessage', params: { message: { type: 'system', subtype: 'task_notification', task_id: 'bg_render_1', status: 'completed', summary: 'Rendered 40s 1080p MP4' } } });`,
+          `        out({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '宣传片后台录制已完成！' } } } });`,
+          `        out({ jsonrpc: '2.0', method: '_claude/sdkMessage', params: { message: { type: 'result', num_turns: 1, is_error: false, origin: { kind: 'task-notification' } } } });`,
+          `      }, 60);`,
+          `    }, 220);`,
+          `  }`,
+          `});`,
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+
+      const meta = new MetaStore(join(dir, 'sessions.json'));
+      await meta.load();
+      const blobs = new BlobStore(join(dir, 'blobs'));
+      const cfg = {
+        home: dir,
+        sessionsDir: join(dir, 'sessions'),
+        blobsDir: join(dir, 'blobs'),
+        saasUrl: 'http://127.0.0.1:0',
+        bootstrapToken: null,
+        label: 'test',
+        defaultModel: 'm',
+        defaultThinking: 'medium',
+        defaultCwd: dir,
+        idleDisposeMs: 0,
+        askTimeoutMs: 5000,
+        e2e: 'auto',
+        openrouterFreeSync: false,
+        openrouterFreeIntervalMs: null,
+        cardWip: 1,
+        installCode: null,
+        envFile: '',
+        dnsOrder: 'ipv4first',
+        autoTitle: false,
+        autoUpdate: false,
+        agyBin: fakeAgy,
+      } as unknown as WorkerConfig;
+
+      const host = new AcpSessionHost({
+        config: cfg,
+        meta,
+        blobs,
+        workerId: 'w1',
+        notify: () => {},
+        cancelGraceMs: 80,
+      });
+
+      const created = await host.create({ runtime: 'agy', text: '', clientMsgId: 'c_s_init' }, { autoStart: false });
+      try {
+        // Part 1: Send LONG_AGY_TURN (starts an in-flight tool call `tc_long_1`), wait deterministically until `tc_long_1` is observed,
+        // queue a followUp, then click "插队" (queueUpdate -> steer)!
+        let sawToolCall = false;
+        const watchAbort = new AbortController();
+        void host.watch(
+          created.id,
+          undefined,
+          (ev) => {
+            if (
+              ev.type === 'message.upsert' &&
+              ev.message.blocks.some((b) => b.type === 'tool_call' && b.id === 'tc_long_1')
+            ) {
+              sawToolCall = true;
+            }
+          },
+          watchAbort.signal,
+          (m) => host.toSession(m),
+        );
+
+        await host.send({ sessionId: created.id, text: 'LONG_AGY_TURN', clientMsgId: 'c_s_1' });
+        const tWaitTool = Date.now();
+        while (!sawToolCall) {
+          if (Date.now() - tWaitTool > 2000) throw new Error('timed out waiting for tc_long_1 tool_call');
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        watchAbort.abort();
+
+        const qRes = await host.send({ sessionId: created.id, text: 'REDIRECT_NOW', clientMsgId: 'c_s_2', delivery: 'followUp' });
+        assert.equal(qRes.queued, true);
+
+        // Promote to `steer` while `tc_long_1` is still running: must wait for `tc_long_1` tool_result, then redirect cleanly without error!
+        await host.queueUpdate({ sessionId: created.id, id: 'c_s_2', delivery: 'steer' });
+        await host.waitIdle(created.id);
+
+        const page1 = await host.page({ sessionId: created.id });
+        // Timeline order MUST be: [user(LONG_AGY_TURN), assistant(Step 1 + tool_call), tool(step1_ok), user(REDIRECT_NOW), assistant(Redirected AGY answer!)]
+        assert.deepEqual(
+          page1.messages.map((m) => `${m.role}:${m.status}`),
+          ['user:complete', 'assistant:complete', 'tool:complete', 'user:complete', 'assistant:complete'],
+        );
+        assert.match(JSON.stringify(page1.messages[4]!.blocks), /Redirected AGY answer!/);
+
+        // Part 2: Start background render (`taskCount === 1`), then run a slow-cancelling foreground turn (`220ms > cancelGraceMs=80ms`) and click Stop.
+        // Foreground turn cancels, ACP process MUST NOT be killed, and background render finishes + wakes up cleanly!
+        await host.send({ sessionId: created.id, text: 'START_BG_RENDER', clientMsgId: 'c_bg_start' });
+        await host.waitIdle(created.id);
+        assert.equal(host.toSession(meta.get(created.id)!).taskCount, 1);
+
+        await host.send({ sessionId: created.id, text: 'SLOW_CANCEL_FOREGROUND', clientMsgId: 'c_fg_slow' });
+        await new Promise((r) => setTimeout(r, 30));
+        await host.interrupt(created.id);
+        await host.waitIdle(created.id);
+
+        // Background task is STILL alive (`taskCount === 1`) after foreground cancel!
+        assert.equal(host.toSession(meta.get(created.id)!).taskCount, 1);
+
+        // Wait for background render to complete and deliver its autonomous wakeup reply!
+        const tBg = Date.now();
+        while (true) {
+          const s = host.toSession(meta.get(created.id)!);
+          if (s.taskCount === 0 && s.status === 'idle' && /宣传片后台录制已完成/.test(s.preview)) break;
+          if (Date.now() - tBg > 3000) {
+            throw new Error(`background task was killed or failed to wake up; cur=${JSON.stringify(s)}`);
+          }
+          await new Promise((r) => setTimeout(r, 20));
+        }
+      } finally {
+        await host.shutdown();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

@@ -15,6 +15,7 @@ import {
   buildSessionUrl,
   RUNTIME_APPROVAL_OPTIONS,
   RUNTIME_THINKING_LEVELS,
+  summarizeInlineTasks,
   THINKING_LABEL,
   type ViewItem,
 } from '@nopear/core';
@@ -98,6 +99,7 @@ function SessionScreen({ workerId, sessionId }: { workerId: string; sessionId: s
   const prompt = timeline?.prompts[0] ?? null;
   const tasks = timeline?.tasks ?? [];
   const runningTasks = activeTaskCount(tasks);
+  const inlineTaskSummary = useMemo(() => summarizeInlineTasks(tasks), [tasks]);
 
   useEffect(() => {
     if (prompt) setAskOpen(true);
@@ -307,16 +309,6 @@ function SessionScreen({ workerId, sessionId }: { workerId: string; sessionId: s
             </Text>
           </Pressable>
         ) : null}
-        {runningTasks ? (
-          <Pressable
-            onPress={() => setTasksOpen(true)}
-            style={{ paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.sep }}
-          >
-            <Text style={{ color: c.sub, fontSize: 13, textAlign: 'center' }}>
-              {runningTasks} 个后台任务运行中 ›
-            </Text>
-          </Pressable>
-        ) : null}
         <View style={{ flex: 1 }}>
           <MessageList
             timeline={timeline}
@@ -334,6 +326,37 @@ function SessionScreen({ workerId, sessionId }: { workerId: string; sessionId: s
             }}
           />
         </View>
+        {inlineTaskSummary ? (
+          <View style={{ paddingHorizontal: 10, paddingTop: 4 }}>
+            <Pressable
+              onPress={() => setTasksOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel={`${inlineTaskSummary.headline}：${inlineTaskSummary.detail}`}
+              style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+                backgroundColor: pressed ? c.hover : c.card,
+                borderRadius: 14,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: c.lineStrong,
+                paddingHorizontal: 11,
+                paddingVertical: 7,
+              })}
+            >
+              <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: c.ok }} />
+              <Text style={{ color: c.text, fontSize: 13, fontWeight: '600' }}>
+                {inlineTaskSummary.headline}
+              </Text>
+              <Text numberOfLines={1} style={{ flex: 1, color: c.sub, fontSize: 12.5 }}>
+                {inlineTaskSummary.preview
+                  ? `${inlineTaskSummary.detail} — ${inlineTaskSummary.preview}`
+                  : inlineTaskSummary.detail}
+              </Text>
+              <Text style={{ color: c.tint, fontSize: 12.5, fontWeight: '500' }}>查看 ›</Text>
+            </Pressable>
+          </View>
+        ) : null}
         <QueueCards workerId={workerId} sessionId={sessionId} draft={text} onEdit={onText} />
         <BtwCards workerId={workerId} sessionId={sessionId} items={timeline?.btw ?? []} />
         <Composer

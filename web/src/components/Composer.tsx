@@ -8,6 +8,7 @@ import { usePasteAttachments } from '../lib/usePasteAttachments';
 import { ImageGroup, ViewableImage } from './ImageViewer';
 import { reportError } from '../routes/root';
 import { Icon, Spinner } from './Icons';
+import { BackgroundTasksBar } from './BackgroundTasksBar';
 import { QueueList } from './QueueList';
 import { VoiceInputButton, type VoiceInputHandle, type VoicePhase } from './VoiceInputButton';
 
@@ -187,6 +188,7 @@ export function Composer({ workerId, sessionId, running, disabled, dimmed, texta
 
   return (
     <div className="px-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-1 md:px-4 md:pb-4">
+      <BackgroundTasksBar workerId={workerId} sessionId={sessionId} dimmed={dimmed} />
       <QueueList workerId={workerId} sessionId={sessionId} />
       <div data-testid="attach-drop" data-dragging={attach.dragging} {...attach.dropProps}
         className={`chat-column rounded-2xl border transition-colors focus-within:border-line-strong ${
